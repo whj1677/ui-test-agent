@@ -1,6 +1,6 @@
-import ExcelJS from 'exceljs';
 import { createHash } from 'node:crypto';
 import { contentHash } from './excel.mjs';
+import {openPythonWorkbook} from './python-xlsx-workbook.mjs';
 
 export const WORKBOOK_META_SHEET = '__workbench_package_v1';
 const MARKER = 'workbench/case-xlsx-v1';
@@ -40,9 +40,8 @@ export function addWorkbookPackage(workbook, pkg) {
   chunks.forEach((part, index) => { sheet.getCell(index + 2, 1).value = part; });
 }
 
-export async function readWorkbookPackage(file) {
-  const workbook = new ExcelJS.Workbook();
-  await workbook.xlsx.readFile(file);
+export async function readWorkbookPackage(file, {sourceBytes} = {}) {
+  const workbook = await openPythonWorkbook(file, {sourceBytes});
   const metadata = workbook.getWorksheet(WORKBOOK_META_SHEET);
   const visible = workbook.getWorksheet('测试用例');
   const markedVisible = visible && WORKBOOK_HEADERS.some((header, index) => printable(visible.getRow(1).getCell(index + 1).value) === '工作台回导标记');
@@ -64,6 +63,9 @@ export async function readWorkbookPackage(file) {
   try { pkg = JSON.parse(json); } catch { throw Error('CASE_WORKBOOK_SNAPSHOT_INVALID'); }
   if (pkg?.schema !== 'workbench/case-package-v1' || !Array.isArray(pkg.cases) || !pkg.cases.length || !pkg.source_project?.project_id) throw Error('CASE_WORKBOOK_SNAPSHOT_INVALID');
   const changes = [];
+  if (visible.state !== 'visible') changes.push({ index: 0, field: '工作表可见性', reason: 'SHEET_HIDDEN' });
+  if (visible.hasHiddenRows) changes.push({ index: 0, field: '行可见性', reason: 'ROW_HIDDEN' });
+  if (visible.hasHiddenColumns) changes.push({ index: 0, field: '列可见性', reason: 'COLUMN_HIDDEN' });
   for (let col = 1; col <= WORKBOOK_HEADERS.length; col++) {
     if (printable(visible.getRow(1).getCell(col).value) !== WORKBOOK_HEADERS[col - 1]) changes.push({ index: 0, field: WORKBOOK_HEADERS[col - 1], reason: 'HEADER_CHANGED' });
   }

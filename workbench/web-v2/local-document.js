@@ -1,0 +1,28 @@
+const messages = {
+  WORKBENCH_WINDOW_REQUIRED: '请使用程序工作台窗口，将原件直接拖到聊天输入区。普通浏览器无法交付本机原件路径。',
+  WORKBENCH_WINDOW_SOURCE_INVALID: '当前聊天页面或项目已变化，无法确认这次读取结果。请核对原对话的资料后，再按需重新拖入。',
+  WORKBENCH_WINDOW_FILE_INVALID: '仅支持非空的 DOCX/XLSX 本机原件，单份不能超过 10 MiB。',
+  WORKBENCH_WINDOW_FILE_NOT_LOCAL: '未取得本机原件路径。请从文件资源管理器直接拖入原文件，不支持网页中的虚拟附件。',
+  WORKBENCH_WINDOW_DOCUMENT_BUSY: '另一个本机原件正在读取，请稍后重试。未读取的文件保留在待处理队列。',
+  WORKBENCH_WINDOW_STOPPING: '程序工作台正在关闭或重启，请恢复后重试；输入与待处理资料保留。',
+  WORKBENCH_WINDOW_BRIDGE_UNAVAILABLE: '程序工作台读取组件尚未准备好，请重新打开程序工作台窗口；仍失败时导出诊断日志。',
+  WORKBENCH_WINDOW_OPERATION_FAILED: '程序工作台组件未完成本次操作，请重试；仍失败时导出诊断日志协助排查。',
+  REQUIREMENT_SOURCE_SIZE_INVALID: '资料不能为空，且单份不能超过 10 MiB，请拆分后再拖入。',
+  REQUIREMENT_LOCAL_SELECTION_REQUIRED: '请点击“添加本机 Word/Excel”，将原件拖入弹出的本机读取窗口；也可粘贴完整路径或浏览选择。网页附件无法代替本机原件选择。',
+  REQUIREMENT_LOCAL_REQUEST_INVALID: '本机文件读取请求无效。请刷新工作台后，点击“添加本机 Word/Excel”重新选择原件。',
+  REQUIREMENT_DOCX_INVALID_ZIP: 'Word 上传副本无法读取，可能受企业加密保护。请点击“添加本机 Word/Excel”选择本机原件。',
+  XLSX_INVALID_ZIP: 'Excel 上传副本无法读取，可能受企业加密保护。请点击“添加本机 Word/Excel”选择本机原件。',
+  REQUIREMENT_LOCAL_PICK_CANCELLED: '已取消本机文件选择或读取，原文件与已有资料保留。',
+  REQUIREMENT_LOCAL_READER_BUSY: '另一个本机文档正在选择或读取，请完成后再试。',
+  REQUIREMENT_LOCAL_PERMISSION_DENIED: 'Python 未获准读取本机原件，请检查文档权限，并保留诊断日志。原文件未修改。',
+  REQUIREMENT_LOCAL_PYTHON_READ_FAILED: 'Python 读取本机原件失败，资料未导入。请检查企业文档权限，并导出诊断日志协助排查。',
+  REQUIREMENT_LOCAL_PYTHON_TIMEOUT: 'Python 读取本机原件超时，资料未导入。请检查权限提示后重试；诊断日志已保留失败阶段。',
+  REQUIREMENT_LOCAL_SOURCE_CHANGED: '读取期间原件发生变化，资料未导入。请保存文档后重新选择。',
+  REQUIREMENT_LOCAL_SNAPSHOT_INVALID: '本机原件与可读快照未通过校验，资料未导入。请导出诊断日志协助排查。',
+  REQUIREMENT_LOCAL_READER_INTEGRITY_INVALID: '本机文档读取组件缺失或校验失败，请联系管理员修复安装。',
+  REQUIREMENT_LOCAL_WINDOWS_REQUIRED: '本机文档选择仅支持 Windows 工作台。',
+  REQUIREMENT_LOCAL_OUTPUT_LIMIT: '本机文档读取结果超过处理上限，请拆分文档后重新选择。',
+  REQUIREMENT_LOCAL_PROCESS_OWNERSHIP_FAILED: '本机读取进程未通过归属校验，资料未导入。请导出诊断日志协助排查。',
+};
+
+export const localDocumentErrorMessage = error => messages[error?.code || error?.message || error] || '';

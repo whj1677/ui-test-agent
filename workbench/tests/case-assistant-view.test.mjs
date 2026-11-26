@@ -2,6 +2,43 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import { activeAssistantConversation, assistantLocalWordPath, assistantErrorText, assistantMessagesHtml, assistantProgressHtml, assistantResultHtml, assistantResultContext, assistantSourceFilesHtml, assistantSourcePickerHtml, createAssistantPoller, renderCaseAssistant } from '../web-v2/case-assistant.js';
+import { errorMessage as requirementsErrorMessage } from '../web-v2/requirements.js';
+
+test('Python document reading errors explain the outcome and next step in both upload views', () => {
+  const expected = {
+    REQUIREMENT_PYTHON_RUNTIME_MISSING: /组件缺失或无法启动.*管理员/,
+    REQUIREMENT_PYTHON_READ_FAILED: /读取失败.*管理员/,
+    REQUIREMENT_PYTHON_READ_TIMEOUT: /读取超时.*重试/,
+    REQUIREMENT_PYTHON_READ_CANCELLED: /取消.*未导入/,
+    REQUIREMENT_PYTHON_OUTPUT_LIMIT: /超过处理上限.*拆分/,
+    REQUIREMENT_PYTHON_SEMANTIC_MISMATCH: /一致性检查.*管理员/,
+  };
+  for (const [code, message] of Object.entries(expected)) {
+    const error = { code };
+    assert.match(assistantErrorText(error), message);
+    assert.match(requirementsErrorMessage(error), message);
+    assert.equal(assistantErrorText(error), requirementsErrorMessage(error));
+  }
+});
+
+test('native Python failure messages retain a clear outcome and diagnostic-log next step', () => {
+  for (const code of ['REQUIREMENT_LOCAL_PYTHON_READ_FAILED', 'REQUIREMENT_LOCAL_PYTHON_TIMEOUT', 'REQUIREMENT_LOCAL_PERMISSION_DENIED', 'REQUIREMENT_LOCAL_SNAPSHOT_INVALID']) {
+    assert.match(assistantErrorText(code), /读取.*失败|超时|未获准|未通过校验/);
+    assert.match(assistantErrorText(code), /诊断日志/);
+    assert.equal(assistantErrorText(code), requirementsErrorMessage({ code }));
+  }
+});
+
+test('invalid Excel workbook names and rows have actionable messages in both views', () => {
+  for (const [code, text] of [
+    ['XLSX_SHEET_NAME_DUPLICATE', /名称相同.*工作表.*修改/],
+    ['XLSX_SHEET_NAME_INVALID', /工作表名称无效.*检查/],
+    ['XLSX_XML_INVALID', /格式无效.*检查/],
+  ]) {
+    assert.match(assistantErrorText({code}), text);
+    assert.equal(assistantErrorText({code}), requirementsErrorMessage({code}));
+  }
+});
 import { caseAssistantApi } from '../web-v2/case-assistant-api.js';
 
 const goodCase = { case_id: 'c1', external_id: 'UI-01', case_type: 'UI', title: '新增电价', preconditions: '已登录', test_data: '值为 1', steps: [{ order: 1, action: '点击保存', expected: '列表出现新记录' }], checks: { ready: true, issues: [] } };
@@ -29,7 +66,7 @@ test('download counts use server ready flags and never infer readiness from a co
   assert.match(html, /可下载草稿 1 条 · 格式待修正 2 条/);
   assert.match(html, /data-ca-export="UI"[^>]*>下载前端 Excel 草稿（1）/);
   assert.match(html, /data-ca-export="BACKEND"[^>]*disabled>下载后端 Excel 草稿（0）/);
-  assert.match(html, /格式检查不保证业务内容正确/);
+  assert.match(html, /仍需在用例库核对业务内容/);
   assert.match(html, /内容待核对/);
   assert.match(html, /格式待修正/);
   assert.doesNotMatch(html, /确认入库|自动导入|审批/);
@@ -47,8 +84,8 @@ test('content warnings leave format-valid drafts downloadable and keep engineer 
   assert.match(html, /data-ca-export="BACKEND"[^>]*>下载后端 Excel 草稿（1）/);
   assert.doesNotMatch(html, /data-ca-export="(?:UI|BACKEND)"[^>]*disabled|格式待修正/);
   assert.match(html, /待确认、未执行/);
-  assert.match(html, /内容待补充，可在 Excel 中修改/);
-  assert.match(html, /自行导入用例库/);
+  assert.match(html, /data-ca-transfer[^>]*>转入用例库（0）/);
+  assert.match(html, /data-ca-edit="0"/);
   assert.doesNotMatch(html, /请先回答|业务核对通过|已确认/);
   assert.match(assistantErrorText({ code: 'CASE_ASSISTANT_EXPORT_EMPTY' }), /修正格式后再下载/);
   assert.doesNotMatch(assistantErrorText({ code: 'CASE_ASSISTANT_EXPORT_EMPTY' }), /回答|业务/);
@@ -68,6 +105,29 @@ test('materials retained in conversation are visibly read-only while newly selec
   const escaped = assistantSourceFilesHtml({ sources: [{ snapshot_id: 'old', file_name: '<img src=x>' }], conversationSourceIds: ['old'] });
   assert.doesNotMatch(escaped, /<img/);
   assert.match(escaped, /&lt;img src=x&gt;/);
+});
+
+test('spreadsheet source gaps are visible and do not expose workbook markup', () => {
+  const source = {snapshot_id:'sheet',file_name:'策略.xlsx',extension:'.xlsx',read_status:'PARTIAL',
+    issues:[{code:'XLSX_FORMULA_UNEVALUATED'},{code:'XLSX_HIDDEN_ROWS_PRESENT'},{code:'XLSX_IMAGES_UNREAD'}]};
+  const html = assistantSourceFilesHtml({sources:[source],selectedIds:['sheet']});
+  assert.match(html,/公式未计算/); assert.match(html,/隐藏行未纳入/); assert.match(html,/图片未读取/);
+  assert.match(assistantSourcePickerHtml({sources:[source]}),/部分读取/);
+  assert.match(assistantErrorText({code:'XLSX_ENCRYPTED_UNSUPPORTED'}),/加密.*权限/);
+});
+
+test('ordinary browser keeps Excel pending and offers the program window beside the input',async()=>{
+  const root=fakeRoot();let html='';
+  const dispose=await renderCaseAssistant({project:{project_id:'xlsx-attachment'},showPage:value=>html=value,root,
+    assistantApi:{list:async()=>({capabilities:{available:false},conversations:[]})},requirementsApi:materials});
+  const upload=root.nodes.get('[data-ca-upload]');
+  await upload.events.change({target:{files:[{name:'需求.xlsx',size:100}],value:'selected'}});
+  assert.doesNotMatch(root.nodes.get('[data-ca-files]').innerHTML,/需求\.xlsx/);assert.match(html,/\.xlsx/);
+  assert.match(root.nodes.get('[data-ca-local-status]').textContent,/程序工作台窗口/);
+  assert.match(root.nodes.get('[data-ca-local-files]').innerHTML,/需求.xlsx/);
+  assert.equal(root.nodes.get('[data-ca-open-workbench]').hidden,false);
+  await upload.events.change({target:{files:[{name:'旧需求.xls',size:100}],value:'selected'}});
+  assert.match(root.nodes.get('[data-ca-local-status]').textContent,/\.xls.*\.xlsx/);dispose();
 });
 
 test('repeated check details and image observations start folded without hiding pending counts', () => {
@@ -128,7 +188,7 @@ test('poller retries only reads after connection errors and stops on terminal re
 
 function fakeRoot() {
   const nodes = new Map();
-  for (const name of ['error', 'text', 'files', 'source-list', 'send', 'upload', 'new', 'messages', 'progress', 'results', 'form', 'history']) {
+  for (const name of ['error', 'text', 'compose-hint', 'files', 'source-list', 'send', 'upload', 'local', 'new', 'messages', 'progress', 'results', 'form', 'history', 'local-status', 'local-files', 'retry-local', 'remove-local', 'open-workbench']) {
     nodes.set(`[data-ca-${name}]`, { innerHTML: '', value: '', disabled: false, hidden: false, events: {}, addEventListener(type, fn) { this.events[type] = fn; }, focus() {}, dataset: {} });
   }
   return { nodes, querySelector: selector => nodes.get(selector) || null, querySelectorAll: () => [] };
@@ -136,21 +196,36 @@ function fakeRoot() {
 const materials = { listSources: async () => ({ sources: [] }) };
 const emptyConversation = id => ({ id, messages: [], turns: [], source_ids: [], active_turn_id: null });
 
-test('original Word path stays in the assistant composer and never starts generation',async()=>{
+test('empty send explains what to add without making a model request', async () => {
+  const root = fakeRoot();
+  const dispose = await renderCaseAssistant({ project: { project_id: 'empty-compose-hint' }, showPage() {}, root,
+    assistantApi: { list: async () => ({ conversations: [] }), create: () => assert.fail('empty send must not create a conversation') }, requirementsApi: materials });
+  await root.nodes.get('[data-ca-form]').events.submit({ preventDefault() {} });
+  assert.match(root.nodes.get('[data-ca-compose-hint]').textContent, /请先输入测试范围或添加资料/);
+  const input = root.nodes.get('[data-ca-text]'); input.value = '测试范围'; input.events.input({ target: input });
+  assert.equal(root.nodes.get('[data-ca-compose-hint]').textContent, '');
+  dispose();
+});
+
+test('native Word/Excel selection adds a Python snapshot without a model and preserves the scope',async()=>{
   const root=fakeRoot(),calls=[];let html='';
   const dispose=await renderCaseAssistant({project:{project_id:'native-office-no-model'},showPage:value=>html=value,root,
     assistantApi:{list:async()=>({capabilities:{available:false},conversations:[]}),create:()=>assert.fail('no conversation'),send:()=>assert.fail('no generation')},
-    requirementsApi:{...materials,uploadOffice:async(id,originalPath)=>{calls.push([id,originalPath]);return {snapshot_id:'native-source',file_name:'原始.docx',reading_method:'local-office',reading:{provider:'wps'},read_status:'PARTIAL'};}}});
-  const input=root.nodes.get('[data-ca-text]');input.value='D:/需求/原始.docx';input.events.input({target:input});
-  assert.equal(root.nodes.get('[data-ca-send]').disabled,false);
+    requirementsApi:{...materials,uploadLocal:async(id,metadata)=>{calls.push([id,metadata]);return {snapshot_id:'native-source',file_name:'原始.docx',reading_method:'python-local-path',read_status:'PARTIAL'};}}});
+  const input=root.nodes.get('[data-ca-text]');input.value='核对重复账号';input.events.input({target:input});
+  assert.equal(root.nodes.get('[data-ca-send]').disabled,true);
+  await root.nodes.get('[data-ca-local]').events.click();
+  assert.deepEqual(calls,[['native-office-no-model',{kind:'PRD'}]]);
+  assert.match(root.nodes.get('[data-ca-files]').innerHTML,/本机 Python 读取/);assert.equal(input.value,'核对重复账号');
+  assert.equal(root.nodes.get('[data-ca-send]').disabled,true);assert.match(html,/data-ca-local/);assert.doesNotMatch(html,/粘贴原件的完整路径/);
+  input.value='D:/需求/原始.docx';input.events.input({target:input});
   await root.nodes.get('[data-ca-form]').events.submit({preventDefault(){}});
-  assert.deepEqual(calls,[['native-office-no-model','D:/需求/原始.docx']]);
-  assert.match(root.nodes.get('[data-ca-files]').innerHTML,/WPS 部分读取/);assert.equal(input.value,'');
-  assert.equal(root.nodes.get('[data-ca-send]').disabled,true);assert.doesNotMatch(html,/data-ca-native|data-ca-office-provider/);dispose();
+  assert.equal(calls.length,1);assert.match(root.nodes.get('[data-ca-error]').innerHTML,/本机读取窗口/);dispose();
 });
 
-test('only a standalone local Word path is treated as a local read command',()=>{
+test('standalone Word/Excel paths can be recognized for native-picker guidance',()=>{
   assert.equal(assistantLocalWordPath(' "D:/需求/原始.docx" '),'D:/需求/原始.docx');
+  assert.equal(assistantLocalWordPath('D:/需求/原始.xlsx'),'D:/需求/原始.xlsx');
   for(const text of ['请读取 D:/需求/原始.docx','D:/first.docx\nD:/second.docx','https://host/a.docx','D:/secret.txt'])assert.equal(assistantLocalWordPath(text),null);
 });
 
@@ -159,10 +234,99 @@ test('pasted and dropped attachments use the same assistant input and preserve t
     assistantApi:{list:async()=>({conversations:[]})},requirementsApi:materials});
   const input=root.nodes.get('[data-ca-text]');input.value='保留测试范围';input.events.input({target:input});
   let prevented=0;
-  input.events.paste({clipboardData:{files:[{name:'粘贴.docx'}]},preventDefault(){prevented++;}});
-  root.nodes.get('[data-ca-form]').events.drop({dataTransfer:{files:[{name:'拖入.md'}]},preventDefault(){prevented++;}});
-  assert.match(root.nodes.get('[data-ca-files]').innerHTML,/粘贴.docx/);assert.match(root.nodes.get('[data-ca-files]').innerHTML,/拖入.md/);
+  await input.events.paste({clipboardData:{files:[{name:'粘贴.docx'}]},preventDefault(){prevented++;}});
+  await root.nodes.get('[data-ca-form]').events.drop({dataTransfer:{files:[{name:'拖入.md'}]},preventDefault(){prevented++;}});
+  assert.doesNotMatch(root.nodes.get('[data-ca-files]').innerHTML,/粘贴.docx/);assert.match(root.nodes.get('[data-ca-files]').innerHTML,/拖入.md/);
   assert.equal(input.value,'保留测试范围');assert.equal(prevented,2);dispose();
+});
+
+test('chat drop reads Word and Excel sequentially through the original-file bridge without a model',async()=>{
+  const root=fakeRoot(), calls=[];
+  const files=[{name:'原件.docx',size:100},{name:'策略.xlsx',size:200}];
+  let active=0,peak=0;
+  const dispose=await renderCaseAssistant({project:{project_id:'direct-drop-sequence'},query:new URLSearchParams('conversation=retained'),showPage(){},root,
+    assistantApi:{list:async()=>({conversations:[]}),get:async()=>({...emptyConversation('retained'),source_ids:['old-source']}),send:()=>assert.fail('no model from drop'),create:()=>assert.fail('no conversation from drop')},
+    requirementsApi:{...materials,listSources:async()=>({sources:[{snapshot_id:'old-source',file_name:'原资料.md'}]}),upload:()=>assert.fail('documents must not use byte upload')},
+    localDocuments:{importFile:async(file,metadata)=>{calls.push({file,metadata});peak=Math.max(peak,++active);await tick();active--;return {snapshot_id:'direct-'+calls.length,file_name:file.name,reading_method:'python-local-path'};}}});
+  const text=root.nodes.get('[data-ca-text]');text.value='保留原测试范围';text.events.input({target:text});
+  let prevented=0;
+  await root.nodes.get('[data-ca-form]').events.drop({dataTransfer:{files},preventDefault(){prevented++;}});
+  assert.equal(prevented,1);assert.equal(peak,1);assert.equal(calls.length,2);
+  assert.equal(calls[0].file,files[0]);assert.equal(calls[1].file,files[1]);
+  assert.deepEqual(calls[0].metadata,{projectId:'direct-drop-sequence',kind:'PRD'});
+  assert.equal(text.value,'保留原测试范围');
+  for(const name of ['原资料.md','原件.docx','策略.xlsx'])assert.ok(root.nodes.get('[data-ca-files]').innerHTML.includes(name));
+  assert.match(root.nodes.get('[data-ca-local-status]').textContent,/本次已读取 2 份/);
+  assert.equal(root.nodes.get('[data-ca-local-files]').innerHTML,'');dispose();
+});
+
+test('a failed original-file drop remains retryable and cannot silently become a byte upload',async()=>{
+  const root=fakeRoot(),file={name:'失败原件.docx',size:100};let attempts=0;
+  const dispose=await renderCaseAssistant({project:{project_id:'direct-drop-retry'},showPage(){},root,
+    assistantApi:{list:async()=>({conversations:[]}),send:()=>assert.fail('failed source must not send'),create:()=>assert.fail('no generation')},
+    requirementsApi:{...materials,upload:()=>assert.fail('no encrypted byte upload')},
+    localDocuments:{importFile:async next=>{assert.equal(next,file);if(++attempts===1)throw Error('REQUIREMENT_LOCAL_PYTHON_READ_FAILED');return {snapshot_id:'retried-source',file_name:file.name,reading_method:'python-local-path'};}}});
+  const text=root.nodes.get('[data-ca-text]');text.value='保留范围';text.events.input({target:text});
+  await root.nodes.get('[data-ca-form]').events.drop({dataTransfer:{files:[file]},preventDefault(){}});
+  assert.match(root.nodes.get('[data-ca-local-files]').innerHTML,/失败原件.docx.*未读取/s);
+  assert.match(root.nodes.get('[data-ca-local-status]').textContent,/本次尚未读取成功，请重试或移除/);
+  assert.doesNotMatch(root.nodes.get('[data-ca-local-status]').textContent,/资料已加入当前对话/);
+  assert.equal(root.nodes.get('[data-ca-send]').disabled,true);
+  await root.nodes.get('[data-ca-form]').events.submit({preventDefault(){}});
+  assert.match(root.nodes.get('[data-ca-local-status]').textContent,/先重试或移除/);
+  await root.nodes.get('[data-ca-retry-local]').events.click();
+  assert.equal(attempts,2);assert.equal(text.value,'保留范围');
+  assert.match(root.nodes.get('[data-ca-local-status]').textContent,/本次已读取 1 份.*已读取的资料已加入当前对话/);
+  assert.equal(root.nodes.get('[data-ca-local-files]').innerHTML,'');
+  assert.match(root.nodes.get('[data-ca-files]').innerHTML,/失败原件.docx/);dispose();
+});
+
+test('busy reading and active generation explain rejected drops beside the chat input',async()=>{
+  const root=fakeRoot();let finish,calls=0;
+  const dispose=await renderCaseAssistant({project:{project_id:'drop-during-read'},showPage(){},root,
+    assistantApi:{list:async()=>({conversations:[]})},requirementsApi:materials,
+    localDocuments:{importFile:file=>{calls++;return new Promise(resolve=>{finish=()=>resolve({snapshot_id:'busy-source',file_name:file.name});});}}});
+  const drop=files=>root.nodes.get('[data-ca-form]').events.drop({dataTransfer:{files},preventDefault(){}});
+  const first=drop([{name:'正在读取.docx',size:100}]);
+  assert.match(root.nodes.get('[data-ca-local-status]').textContent,/正在读取 1\/1/);
+  await drop([{name:'不应加入.xlsx',size:100}]);
+  assert.equal(calls,1);assert.match(root.nodes.get('[data-ca-local-status]').textContent,/此次拖入未加入队列/);
+  finish();await first;assert.doesNotMatch(root.nodes.get('[data-ca-files]').innerHTML,/不应加入/);dispose();
+  const runningRoot=fakeRoot();
+  const active=await renderCaseAssistant({project:{project_id:'drop-during-generation'},query:new URLSearchParams('conversation=running'),showPage(){},root:runningRoot,
+    assistantApi:{list:async()=>({conversations:[]}),get:async()=>({...emptyConversation('running'),active_turn_id:'turn',turns:[{id:'turn',status:'RUNNING'}]})},requirementsApi:materials,
+    localDocuments:{importFile:()=>assert.fail('no read during generation')}});
+  await runningRoot.nodes.get('[data-ca-form]').events.drop({dataTransfer:{files:[{name:'稍后.docx',size:100}]},preventDefault(){}});
+  assert.match(runningRoot.nodes.get('[data-ca-local-status]').textContent,/当前正在处理.*此次拖入未加入队列/);active();
+});
+
+test('plain-browser drop opens the program window once and preserves text and pending files',async()=>{
+  const root=fakeRoot(),opens=[];
+  const dispose=await renderCaseAssistant({project:{project_id:'drop-open-program'},showPage(){},root,
+    assistantApi:{list:async()=>({conversations:[]})},requirementsApi:{...materials,uploadLocal:()=>assert.fail('no native picker fallback')},
+    openWorkbench:async options=>{opens.push(options);return {opened:true};}});
+  const text=root.nodes.get('[data-ca-text]');text.value='待提交范围';text.events.input({target:text});
+  await root.nodes.get('[data-ca-form]').events.drop({dataTransfer:{files:[{name:'待拖原件.xlsx',size:100}]},preventDefault(){}});
+  assert.match(root.nodes.get('[data-ca-local-status]').textContent,/请使用程序工作台窗口直接拖入/);
+  await root.nodes.get('[data-ca-open-workbench]').events.click();
+  assert.deepEqual(opens,[{route:'#/projects/drop-open-program/requirements'}]);
+  assert.equal(text.value,'待提交范围');assert.match(root.nodes.get('[data-ca-local-files]').innerHTML,/待拖原件.xlsx/);
+  assert.match(root.nodes.get('[data-ca-local-status]').textContent,/当前文本和待处理文件仍保留/);
+  root.nodes.get('[data-ca-remove-local]').events.click();
+  assert.equal(root.nodes.get('[data-ca-local-files]').innerHTML,'');assert.equal(text.value,'待提交范围');dispose();
+});
+
+test('chat document batches and sizes are bounded with visible feedback',async()=>{
+  const root=fakeRoot();let reads=0;
+  const dispose=await renderCaseAssistant({project:{project_id:'drop-bounds'},showPage(){},root,
+    assistantApi:{list:async()=>({conversations:[]})},requirementsApi:materials,
+    localDocuments:{importFile:()=>{reads++;assert.fail('invalid input must not reach bridge');}}});
+  const drop=files=>root.nodes.get('[data-ca-form]').events.drop({dataTransfer:{files},preventDefault(){}});
+  await drop(Array.from({length:11},(_,i)=>({name:`第${i}.docx`,size:100})));
+  assert.match(root.nodes.get('[data-ca-local-status]').textContent,/一次最多拖入 10 个文件/);
+  assert.equal(root.nodes.get('[data-ca-local-files]').innerHTML,'');
+  await drop([{name:'过大.docx',size:10*1024*1024+1}]);
+  assert.match(root.nodes.get('[data-ca-local-files]').innerHTML,/过大.docx.*10 MiB/s);assert.equal(reads,0);dispose();
 });
 
 test('unavailable model still allows preparing documents without uploading or generating',async()=>{
@@ -173,9 +337,9 @@ test('unavailable model still allows preparing documents without uploading or ge
   const upload=root.nodes.get('[data-ca-upload]'),send=root.nodes.get('[data-ca-send]');
   assert.equal(upload.disabled,false);assert.equal(send.disabled,true);
   assert.match(root.nodes.get('[data-ca-error]').innerHTML,/启用模型工作台\.cmd/);
-  upload.events.change({target:{files:[{name:'需求.docx',size:100}],value:'selected'}});
+  upload.events.change({target:{files:[{name:'需求.md',size:100}],value:'selected'}});
   const files=root.nodes.get('[data-ca-files]').innerHTML;
-  assert.match(files,/需求.docx/);assert.doesNotMatch(files,/data-ca-remove-file[^>]*disabled/);
+  assert.match(files,/需求.md/);assert.doesNotMatch(files,/data-ca-remove-file[^>]*disabled/);
   assert.match(root.nodes.get('[data-ca-error]').innerHTML,/启用模型工作台\.cmd/);
   await root.nodes.get('[data-ca-form]').events.submit({preventDefault(){}});
   assert.equal(send.disabled,true);dispose();

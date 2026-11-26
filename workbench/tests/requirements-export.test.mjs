@@ -99,6 +99,23 @@ test('visible edits cannot reuse the hidden confirmed snapshot', async t => {
   assert.equal(result.result.skipped_unimportable, 1);
 });
 
+test('rich text, hyperlinks, extra styled columns and hidden business rows or columns invalidate a snapshot', async t => {
+  const { manager, project, bytes, upload } = await setup(t);
+  for (const change of [
+    sheet => { sheet.getCell('B2').value = {richText: [{text: '查订单'}]}; },
+    sheet => { sheet.getCell('B2').value = {text: '查订单', hyperlink: 'https://example.invalid/'}; },
+    sheet => { sheet.getCell('N2').numFmt = '@'; },
+    sheet => { sheet.getRow(2).hidden = true; },
+    sheet => { sheet.getColumn(2).hidden = true; },
+  ]) {
+    const changed = await edit(bytes, workbook => change(workbook.getWorksheet('测试用例')));
+    const saved = await upload(changed);
+    const preview = await manager.preview(project.project_id, {upload_id: saved.upload_id});
+    assert.equal(preview.summary.UNIMPORTABLE, 1);
+    assert(preview.items[0].issues.some(issue => issue.code === 'CASE_WORKBOOK_VISIBLE_CHANGED_REVIEW_REQUIRED'));
+  }
+});
+
 test('tampered snapshot, missing snapshot and another project are rejected', async t => {
   const { manager, project, bytes, upload } = await setup(t);
   const other = await manager.createProject({ name: '另一项目', description: '' });

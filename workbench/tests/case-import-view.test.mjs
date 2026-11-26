@@ -3,7 +3,11 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import vm from 'node:vm';
 import { chromium } from '@playwright/test';
-import { uploadCaseFile } from '../web-v2/api.js';
+import { uploadCaseFile, ApiError } from '../web-v2/api.js';
+import os from 'node:os';
+import path from 'node:path';
+import { CaseLibraryStore } from '../server/cases/store.mjs';
+import { CaseLibraryManager } from '../server/cases/manager.mjs';
 
 // Exercise the real import renderer and handlers offline; no workbench or HTTP target is started.
 const app = await fs.readFile(new URL('../web-v2/app.js', import.meta.url), 'utf8');
@@ -13,11 +17,11 @@ const source = app.slice(app.indexOf('const mappingLabels ='), app.indexOf('func
 function view() {
   const nodes = new Map(), requests = [], pages = [];
   const node = selector => {
-    if (!nodes.has(selector)) nodes.set(selector, { dataset:{}, value:'', open:false, disabled:false, innerHTML:'',
+    if (!nodes.has(selector)) nodes.set(selector, { dataset:selector==='#import-view'?{projectId:'p'}:{}, isConnected:true, querySelectorAll:()=>[], value:'', open:false, disabled:false, innerHTML:'',
       addEventListener(name, listener) { this[name] = listener; } });
     return nodes.get(selector);
   };
-  const context = vm.createContext({ state:{importDrafts:new Map()}, encodeURIComponent,
+  const context = vm.createContext({ state:{importDrafts:new Map(),activeProjectId:'p'}, encodeURIComponent, AbortController, setTimeout, clearTimeout, confirm:()=>false, route:()=>({raw:'/projects/p/import'}),
     setBreadcrumb(){}, projectTabs(){return '';}, showPage(html){pages.push(html);}, toast(){}, messageFor:error=>error.message,
     document:{querySelector:node,querySelectorAll:()=>[]},
     jsonOptions:body=>({method:'POST',body:JSON.stringify(body)}),
@@ -36,10 +40,182 @@ function draft(overrides = {}) {
 test('file selection accepts CSV and links the fixed Excel template without confirming anything', () => {
   const {context,pages,requests}=view();
   context.renderImport({project_id:'p',name:'离线项目'});
-  assert.match(pages.at(-1), /accept="\.csv,\.xlsx,\.json"/);
+  assert.match(pages.at(-1), /accept="\.csv,\.json"/);
+  assert.match(pages.at(-1), /id="upload-local-excel"/);
+  assert.match(pages.at(-1), /选择本机 Excel/);
   assert.match(pages.at(-1), /href="\/workspace\/test-case-template\.xlsx" download="测试用例模板\.xlsx"/);
-  assert.match(pages.at(-1), /上传后先预览，再确认导入/);
+  assert.match(pages.at(-1), /读取后先预览，再确认导入/);
   assert.deepEqual(requests, []);
+});
+
+test('native Excel selection shows waiting state and cancellation preserves an empty import', async () => {
+  const {context,node,requests,pages}=view();
+  let cancel;
+  context.uploadLocalCaseFile=()=>new Promise((resolve,reject)=>{cancel=()=>reject(Error('REQUIREMENT_LOCAL_PICK_CANCELLED'));});
+  context.renderImport({project_id:'p',name:'离线项目'});
+  const selecting=node('#upload-local-excel').click();
+  assert.match(node('#import-operation-status').textContent,/请在本机文件窗口选择 Excel/);
+  assert.equal(context.state.importDrafts.get('p').busy,'local-upload');
+  cancel(); await selecting;
+  assert.equal(context.state.importDrafts.get('p').upload,null);
+  assert.equal(context.state.importDrafts.get('p').busy,false);
+  assert.match(pages.at(-1),/选择本机 Excel/);
+  assert.deepEqual(requests,[]);
+});
+
+test('CSV decoding failure remains visible with actionable guidance until another file is chosen', async () => {
+  const {context,node,pages}=view();
+  const labelsStart=app.indexOf('const errorLabels =');
+  const labelsEnd=app.indexOf('\n};',labelsStart)+3;
+  const messageStart=app.indexOf('function messageFor(error)');
+  const messageEnd=app.indexOf('\n',messageStart);
+  vm.runInContext(app.slice(labelsStart,labelsEnd)+'\n'+app.slice(messageStart,messageEnd),context);
+  context.uploadCaseFile=async()=>{const error=Error('CASE_CSV_ENCODING_UNSUPPORTED');error.code=error.message;throw error;};
+  context.renderImport({project_id:'p',name:'合成项目'});
+  node('#import-file').files=[{name:'cases.csv',size:40}];
+  await node('#upload-file').click();
+  assert.match(pages.at(-1), /role="alert" data-import-upload-error/);
+  assert.match(pages.at(-1), /无法按 UTF-8 或 GB18030 读取/);
+  assert.match(pages.at(-1), /检查文件编码及文件保护状态/);
+  assert.match(pages.at(-1), /重新导出为 UTF-8 CSV/);
+  assert.doesNotMatch(pages.at(-1), /CASE_CSV_ENCODING_UNSUPPORTED/);
+  let removed=false;node('[data-import-upload-error]').remove=()=>{removed=true;};
+  node('#import-file').files=[{name:'reexported.csv',size:30}];
+  node('#import-file').change();
+  assert.equal(removed,true);
+  assert.equal(context.state.importDrafts.get('p').uploadError,null);
+  assert.equal(node('#upload-file').disabled,false);
+});
+
+test('successful import stays successful when the subsequent project refresh times out', async () => {
+  const {context,node,pages,requests}=view(), notices=[];
+  const d=context.draftFor('p');d.upload={upload_id:'upload-one',file_name:'synthetic.csv',source_type:'csv'};
+  d.preview={preview_id:'preview-one',summary:{NEW:1,DUPLICATE:0,CONFLICT:0,PENDING_CLARIFICATION:0,UNIMPORTABLE:0},items:[]};
+  const result={added:1,skipped_duplicate:0,skipped_conflict:0,skipped_unimportable:0,imported_case_ids:['case-one']};
+  context.mutate=async(path,options)=>{requests.push({path,body:JSON.parse(options.body)});return {project:{project_id:'p',imports:[{preview_id:'preview-one',result}]},result,idempotent:false};};
+  context.loadProject=async(_id,isCurrent)=>{assert.equal(isCurrent(),true);throw Error('CASE_PROJECT_READ_TIMEOUT');};
+  context.toast=(...args)=>notices.push(args);context.renderImport({project_id:'p',name:'合成项目'});
+  await node('#confirm-import').click();
+  assert.equal(requests.length,1);assert.match(requests[0].path,/imports\/preview-one\/confirm$/);
+  assert.match(pages.at(-1),/导入确认已完成/);assert.match(pages.at(-1),/本次新增 1 条/);
+  assert.match(notices.at(-1)[0],/导入已保存，但项目数据刷新失败/);assert.equal(d.busy,false);
+});
+
+function importConfirmFixture(){
+  const v=view(),d=v.context.draftFor('p');d.upload={upload_id:'upload-one',file_name:'synthetic.csv',source_type:'csv'};
+  d.preview={preview_id:'preview-one',summary:{NEW:0,DUPLICATE:0,CONFLICT:1,PENDING_CLARIFICATION:0,UNIMPORTABLE:0},items:[{
+    candidate_key:'conflict-one',classification:'CONFLICT',content:{external_id:'SYN',title:'合成',steps:[]},source_location:{sheet:'S',row:2},issues:[],
+  }]};
+  const choices=[{dataset:{conflict:'conflict-one'},value:'IMPORT_COPY',addEventListener(name,handler){this[name]=handler;}}],notices=[];
+  v.context.document.querySelectorAll=selector=>selector==='[data-conflict]'?choices:[];
+  v.context.toast=(...args)=>notices.push(args);v.context.loadProject=async()=>({project_id:'p'});
+  return {...v,d,choices,notices};
+}
+function confirmResponse(idempotent=false){
+  const result={added:1,skipped_duplicate:0,skipped_conflict:0,skipped_unimportable:0,imported_case_ids:['case-one'],scripts_added:0,scripts_skipped:0};
+  return {project:{project_id:'p',imports:[{preview_id:'preview-one',result:{...result}}]},result,idempotent};
+}
+
+test('unknown confirm response keeps preview and original decisions; explicit retry uses the identical identity and choices',async()=>{
+  const f=importConfirmFixture(),sent=[];let calls=0;
+  f.context.mutate=async(path,options)=>{sent.push({path,body:options.body});if(++calls===1)throw new ApiError('WORKBENCH_UNREACHABLE',0);return confirmResponse(true);};
+  f.context.renderImport({project_id:'p',name:'合成项目'});await f.node('#confirm-import').click();
+  assert.equal(f.d.result,null);assert.equal(f.d.confirmUncertain.previewId,'preview-one');assert.equal(f.d.confirmUncertain.decisions['conflict-one'],'IMPORT_COPY');
+  assert.match(f.pages.at(-1),/结果暂未确认，可能已保存/);assert.match(f.pages.at(-1),/重试确认原预览/);assert.match(f.pages.at(-1),/查看项目用例/);
+  assert.match(f.pages.at(-1),/data-conflict="conflict-one" disabled/);assert.doesNotMatch(f.pages.at(-1),/确认导入前不会新增用例/);
+  f.choices[0].value='SKIP';await f.node('#confirm-import').click();
+  assert.equal(sent.length,2);assert.equal(sent[0].path,sent[1].path);assert.equal(sent[0].body,sent[1].body);
+  assert.match(f.pages.at(-1),/导入确认已完成/);assert.equal(f.d.result.idempotent,true);assert.equal(f.d.confirmUncertain,null);
+});
+
+test('malformed success response remains unknown and can retry the same preview',async()=>{
+  const f=importConfirmFixture(),sent=[];f.context.mutate=async(path,options)=>{sent.push({path,body:options.body});return sent.length===1?{}:confirmResponse(true);};
+  f.context.renderImport({project_id:'p',name:'合成项目'});await f.node('#confirm-import').click();
+  assert.equal(f.d.result,null);assert.equal(f.d.confirmUncertain.previewId,'preview-one');assert.match(f.pages.at(-1),/结果暂未确认/);
+  await f.node('#confirm-import').click();assert.equal(sent[0].path,sent[1].path);assert.equal(f.d.result.idempotent,true);
+});
+
+test('a known rejection is explained without claiming the import may have saved; an earlier unknown remains unknown',async()=>{
+  const f=importConfirmFixture();f.context.mutate=async()=>{throw new ApiError('CASE_IMPORT_PREVIEW_STALE',409);};
+  f.context.renderImport({project_id:'p',name:'合成项目'});await f.node('#confirm-import').click();
+  assert.equal(f.d.confirmUncertain,null);assert.equal(f.d.result,null);assert.match(f.notices.at(-1)[0],/CASE_IMPORT_PREVIEW_STALE/);
+  f.d.confirmUncertain={previewId:'preview-one',decisions:{'conflict-one':'IMPORT_COPY'}};f.context.renderImport({project_id:'p',name:'合成项目'});
+  await f.node('#confirm-import').click();assert.equal(f.d.confirmUncertain.previewId,'preview-one');assert.match(f.notices.at(-1)[0],/重试被拒绝/);assert.match(f.notices.at(-1)[0],/此前导入结果仍未确认/);
+});
+
+test('uncertain confirmation survives leaving the page while the response is lost',async()=>{
+  const f=importConfirmFixture();let reject;f.context.mutate=()=>new Promise((_,fail)=>{reject=fail;});
+  let raw='/projects/p/import';f.context.route=()=>({raw});f.context.renderImport({project_id:'p',name:'合成项目'});
+  const pending=f.node('#confirm-import').click(),paintCount=f.pages.length;raw='/projects/else/cases';f.context.state.activeProjectId='else';
+  reject(new ApiError('WORKBENCH_UNREACHABLE',0));await pending;
+  assert.equal(f.pages.length,paintCount);assert.equal(f.d.confirmUncertain.previewId,'preview-one');
+  raw='/projects/p/import';f.context.state.activeProjectId='p';f.context.renderImport({project_id:'p',name:'合成项目'});
+  assert.match(f.pages.at(-1),/结果暂未确认/);assert.match(f.pages.at(-1),/重试确认原预览/);
+});
+
+test('hung confirmation times out, aborts the request and keeps the same preview for manual retry',async()=>{
+  const f=importConfirmFixture();let expire,signal;f.context.setTimeout=(fn,ms)=>{assert.equal(ms,120000);expire=fn;return 1;};f.context.clearTimeout=()=>{};
+  f.context.mutate=(_path,options)=>{signal=options.signal;return new Promise(()=>{});};
+  f.context.renderImport({project_id:'p',name:'合成项目'});const pending=f.node('#confirm-import').click();expire();await pending;
+  assert.equal(signal.aborted,true);assert.equal(f.d.confirmUncertain.previewId,'preview-one');assert.match(f.pages.at(-1),/结果暂未确认/);
+});
+
+test('confirmation validation accepts real manager results, including idempotent replay, and rejects incomplete identity or counts',async t=>{
+  const root=await fs.mkdtemp(path.join(os.tmpdir(),'case-confirm-shape-'));t.after(()=>fs.rm(root,{recursive:true,force:true}));
+  const store=new CaseLibraryStore(root);await store.init();const manager=new CaseLibraryManager(store);
+  const project=await manager.createProject({name:'合成',description:''});
+  const bytes=await fs.readFile(new URL('../examples/M3A_CASE_IMPORT_TEMPLATE_V1.xlsx',import.meta.url));
+  const upload=await manager.upload({fileName:'synthetic.xlsx',contentType:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',body:bytes});
+  const mapping={external_id:'用例编号',title:'标题',module:'模块',preconditions:'前置条件',test_data:'测试数据',steps:'步骤',expected:'逐步预期',status:'内容状态'};
+  const preview=await manager.preview(project.project_id,{upload_id:upload.upload_id,sheet_name:'项目A示例',mapping});
+  const first=await manager.confirm(project.project_id,preview.preview_id),retry=await manager.confirm(project.project_id,preview.preview_id);
+  const f=view();assert.equal(f.context.confirmedImportResult(first,project.project_id,preview.preview_id),true);
+  assert.equal(retry.idempotent,true);assert.equal(f.context.confirmedImportResult(retry,project.project_id,preview.preview_id),true);
+  assert.equal(f.context.confirmedImportResult({},project.project_id,preview.preview_id),false);
+  assert.equal(f.context.confirmedImportResult(first,'wrong-project',preview.preview_id),false);
+  assert.equal(f.context.confirmedImportResult(first,project.project_id,'wrong-preview'),false);
+  assert.equal(f.context.confirmedImportResult({...first,result:{...first.result,added:99}},project.project_id,preview.preview_id),false);
+});
+
+test('an unknown confirmation cannot discard its preview without an explicit confirmation',async()=>{
+  const f=importConfirmFixture();f.context.mutate=async()=>{throw new ApiError('WORKBENCH_UNREACHABLE',0);};
+  f.context.renderImport({project_id:'p',name:'合成项目'});await f.node('#confirm-import').click();
+  assert.match(f.pages.at(-1),/不要刷新或关闭页面/);assert.equal(f.d.confirmUncertain.previewId,'preview-one');
+  f.node('#redo-preview').click();assert.equal(f.d.preview.preview_id,'preview-one');assert.equal(f.d.confirmUncertain.previewId,'preview-one');
+  f.node('#replace-file-preview').click();assert.equal(f.d.preview.preview_id,'preview-one');assert.equal(f.d.confirmUncertain.previewId,'preview-one');
+  f.context.confirm=()=>true;f.node('#replace-file-preview').click();assert.equal(f.d.preview,null);assert.equal(f.d.confirmUncertain,null);
+});
+
+test('a known error code with the wrong or missing HTTP status remains an unknown result',async()=>{
+  for(const error of [new ApiError('CASE_IMPORT_PREVIEW_STALE',500),Error('CASE_IMPORT_PREVIEW_STALE'),Error('unexpected')]){
+    const f=importConfirmFixture();f.context.mutate=async()=>{throw error;};f.context.renderImport({project_id:'p',name:'合成项目'});
+    await f.node('#confirm-import').click();assert.equal(f.d.confirmUncertain.previewId,'preview-one');assert.match(f.pages.at(-1),/结果暂未确认/);
+  }
+});
+
+function importUnloadProbe(state){
+  const start=app.indexOf('function isDirty()'),end=app.indexOf('let projectListReadSequence',start),events=new Map();
+  const context=vm.createContext({state,hasExecutionFeedbackDraft:()=>false,window:{addEventListener:(name,fn)=>events.set(name,fn)},
+    document:{addEventListener(){}},location:{hash:'#/projects/p/import'},confirm:()=>{throw Error('in-app navigation must not prompt');},render(){}});
+  vm.runInContext(app.slice(start,end),context);
+  return {context,warning(){const event={prevented:false,preventDefault(){this.prevented=true;},returnValue:undefined};events.get('beforeunload')(event);return event.prevented;}};
+}
+
+test('in-flight import blocks browser unload, successful completion clears it, and in-app navigation remains available',async()=>{
+  const f=importConfirmFixture();let resolve;f.context.mutate=()=>new Promise(yes=>{resolve=yes;});
+  f.context.renderImport({project_id:'p',name:'合成项目'});const pending=f.node('#confirm-import').click();
+  const probe=importUnloadProbe(f.context.state);assert.equal(f.d.busy,'confirm');assert.equal(probe.warning(),true);
+  assert.equal(probe.context.go('#/projects/p/cases'),true);assert.equal(f.d.preview.preview_id,'preview-one');
+  resolve(confirmResponse());await pending;assert.equal(f.d.busy,false);assert.equal(f.d.confirmUncertain,null);assert.equal(probe.warning(),false);
+});
+
+test('known import rejection clears unload warning but unknown failure keeps it',async()=>{
+  for(const [error,expected] of [[new ApiError('CASE_IMPORT_PREVIEW_STALE',409),false],[new ApiError('WORKBENCH_UNREACHABLE',0),true]]){
+    const f=importConfirmFixture();let reject;f.context.mutate=()=>new Promise((_,fail)=>{reject=fail;});
+    f.context.renderImport({project_id:'p',name:'合成项目'});const pending=f.node('#confirm-import').click();const probe=importUnloadProbe(f.context.state);
+    assert.equal(probe.warning(),true);reject(error);await pending;assert.equal(f.d.busy,false);assert.equal(probe.warning(),expected);
+    if(expected){assert.equal(f.d.confirmUncertain.previewId,'preview-one');assert.equal(probe.context.go('#/projects/p/cases'),true);}
+  }
 });
 
 test('complete backend suggestions default to a closed mapping panel and never use historical results', () => {
@@ -51,6 +227,23 @@ test('complete backend suggestions default to a closed mapping panel and never u
   assert.equal(input.mapping.status,'');
   assert.ok(!Object.values(input.mapping).includes('实际结果'));
   assert.equal(input.preview,null);
+});
+
+test('preview distinguishes source clarification from later case content review even when none need clarification', () => {
+  const {context}=view();
+  const html=context.renderPreviewStage({preview:{summary:{NEW:1,DUPLICATE:0,CONFLICT:0,PENDING_CLARIFICATION:0,UNIMPORTABLE:0},items:[{
+    content:{external_id:'TC-1',title:'完整来源',steps:[{action:'打开',expected:'看到首页'}]},
+    classification:'NEW',candidate_key:'c',source_location:{sheet:'用例',row:2},issues:[],
+  }]}});
+  const text=html.replace(/<[^>]*>/g,' ').replace(/\s+/g,' ');
+  assert.match(text,/待澄清/);
+  assert.match(text,/内容待确认|正文待确认/);
+  // Zero source ambiguities must not read as zero later reviews. Ordinary new
+  // cases can retain an explicitly confirmed source status; others need review.
+  assert.match(text,/(?:其他|普通)[^。；]{0,12}(?:新增|用例)|新增[^。；]{0,12}其他用例/);
+  assert.match(text,/(?:内容|正文)待确认[^。；]*(?:核对|审核|确认)/);
+  assert.match(text,/来源[^。；]*(?:已确认|确认状态)[^。；]*(?:保留|状态)|来源[^。；]*保留[^。；]*已确认/);
+  assert.doesNotMatch(text,/待澄清\s*0[^。；]*(?:均已确认|无需确认|无需审核)/);
 });
 
 test('assistant Excel case type suggestion remains selected and is submitted for import preview', async () => {
@@ -125,9 +318,9 @@ test('raw source fields are escaped, collapsed, and kept outside expected result
   assert.match(raw,/<details class="import-source-fields">/);assert.doesNotMatch(raw,/<script>|<img/);
   assert.match(raw,/&lt;script&gt;danger\(\)&lt;\/script&gt;/);assert.match(raw,/历史通过 &amp; 未复测/);
   assert.equal(context.originalSourceFieldsHtml({}), '');
-  const html=context.renderPreviewStage({summary:{NEW:0,DUPLICATE:0,CONFLICT:0,PENDING_CLARIFICATION:1,UNIMPORTABLE:0},items:[{
+  const html=context.renderPreviewStage({preview:{summary:{NEW:0,DUPLICATE:0,CONFLICT:0,PENDING_CLARIFICATION:1,UNIMPORTABLE:0},items:[{
     content:{external_id:'TC-1',title:'用例',steps:[{action:'打开',expected:''}]},classification:'PENDING_CLARIFICATION',candidate_key:'c',
-    source_location:{sheet:'表',row:2},root_source:{source_fields:fields},issues:[]}]});
+    source_location:{sheet:'表',row:2},root_source:{source_fields:fields},issues:[]}]}});
   assert.match(html,/预期：（缺失，导入后保持待确认）/);
   assert.match(html,/原表信息（实际结果仅为历史记录）/);
   assert.match(html,/不代表本次测试结果或内容确认状态/);
@@ -168,7 +361,8 @@ test('offline browser keeps recognized columns folded, preserves manual adjustme
       content:{external_id:'TC-1',title:'用例',steps:[{action:'打开',expected:''}]},classification:'PENDING_CLARIFICATION',candidate_key:'c',
       source_location:{sheet:'电价管理',row:2},root_source:{source_fields:{'实际结果':'历史通过 <script>window.rawExecuted=true</script>'}},issues:[]}]};
     await page.addScriptTag({content:`
-      const state={importDrafts:new Map([['p',${JSON.stringify(input)}]])};
+      const state={importDrafts:new Map([['p',${JSON.stringify(input)}]]),activeProjectId:'p'};
+      const route=()=>({raw:'/projects/p/import'});
       const setBreadcrumb=()=>{},projectTabs=()=>'',toast=()=>{},messageFor=e=>e.message;
       const showPage=html=>document.querySelector('#app').innerHTML=html;
       const jsonOptions=body=>({method:'POST',body:JSON.stringify(body)});

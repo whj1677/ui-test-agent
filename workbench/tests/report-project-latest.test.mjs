@@ -29,7 +29,11 @@ test('reports retain HTTP plan qualification without claiming product approval a
   const content={external_id:'A',title:'业务查询',case_type:'BACKEND',steps:[{order:1,action:'查询',expected:'返回授权业务值'},{order:2,action:'核对',expected:'分页正确'}]};
   const observed=run('http-a','A','FAILED','01',{schema:'workbench/backend-run-v1',origin:'HTTP_BACKEND_PLAN',
     qualification:'CONFIRMED_HTTP_PLAN_NOT_PRODUCT_APPROVAL',approval_status:'NOT_APPROVED',frozen_case_content:content,
-    steps:[{order:1,status:'FAILED',actual:false},{order:2,status:'PASSED',actual:0}]});
+    // backend-manager stores execution.mjs assertion results inside http_evidence.
+    http_evidence:{setup:[],cleanup:[],steps:[
+      {order:1,status:'FAILED',requests:[{request_id:'query',status:'FAILED',request:{method:'GET',url:'http://127.0.0.1:4381/api/query'},response:{status:200,json:{enabled:false}},assertions:[{target:'json',pointer:'/enabled',op:'equals',expected:true,actual:false,actual_exists:true,status:'FAILED'}]}]},
+      {order:2,status:'PASSED',requests:[{request_id:'count',status:'PASSED',request:{method:'GET',url:'http://127.0.0.1:4381/api/count'},response:{status:200,json:{count:0}},assertions:[{target:'json',pointer:'/count',op:'equals',expected:0,actual:0,actual_exists:true,status:'PASSED'}]}]}
+    ]}});
   const reports=new ReportSnapshots({root:path.join(dir,'reports'),caseStore:{getProject:async()=>project},records:async()=>[observed],
     batchManager:{list:async()=>[]},store:{runDirectory:()=>dir},buildStore:{taskDirectory:()=>dir}});
   for(const scopeName of ['run','project_latest']){
@@ -40,13 +44,27 @@ test('reports retain HTTP plan qualification without claiming product approval a
     assert.equal(entry.product_approval_status,'NOT_APPROVED');
     const html=await reports.html(snapshot.report_id,'project-a');
     assert.match(html,/已确认HTTP执行计划，非产品验收结论/);
-    assert.match(html,/失败 \/ false/);assert.match(html,/通过 \/ 0/);
+    const stepsTable=html.match(/<table class="steps">([\s\S]*?)<\/table>/)?.[1];
+    assert.ok(stepsTable,'the report contains the business step table');
+    const stepRows=[...stepsTable.matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr>/g)].map(match=>match[1]);
+    const failedStep=stepRows.find(row=>row.includes('data-label="步骤">1</td>'));
+    assert.ok(failedStep,'the failed query step is present');
+    for(const fact of [/失败/,/\/enabled/,/预期 true/,/实际 false/])assert.match(failedStep,fact);
+    const passedStep=stepRows.find(row=>row.includes('data-label="步骤">2</td>'));
+    assert.ok(passedStep,'the successful count step is present');
+    assert.match(passedStep,/通过 \/ 0(?:<|（)/);
     assert.doesNotMatch(html,/PASSED \/|FAILED \//);
     const frozen=JSON.stringify(snapshot);
     observed.qualification='NOT_APPROVED';
     assert.equal(JSON.stringify(await reports.get(snapshot.report_id,'project-a')),frozen);
     observed.qualification='CONFIRMED_HTTP_PLAN_NOT_PRODUCT_APPROVAL';
   }
+  delete observed.http_evidence;
+  observed.steps=[{order:1,status:'FAILED',actual:false},{order:2,status:'PASSED',actual:0}];
+  const untrusted=await reports.create('project-a',{scope:'run',run_id:'http-a',request_id:'qualification-no-http-evidence'});
+  const untrustedHtml=await reports.html(untrusted.report_id,'project-a');
+  assert.match(untrustedHtml,/失败 \/ 实际值未采集/);assert.match(untrustedHtml,/通过 \/ 实际值未采集/);
+  assert.doesNotMatch(untrustedHtml,/失败 \/ false|通过 \/ 0/);
 });
 
 test('cross-batch latest takes the last failure, keeps current-version absence, and excludes development results',()=>{
@@ -176,8 +194,77 @@ test('media is stored once and report list never exposes embedded attachment dat
   const latest=await reports.create('project-a',{scope:'project_latest',group_key:'all',request_id:'latest-image-once'});
   assert.equal(latest.entries[0].media[0].included,true);
   assert.equal(JSON.stringify(latest).split('data:image/png;base64,').length-1,1);
-  const listed=await reports.list('project-a');
+  const canonical=reports.file(latest.report_id),readFile=fs.readFile;
+  t.mock.method(fs,'readFile',(file,...args)=>{
+    assert.notEqual(path.resolve(file),canonical,'a fresh list uses metadata written during creation');
+    return readFile(file,...args);
+  });
+  const listed=await new ReportSnapshots({root:reports.root}).list('project-a');
   assert.equal(JSON.stringify(listed).includes('data:image/png;base64,'),false);
   assert.equal(listed[0].groups[0].entry_count,3);
+});
+
+test('legacy report metadata survives a new instance and concurrent lists read each snapshot once',async t=>{
+  const root=await fs.mkdtemp(path.join(os.tmpdir(),'report-list-metadata-'));t.after(()=>fs.rm(root,{recursive:true,force:true}));
+  const id='report-'+'a'.repeat(40),file=path.join(root,id+'.json');
+  const snapshot={schema:'workbench/report-snapshot-v1',report_id:id,project:{project_id:'project-a',name:'fixture'},
+    scope:'project_latest',counts:{requested:1,passed:1},entries:[{media:[{data_url:'data:image/png;base64,'+'a'.repeat(128*1024)}]}],
+    groups:[{group_key:'one',entries:[{case_id:'one'}]}]};
+  const body=Buffer.from(JSON.stringify(snapshot));await fs.writeFile(file,body);
+  const readFile=fs.readFile;let canonicalReads=0;
+  t.mock.method(fs,'readFile',(target,...args)=>{if(path.resolve(target)===file)canonicalReads++;return readFile(target,...args);});
+  const first=new ReportSnapshots({root});
+  const results=await Promise.all([first.list('project-a'),first.list('project-a'),first.list('project-a')]);
+  assert.equal(canonicalReads,1);
+  assert.deepEqual(results[0],results[1]);assert.deepEqual(results[1],results[2]);
+  assert.equal(results[0][0].entry_count,1);assert.equal(results[0][0].groups[0].entry_count,1);
+  assert.equal(JSON.stringify(results[0]).includes('data:image'),false);
+  assert.deepEqual(await new ReportSnapshots({root}).list('project-a'),results[0]);
+  assert.equal(canonicalReads,1,'a new process-equivalent instance reads the small persisted metadata');
+  assert.deepEqual(await readFile(file),body,'migration never rewrites canonical bytes');
+  const metadata=await readFile(path.join(root,id+'.list.json'),'utf8');
+  assert.ok(Buffer.byteLength(metadata)<body.length/10);assert.equal(metadata.includes('data:image'),false);
+  await new ReportSnapshots({root}).get(id,'project-a');
+  assert.equal(canonicalReads,2,'details still read the canonical snapshot');
+});
+
+test('invalid list metadata is rebuilt, while canonical changes and corruption remain authoritative',async t=>{
+  const root=await fs.mkdtemp(path.join(os.tmpdir(),'report-list-invalidation-'));t.after(()=>fs.rm(root,{recursive:true,force:true}));
+  const id='report-'+'b'.repeat(40),file=path.join(root,id+'.json'),metadata=path.join(root,id+'.list.json');
+  const snapshot={schema:'workbench/report-snapshot-v1',report_id:id,project:{project_id:'project-a'},counts:{requested:1},entries:[{}]};
+  await fs.writeFile(file,JSON.stringify(snapshot));
+  const first=new ReportSnapshots({root});await first.list('project-a');
+  const original=JSON.parse(await fs.readFile(metadata,'utf8'));
+  const bad={...original,summary:{...original.summary,entry_count:999}};
+  await fs.writeFile(metadata,JSON.stringify(bad));
+  assert.equal((await new ReportSnapshots({root}).list('project-a'))[0].entry_count,1);
+  await fs.writeFile(metadata,'{broken-cache');
+  assert.equal((await new ReportSnapshots({root}).list('project-a'))[0].entry_count,1);
+  snapshot.entries.push({});snapshot.counts.requested=2;await fs.writeFile(file,JSON.stringify(snapshot));
+  const refreshed=await first.list('project-a');
+  assert.equal(refreshed[0].entry_count,2);assert.equal(refreshed[0].counts.requested,2);
+  assert.notEqual(JSON.parse(await fs.readFile(metadata,'utf8')).signature,original.signature);
+  await fs.writeFile(path.join(root,id+'.html'),'previously rendered HTML');
+  await fs.writeFile(file,'{broken-canonical');
+  await assert.rejects(first.list('project-a'),SyntaxError);
+  await assert.rejects(new ReportSnapshots({root}).list('project-a'),SyntaxError);
+  await assert.rejects(first.get(id,'project-a'),SyntaxError);
+  await assert.rejects(first.html(id,'project-a'),SyntaxError,'cached HTML cannot hide corrupt canonical JSON');
+  await fs.unlink(file);
+  assert.deepEqual(await new ReportSnapshots({root}).list('project-a'),[],'orphaned metadata is never served');
+});
+
+test('list metadata persistence failure does not fail a valid report or rewrite its source',async t=>{
+  const root=await fs.mkdtemp(path.join(os.tmpdir(),'report-list-write-failure-'));t.after(()=>fs.rm(root,{recursive:true,force:true}));
+  const id='report-'+'c'.repeat(40),file=path.join(root,id+'.json');
+  const body=JSON.stringify({schema:'workbench/report-snapshot-v1',report_id:id,project:{project_id:'project-a'},entries:[{}]});
+  await fs.writeFile(file,body);
+  const rename=fs.rename;
+  t.mock.method(fs,'rename',(from,to)=>String(to).endsWith('.list.json')?Promise.reject(Object.assign(Error('controlled metadata write failure'),{code:'EINVAL'})):rename(from,to));
+  const reports=new ReportSnapshots({root});
+  assert.equal((await reports.list('project-a'))[0].entry_count,1);
+  assert.equal((await new ReportSnapshots({root}).list('project-a'))[0].entry_count,1);
+  assert.equal(await fs.readFile(file,'utf8'),body);
+  assert.equal((await fs.readdir(root)).some(name=>name.endsWith('.tmp')),false);
 });
 

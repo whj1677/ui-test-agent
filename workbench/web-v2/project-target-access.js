@@ -1,4 +1,4 @@
-import { esc } from './workflow.js';
+import { esc, bindModalFocus } from './workflow.js';
 
 const post = body => ({ method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
 const authorizationErrors = {
@@ -103,21 +103,25 @@ export async function requestCandidateTrialAuthorization({ project, selection, c
     <label class="notice"><input id="trial-confirm" type="checkbox">我确认授权此精确候选仅作非生产技术试跑。</label><p id="trial-auth-error" role="alert"></p>
   </div><footer><button class="button" data-close>取消</button><button class="button primary" id="trial-authorize" disabled>明确授权</button></footer></section></div>`;
   const dialog = root.firstElementChild;
-  let closed=false,pending=false;
+  let closed=false,pending=false,ownershipObserver=null;
   const ownsDialog=()=>root.firstElementChild===dialog&&dialog.isConnected!==false;
   const live=()=>!closed&&routeCurrent()&&ownsDialog();
   // The caller may read automation before opening the next dialog. Keep this
   // guard valid during that read, even after our own dialog has been removed.
   const followupCurrent=()=>!closed&&routeCurrent()&&(!root.firstElementChild||root.firstElementChild===dialog);
-  const onKey=event=>{if(event.key==='Escape')close();};
   const close = () => {
     closed=true;
     window.removeEventListener('hashchange',close);
-    document.removeEventListener('keydown',onKey);
+    ownershipObserver?.disconnect();
+    focus.dispose({ restoreFocus: ownsDialog() && routeCurrent() });
     if(ownsDialog())dialog.remove();
   };
+  const focus = bindModalFocus(dialog, { onEscape: close });
   window.addEventListener('hashchange',close);
-  document.addEventListener('keydown',onKey);
+  if (typeof MutationObserver === 'function') {
+    ownershipObserver = new MutationObserver(() => { if (!closed && !ownsDialog()) close(); });
+    ownershipObserver.observe(root, { childList: true });
+  }
   dialog.querySelectorAll('[data-close]').forEach(button => button.addEventListener('click', close));
   const confirm = dialog.querySelector('#trial-confirm'), operator = dialog.querySelector('#trial-operator'), submit = dialog.querySelector('#trial-authorize');
   const update = () => { if(live())submit.disabled = pending || !confirm.checked || !operator.value.trim(); };
@@ -139,6 +143,10 @@ export async function requestCandidateTrialAuthorization({ project, selection, c
       if(!live()){close();return;}
       pending=false;dialog.querySelector('#trial-auth-error').textContent = authorizationErrors[error.message] || error.message;update();return;
     }
+    // The follow-up may asynchronously open a different modal. Release this
+    // dialog's trap before it starts so it cannot capture that modal's keys.
+    ownershipObserver?.disconnect();
+    focus.dispose({ restoreFocus: false });
     dialog.remove();
     try {if(followupCurrent())await onAuthorized(authorized,{isCurrent:followupCurrent});}
     catch(error){if(followupCurrent())throw error;}

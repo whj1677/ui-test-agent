@@ -178,7 +178,8 @@ export class CaseAssistantMcpSession {
       previous: clone(this.previous), staged_cases: clone([...this.stagedCases.values()]), sources: [...this.sources.values()].map(source => ({
         source_id: source.snapshot_id, snapshot_id: source.snapshot_id, file_name: source.file_name, kind: source.kind,
         sha256: source.sha256, read_status: source.read_status,
-        ...(source.reading_method === 'local-office' ? {reading_method: source.reading_method, sections: clone(source.sections)} : {}),
+        ...(['local-office', 'python-local-path'].includes(source.reading_method) ? { reading_method: source.reading_method,
+          reading: clone(source.reading), sections: clone(source.sections) } : {}),
         issues: clone(source.issues || []),
         segment_count: source.segments?.length || 0,
         images: [...this.images.values()].filter(image => image.source_id === source.snapshot_id).map(({ body, ...metadata }) => ({ ...metadata, bytes: body.length })),

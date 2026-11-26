@@ -4,6 +4,9 @@ $ErrorActionPreference='Stop'
 $ProgramRoot=[IO.Path]::GetFullPath($ProgramRoot)
 $OutputDirectory=[IO.Path]::GetFullPath($OutputDirectory)
 if(Test-Path -LiteralPath $OutputDirectory){throw '输出目录已存在，请使用新目录。'}
+foreach($relative in @('workbench/.local','workbench/scripts/start-workbench.local.json')){
+  if(Test-Path -LiteralPath (Join-Path $ProgramRoot $relative)){throw "INSTALLER_SOURCE_CONTAINS_CUSTOMER_DATA:$relative"}
+}
 $signature=Get-AuthenticodeSignature -LiteralPath $Iscc
 if($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notlike '*Pyrsys*'){throw 'Inno Setup 编译器签名未通过。'}
 $taskNode=Join-Path $ProgramRoot 'runtime/node/node.exe'

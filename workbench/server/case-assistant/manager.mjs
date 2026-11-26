@@ -4,17 +4,29 @@ import { checkAssistantOutput, exportAssistantWorkbook } from './output.mjs';
 
 const now = () => new Date().toISOString();
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+function effectiveTurn(turn) {
+  return { ...turn, cases: (turn.cases ?? []).map((item, index) => turn.edited_cases?.[index] ?? item) };
+}
 function checkedTurn(value, turn) {
   const end = value.messages.findIndex(message => message.id === turn.user_message_id);
-  return checkAssistantOutput(turn, { sources: turn.source_snapshots, messages: value.messages.slice(0, end + 1) });
+  return checkAssistantOutput(effectiveTurn(turn), { sources: turn.source_snapshots, messages: value.messages.slice(0, end + 1) });
 }
-const publicConversation = value => ({ ...value, sources: value.sources.map(({ segments, ...source }) => source),
+const draftSourceId = (id, turnId, index) => `case-assistant:${id}:${turnId}:${index}`;
+const publicConversation = (value, project) => ({ ...value, sources: value.sources.map(({ segments, ...source }) => source),
   turns: value.turns.map(turn => {
-    const { source_snapshots, ...visible } = turn;
+    const { source_snapshots, edited_cases, ...visible } = turn;
     // Recheck older drafts with today's export rules without overwriting their history.
     if (turn.status === 'COMPLETED') {
       const checked = checkedTurn(value, turn);
-      visible.cases = checked.cases;
+      const imported = new Map([...project?.cases ?? [], ...project?.deleted_cases ?? []]
+        .filter(item => item.root_source?.type === 'case-assistant')
+        .map(item => [item.root_source.stable_id, item]));
+      visible.cases = checked.cases.map((item, index) => {
+        const entry = imported.get(draftSourceId(value.id, turn.id, index));
+        return { ...item, ...(edited_cases?.[index] ? { original: turn.cases[index] } : {}),
+          ...(entry ? { transferred_case_id: entry.case_id, transferred_deleted: Boolean(entry.deletion) } : {}) };
+      });
+      visible.draft_revision = turn.draft_revision ?? 0;
       visible.checks = checked.checks;
     }
     return visible;
@@ -22,16 +34,46 @@ const publicConversation = value => ({ ...value, sources: value.sources.map(({ s
 const safeError = error => /^CASE_ASSISTANT_[A-Z0-9_]{1,100}$/.test(error?.message || '')
   ? error.message : 'CASE_ASSISTANT_GENERATION_FAILED';
 
+function completedTurn(value, turnId, revision) {
+  const turn = value.turns.find(item => item.id === turnId);
+  if (!turn) throw Error('CASE_ASSISTANT_TURN_NOT_FOUND');
+  if (turn.status !== 'COMPLETED') throw Error('CASE_ASSISTANT_DRAFT_NOT_READY');
+  if (!Number.isSafeInteger(revision) || revision !== (turn.draft_revision ?? 0)) throw Error('CASE_ASSISTANT_DRAFT_REVISION_CONFLICT');
+  return turn;
+}
+
+function editCase(original, input, caseId) {
+  const fields = { case_type: 30, external_id: 200, title: 500, module: 500, preconditions: 5000, test_data: 5000 };
+  const field = (value, max) => {
+    if (typeof value !== 'string' || value.length > max) throw Error('CASE_ASSISTANT_DRAFT_INVALID');
+    return value.trim();
+  };
+  if (!input || !Array.isArray(input.steps) || input.steps.length > 100) throw Error('CASE_ASSISTANT_DRAFT_INVALID');
+  const content = Object.fromEntries(Object.entries(fields).map(([key, max]) => [key, field(input[key], max)]));
+  const steps = input.steps.map((step, index) => {
+    const action = field(step?.action, 3000), expected = field(step?.expected, 3000);
+    const old = original.steps?.[index];
+    // Evidence belongs to the original wording. Recheck edited steps as human additions.
+    const source_refs = old?.action === action && old.expected === expected ? old.source_refs : [];
+    return { order: index + 1, action, expected, source_refs };
+  });
+  return { ...content, case_id: caseId, steps, pending_questions: original.pending_questions ?? [] };
+}
+
 export class CaseAssistantManager {
-  constructor({ root, projectStore, sourceStore, client, accepting = () => true, otherActive = () => false }) {
+  constructor({ root, projectStore, caseLibrary, sourceStore, client, accepting = () => true, otherActive = () => false }) {
     this.store = new CaseAssistantStore(root);
-    Object.assign(this, { projectStore, sourceStore, client, accepting, otherActive });
+    Object.assign(this, { projectStore, caseLibrary, sourceStore, client, accepting, otherActive });
     this.active = null;
     this.starting = false;
     this.shutdownRequested = false;
   }
   async init() { await this.store.init(); }
-  async project(id) { if (!await this.projectStore.getProject(id)) throw Error('CASE_ASSISTANT_PROJECT_NOT_FOUND'); }
+  async project(id) {
+    const project = await this.projectStore.getProject(id);
+    if (!project) throw Error('CASE_ASSISTANT_PROJECT_NOT_FOUND');
+    return project;
+  }
   diagnostics() {
     return { available: this.client?.available === true, active_turn_id: this.active?.turnId || null,
       conversation_id: this.active?.conversationId || null, project_id: this.active?.projectId || null,
@@ -58,8 +100,56 @@ export class CaseAssistantManager {
     });
   }
   async get(projectId, id) {
-    await this.project(projectId);
-    return publicConversation(await this.store.get(projectId, id));
+    const project = await this.project(projectId);
+    return publicConversation(await this.store.get(projectId, id), project);
+  }
+  async saveDraft(projectId, id, turnId, { revision, index, content } = {}) {
+    return this.store.serial(async () => {
+      if (!this.accepting() || this.shutdownRequested) throw Error('CASE_ASSISTANT_SERVICE_STOPPING');
+      const project = await this.project(projectId);
+      const value = await this.store.get(projectId, id);
+      const turn = completedTurn(value, turnId, revision);
+      const original = Number.isSafeInteger(index) ? turn.cases[index] : null;
+      if (!original) throw Error('CASE_ASSISTANT_DRAFT_NOT_FOUND');
+      const stableId = draftSourceId(id, turnId, index);
+      if ([...project.cases, ...project.deleted_cases ?? []].some(item => item.root_source?.stable_id === stableId))
+        throw Error('CASE_ASSISTANT_DRAFT_TRANSFERRED_CONFLICT');
+      const edited = editCase(original, content, `${turnId}-case-${index + 1}`);
+      turn.edited_cases = { ...turn.edited_cases, [index]: edited };
+      turn.draft_revision = revision + 1;
+      value.updated_at = now();
+      const visible = publicConversation(value, project);
+      await this.store.write(value);
+      return visible;
+    });
+  }
+  async transferDrafts(projectId, id, turnId, { revision, indices } = {}) {
+    if (!Array.isArray(indices) || !indices.length || indices.length > 200 ||
+        indices.some(index => !Number.isSafeInteger(index) || index < 0) || new Set(indices).size !== indices.length)
+      throw Error('CASE_ASSISTANT_DRAFT_SELECTION_INVALID');
+    return this.store.serial(async () => {
+      if (!this.accepting() || this.shutdownRequested) throw Error('CASE_ASSISTANT_SERVICE_STOPPING');
+      await this.project(projectId);
+      const value = await this.store.get(projectId, id);
+      const turn = completedTurn(value, turnId, revision);
+      const checked = checkedTurn(value, turn);
+      const selection = [...indices].sort((a, b) => a - b);
+      const candidates = selection.map(index => {
+        const draft = checked.cases[index];
+        if (!draft?.checks.ready || draft.checks.issues.some(issue => issue.code === 'STEP_EXPECTED_UNRESOLVED'))
+          throw Error('CASE_ASSISTANT_DRAFT_NOT_READY');
+        const { case_type, external_id, title, module, preconditions, test_data, steps } = draft;
+        return {
+          content: { case_type, external_id, title, module, preconditions, test_data, status: 'PENDING_CONFIRMATION',
+            steps: steps.map(({ order, action, expected }) => ({ order, action, expected })) },
+          root_source: { type: 'case-assistant', stable_id: draftSourceId(id, turnId, index),
+            conversation_id: id, turn_id: turnId, draft_index: index,
+            step_sources: steps.map(({ order, source_refs }) => ({ order, source_refs })),
+            review_notes: draft.checks.issues },
+        };
+      });
+      return this.caseLibrary.transferAssistantCases(projectId, `assistant-${digest([id, turnId, selection])}`, candidates);
+    });
   }
   async send(projectId, id, input) {
     await this.project(projectId);
@@ -176,7 +266,7 @@ export class CaseAssistantManager {
     if (turn.status !== 'COMPLETED') throw Error('CASE_ASSISTANT_EXPORT_NOT_READY');
     const lastMessage = conversation.messages.findIndex(message => message.id === turn.user_message_id);
     const frozen = { ...conversation, sources: turn.source_snapshots, messages: conversation.messages.slice(0, lastMessage + 1) };
-    return exportAssistantWorkbook({ conversation: frozen, turn, caseType });
+    return exportAssistantWorkbook({ conversation: frozen, turn: effectiveTurn(turn), caseType });
   }
   async shutdown() {
     this.shutdownRequested = true;

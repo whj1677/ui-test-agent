@@ -14,6 +14,7 @@ const project = { project_id: 'loading-project', name: '73 条用例加载测试
 
 function requestKind(url) {
   if (url.endsWith('/environment')) return 'environment';
+  if (url.includes('/native-dsh/console?')) return 'native-console';
   if (url.endsWith('/script-operations/preflight')) return 'ui-preflight';
   if (url.endsWith('/script-operations')) return 'ui-history';
   if (url.includes('/backend/preparation')) return 'backend-preparation';
@@ -25,6 +26,7 @@ function requestKind(url) {
 
 function responseBody(kind, options) {
   switch (kind) {
+    case 'native-console': return { project_id: project.project_id, scripts: [], records: [], tasks: [] };
     case 'environment': return {
       ui: { id: 'ui-env', auth_required: false, ready: true }, ui_environment_id: 'ui-env',
       backend: { id: 'backend-env', reviewer: '测试核对人' },
@@ -107,8 +109,8 @@ function fixture(t, { holdEnvironment = false } = {}) {
     node, requests, shown, writes, launches, events,
     get html() { return html; },
     get renderDone() { return renderDone; },
-    start() {
-      renderPromise = renderProjectWorkflow({ project, isCurrent: () => location.hash === route,
+    start(options = {}) {
+      renderPromise = renderProjectWorkflow({ project, ...options, isCurrent: () => location.hash === route,
         showPage: content => { html = content; shown.push(content); },
         go: () => { throw Error('No navigation should be launched by a loading check'); },
         launchBatch: (...args) => launches.push(args),
@@ -178,6 +180,8 @@ test('initial UI, backend and execution groups settle independently without enab
   f.settle('ui-preflight'); await turn();
   assert.equal(f.node('#pw-generate-ui').disabled, true, 'UI readiness alone cannot bypass unread script history');
   f.settle('ui-history'); await turn();
+  assert.equal(f.node('#pw-generate-ui').disabled, true, 'unread DSH status must not be mistaken for no existing scripts');
+  f.settle('native-console'); await turn();
   assert.equal(f.node('#pw-generate-ui').disabled, false, 'finished UI checks must not wait for other groups');
   assert.equal(f.node('#pw-generate-backend').disabled, true);
   assert.equal(f.node('#pw-run-selected').disabled, true);
@@ -192,6 +196,16 @@ test('initial UI, backend and execution groups settle independently without enab
   f.settle('run-plans'); await f.complete();
   assert.equal(f.node('#pw-run-selected').disabled, false);
   assert.deepEqual(f.launches, [], 'settling readiness never starts execution');
+});
+
+test('failed native console read preserves unknown state and blocks UI generation', async t => {
+  const f = fixture(t); f.start(); await turn();
+  f.settle('native-console', false); await f.complete();
+  assert.equal(f.node('#pw-generate-ui').disabled, true);
+  assert.equal(f.node('#pw-prepare-ui').disabled, true);
+  assert.equal(f.node('#pw-recheck-native').hidden, false);
+  assert.match(f.node('#pw-native-state').textContent, /未知.*重新读取/);
+  assert.deepEqual(f.launches, []);
 });
 
 test('failed initial script history cannot turn ready UI preflight into permission to generate', async t => {
@@ -235,4 +249,18 @@ test('navigation while the initial environment read is pending aborts it and pre
   assert.equal(f.requests.length, 1, 'a disposed environment response must not start further project reads');
   assert.equal(f.html, '<p>新页面的内容</p>');
   assert.deepEqual(f.writes.slice(beforeWrites), []);
+});
+
+test('a preloaded environment avoids a second GET and navigation signal aborts all initial supplements',async t=>{
+  const f=fixture(t),controller=new AbortController();
+  f.start({initialEnvironment:responseBody('environment'),signal:controller.signal});await turn();
+  assert.equal(f.requests.some(request=>request.kind==='environment'),false);
+  assert.equal(f.shown.length,1,'the supplied environment allows the body to paint immediately');
+  const pending=f.requests.filter(request=>!request.settled);
+  assert.ok(pending.length>=4);
+  controller.abort();assert.ok(pending.every(request=>request.options.signal.aborted));
+  const beforeWrites=f.writes.length,beforeShown=f.shown.length;
+  await f.complete();
+  assert.equal(f.shown.length,beforeShown);assert.deepEqual(f.writes.slice(beforeWrites),[]);
+  assert.deepEqual(f.launches,[]);
 });

@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { sha256 } from './documents.mjs';
+import { writeAtomicJsonLine as writeAtomic } from '../atomic-json.mjs';
 
 const PROJECT_ID = /^project-[a-z0-9-]{8,80}$/;
 const CASE_ID = /^case-[a-z0-9-]{8,80}$/;
@@ -14,22 +15,6 @@ async function readJson(file, fallback = null) {
   try { return JSON.parse(await fs.readFile(file, 'utf8')); }
   catch (error) { if (error.code === 'ENOENT') return fallback; throw error; }
 }
-async function writeAtomic(file, value) {
-  await fs.mkdir(path.dirname(file), { recursive: true });
-  const temporary = `${file}.${process.pid}.${randomUUID()}.tmp`;
-  await fs.writeFile(temporary, `${JSON.stringify(value, null, 2)}\n`, { flag: 'wx' });
-  try {
-    for (let attempt = 0; ; attempt += 1) {
-      try { await fs.rename(temporary, file); break; }
-      catch (error) {
-        if (!['EPERM', 'EACCES', 'EBUSY'].includes(error.code) || attempt >= 7) throw error;
-        await new Promise((resolve) => setTimeout(resolve, 20 * (attempt + 1)));
-      }
-    }
-  }
-  finally { await fs.rm(temporary, { force: true }).catch(() => {}); }
-}
-
 export class RequirementsStore {
   #queue = Promise.resolve();
   constructor(root) { this.root = path.resolve(root); }
@@ -51,12 +36,19 @@ export class RequirementsStore {
   bindingRoot(projectId, caseId) {
     return path.join(this.projectRoot(projectId), 'bindings', assertId(caseId, CASE_ID, 'BINDING_CASE_ID_INVALID'));
   }
-  async createSource(projectId, source, bytes) {
+  async createSource(projectId, source, bytes, { originalBody } = {}) {
     return this.serial(async () => {
+      if (source.reading_method === 'python-local-path') {
+        if (!Buffer.isBuffer(originalBody) || bytes.length !== source.bytes || sha256(bytes) !== source.sha256 ||
+          source.reading?.readable_snapshot?.bytes !== bytes.length || source.reading?.readable_snapshot?.sha256 !== source.sha256 ||
+          source.reading?.original_snapshot?.bytes !== originalBody.length || source.reading?.original_snapshot?.sha256 !== sha256(originalBody) ||
+          source.reading?.primary_snapshot !== 'readable_snapshot' || source.reading?.original_preserved !== true) throw new Error('REQUIREMENT_SOURCE_INTEGRITY_FAILED');
+      }
       const directory = this.sourceRoot(projectId, source.snapshot_id);
       await fs.mkdir(path.dirname(directory), { recursive: true });
       await fs.mkdir(directory, { recursive: false });
       await fs.writeFile(path.join(directory, 'original.bin'), bytes, { flag: 'wx' });
+      if (source.reading_method === 'python-local-path') await fs.writeFile(path.join(directory, 'selected-original.bin'), originalBody, { flag: 'wx' });
       await fs.writeFile(path.join(directory, 'snapshot.json'), `${JSON.stringify(source, null, 2)}\n`, { flag: 'wx' });
       return structuredClone(source);
     });
@@ -69,6 +61,14 @@ export class RequirementsStore {
     if (verifyBytes) {
       const bytes = await fs.readFile(path.join(directory, 'original.bin'));
       if (bytes.length !== source.bytes || sha256(bytes) !== source.sha256) throw new Error('REQUIREMENT_SOURCE_INTEGRITY_FAILED');
+      if (source.reading_method === 'python-local-path') {
+        let selectedOriginal;
+        try { selectedOriginal = await fs.readFile(path.join(directory, 'selected-original.bin')); }
+        catch (error) { if (error.code === 'ENOENT') throw new Error('REQUIREMENT_SOURCE_INTEGRITY_FAILED'); throw error; }
+        if (source.reading?.readable_snapshot?.bytes !== bytes.length || source.reading?.readable_snapshot?.sha256 !== source.sha256 ||
+          source.reading?.original_snapshot?.bytes !== selectedOriginal.length || source.reading?.original_snapshot?.sha256 !== sha256(selectedOriginal) ||
+          source.reading?.primary_snapshot !== 'readable_snapshot' || source.reading?.original_preserved !== true) throw new Error('REQUIREMENT_SOURCE_INTEGRITY_FAILED');
+      }
     }
     return structuredClone(source);
   }

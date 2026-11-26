@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { safeReport, safeProgress } from './log-safety.mjs';
 
 function reportedStep(step) {
   return { title: step.title, category: step.category, duration_ms: step.duration,
@@ -11,11 +12,12 @@ function reportedStep(step) {
 export default class NativeExecutionReporter {
   constructor(options) {
     this.outputFile = options.outputFile;
+    this.caseId = options.caseId;
     this.report = { schema: 'native-playwright-report-v1', case_id: options.caseId, started_at: new Date().toISOString(), finished_at: null, status: 'running', tests: [], errors: [] };
   }
   write() {
     const temporary = this.outputFile + '.tmp';
-    fs.writeFileSync(temporary, JSON.stringify(this.report, null, 2));
+    fs.writeFileSync(temporary, JSON.stringify(safeReport(this.report, this.caseId), null, 2));
     fs.renameSync(temporary, this.outputFile);
   }
   onBegin(config, suite) {
@@ -24,7 +26,7 @@ export default class NativeExecutionReporter {
     this.write();
   }
   onTestBegin(test) {
-    process.stdout.write('NATIVE_EXECUTION_EVENT ' + JSON.stringify({ type: 'test_started', title: test.title, at: new Date().toISOString() }) + '\n');
+    process.stdout.write('NATIVE_EXECUTION_EVENT ' + JSON.stringify(safeProgress({ type: 'test_started', at: new Date().toISOString() }, this.caseId)) + '\n');
   }
   onTestEnd(test, result) {
     this.report.tests.push({ id: test.id, title: test.title, title_path: test.titlePath(), status: result.status, expected_status: test.expectedStatus,
@@ -32,7 +34,7 @@ export default class NativeExecutionReporter {
       steps: (result.steps || []).map(reportedStep),
       attachments: result.attachments.filter(item => item.path).map(item => ({ name: item.name, content_type: item.contentType, path: path.relative(this.root, item.path).split(path.sep).join('/') })) });
     this.write();
-    process.stdout.write('NATIVE_EXECUTION_EVENT ' + JSON.stringify({ type: 'test_finished', title: test.title, status: result.status }) + '\n');
+    process.stdout.write('NATIVE_EXECUTION_EVENT ' + JSON.stringify(safeProgress({ type: 'test_finished', status: result.status }, this.caseId)) + '\n');
   }
   onError(error) { this.report.errors.push(error.message || error.value || String(error)); this.write(); }
   onEnd(result) { this.report.status = result.status; this.report.finished_at = new Date().toISOString(); this.write(); }

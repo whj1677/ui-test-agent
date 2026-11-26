@@ -45,22 +45,26 @@ const batchItem=(case_id,state='QUEUED',reason=null)=>({case_id,case_version:1,e
 const flush=()=>new Promise(resolve=>setImmediate(resolve));
 
 function batchFixture(t,items,context={}){
- const original={document:globalThis.document,window:globalThis.window,setTimeout:globalThis.setTimeout,clearTimeout:globalThis.clearTimeout};
- const nodes=new Map(),timers=new Map(),requests=[],navigations=[],selectNodes=[],windowEvents=new Map();let nextTimer=0;
+ const original={document:globalThis.document,window:globalThis.window,location:globalThis.location,setTimeout:globalThis.setTimeout,clearTimeout:globalThis.clearTimeout};
+ const nodes=new Map(),timers=new Map(),requests=[],navigations=[],selectNodes=[],windowEvents=new Map(),keyEvents=new Set();let nextTimer=0;
+ const opener={isConnected:true,focus(){document.activeElement=this;}};
  const node=selector=>{
   if(nodes.has(selector))return nodes.get(selector);
   let html='';
   const value={value:'',checked:false,disabled:false,isConnected:true,textContent:'',dataset:{},listeners:{},setAttribute(){},
+   focus(){document.activeElement=this;},getClientRects(){return [1];},closest(){return null;},
+   contains(child){return child===this||[...nodes.values()].includes(child);},
    addEventListener(event,handler){this.listeners[event]=handler;},remove(){this.isConnected=false;},
-   querySelector(query){if(query.startsWith('[data-batch-choice=')&&!html.includes(query.slice(1,-1)))return null;return node(query);},
-   querySelectorAll(query){return query==='[data-batch-script]'?selectNodes:query==='button,input,select'?[...nodes.entries()].filter(([key])=>/^#batch-(start|close|cancel|preflight|software|diagnostic)$/.test(key)).map(([,value])=>value).concat(selectNodes):[];},
+   querySelector(query){if(query==='[role="dialog"]')return this;if(query.startsWith('[data-batch-choice=')&&!html.includes(query.slice(1,-1)))return null;return node(query);},
+   querySelectorAll(query){return query==='[data-batch-script]'?selectNodes:query==='button,input,select'?[...nodes.entries()].filter(([key])=>/^#batch-(start|close|cancel|preflight|software|diagnostic)$/.test(key)).map(([,value])=>value).concat(selectNodes):query.startsWith('a[href]')?['#batch-close','#batch-software','#batch-cancel','#batch-preflight','#batch-start'].map(node).filter(value=>!value.disabled):[];},
    insertAdjacentHTML(_position,source){html+=source;const match=source.match(/data-batch-script="([^"]+)"/);if(match){const select=node('select-'+match[1]);select.dataset.batchScript=match[1];selectNodes.push(select);}}
   };
   Object.defineProperty(value,'innerHTML',{get:()=>html,set:text=>{html=text;if(selector==='#batch-preview'){selectNodes.length=0;node('#batch-run-ack').checked=false;}}});
   nodes.set(selector,value);return value;
  };
  const dialog=node('dialog');node('#modal-root').firstElementChild=dialog;
- globalThis.document={querySelector:node,addEventListener(){},removeEventListener(){}};
+ globalThis.location={hash:'#/unrelated'};
+ globalThis.document={activeElement:opener,querySelector:node,addEventListener(name,handler){if(name==='keydown')keyEvents.add(handler);},removeEventListener(name,handler){if(name==='keydown')keyEvents.delete(handler);}};
  globalThis.window={addEventListener:(event,handler)=>windowEvents.set(event,handler),removeEventListener:(event,handler)=>{if(windowEvents.get(event)===handler)windowEvents.delete(event);}};
  globalThis.setTimeout=fn=>{const id=++nextTimer;timers.set(id,fn);return id;};globalThis.clearTimeout=id=>timers.delete(id);
  const state={preview:{items:structuredClone(items),software_version:''},freeze:null,failPreflight:false,startError:null,candidates:[]};
@@ -75,13 +79,31 @@ function batchFixture(t,items,context={}){
  const api=async path=>{assert.match(path,/\/automation\?version=1$/);return {candidates:state.candidates};};
  const closed=openBatch({...context,project:{project_id:'p',cases:items},scope:'project',ids:[],api,mutate,jsonOptions:value=>value,go:path=>navigations.push(path)});
  t.after(async()=>{node('#batch-cancel').onclick();await closed;Object.assign(globalThis,original);});
- return {node,requests,navigations,state,selectNodes,endpoint,closed,
+ return {node,requests,navigations,state,selectNodes,endpoint,closed,opener,keyEvents,
+  escape(){const event={key:'Escape',preventDefault(){},stopPropagation(){}};for(const handler of [...keyEvents])handler(event);},
   leave(){windowEvents.get('hashchange')?.();},
   async check(){const pending=[...timers.values()];timers.clear();pending.forEach(fn=>fn());await flush();},
   confirm(){if(node('#batch-preview').innerHTML.includes('id="batch-run-ack"')){node('#batch-run-ack').checked=true;node('#batch-run-ack').listeners.change();}},
   writes(){return requests.filter(request=>!request.path.endsWith('/preflight'));}
  };
 }
+
+test('batch confirmation focuses its dialog and Escape cannot dismiss a start in progress',async t=>{
+ const f=batchFixture(t,[batchItem('a')]);
+ assert.equal(document.activeElement,f.node('#batch-close'));
+ await f.check();f.confirm();
+ let release;f.state.waitFreeze=new Promise(resolve=>{release=resolve;});
+ const starting=f.node('#batch-start').onclick();
+ f.escape();assert.equal(f.node('dialog').isConnected,true);assert.equal(f.keyEvents.size,1);
+ release();await starting;assert.equal((await f.closed).state,'started');
+ assert.equal(f.keyEvents.size,0);assert.equal(document.activeElement,f.opener);
+});
+
+test('batch Escape closes without writing and restores the opener',async t=>{
+ const f=batchFixture(t,[batchItem('a')]);f.escape();
+ assert.equal((await f.closed).state,'closed');assert.equal(document.activeElement,f.opener);
+ assert.equal(f.keyEvents.size,0);assert.deepEqual(f.writes(),[]);
+});
 
 test('mixed readiness offers an explicit partial-run button and starts only after one click',async t=>{
  const f=batchFixture(t,[batchItem('ready'),...Array.from({length:5},(_,i)=>batchItem('blocked-'+i,'BLOCKED','TRIAL_NOT_AUTHORIZED'))]);

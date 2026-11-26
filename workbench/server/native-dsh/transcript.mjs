@@ -23,7 +23,15 @@ const EVENT_MAP = {
 
 /** 这些类型明确**不渲染**，仅计数（原始思考、内部状态等）。 */
 const NEVER_RENDER = [/reasoning/i, /thinking/i, /system/i, /llm\//i, /approval/i, /inbox/i, /token/i, /context/i];
+const COUNTED_TYPES = new Set([...Object.keys(EVENT_MAP), 'session', 'step/start', 'step/end', 'request/header', 'permission/preset', 'sandbox/mode', 'approval/policy']);
+const timestamp = value => Number.isSafeInteger(value) && value >= 0 ? value :
+  typeof value === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,3})?Z$/.test(value) && Number.isFinite(Date.parse(value)) ? value : null;
 
+// Treat the whole URL as sensitive, including escaped slashes or delimiters.
+// Keeping only a parsed origin can still expose user information in malformed URLs.
+export function redactUrls(text) {
+  return String(text ?? '').replace(/\b(?:https?|wss?):(?:\\?\/){2}[^\s"'<>]*/gi, '[链接已隐藏]');
+}
 export function redact(text) {
   return String(text ?? '')
     .replace(/\b(?:api[_-]?key|access[_-]?token|refresh[_-]?token|token|secret|password|authorization|cookie|set-cookie)\b["']?\s*[:=]\s*[^\s"',;}]+/gi, '[凭据已隐藏]')
@@ -70,7 +78,11 @@ function errorFlag(data) {
 }
 
 function toolName(data) {
-  return data?.name ?? data?.tool ?? data?.message?.toolName ?? null;
+  const name = data?.name ?? data?.tool ?? data?.message?.toolName;
+  return safeToolName(name);
+}
+export function safeToolName(name) {
+  return typeof name === 'string' && new Set(['pwsh', 'read', 'write', 'edit', 'glob', 'grep', 'ls', 'browser', 'apply_patch', 'shell', 'bash', 'search', 'web']).has(name) ? name : null;
 }
 
 /** tool/result 只带 callId，不含工具名；用前面的 tool/call 建表回填。 */
@@ -84,22 +96,20 @@ function normalize(event, index, callNames) {
   const data = inner?.data ?? {};
   const role = EVENT_MAP[type] ?? null;
   const entry = {
-    seq: Number.isInteger(inner?.seq) ? inner.seq : index,
+    seq: Number.isSafeInteger(inner?.seq) && inner.seq >= 0 ? inner.seq : index,
     type,
     role,
-    at: inner?.time ?? inner?.at ?? null,
+    at: timestamp(inner?.time ?? inner?.at),
   };
   if (role === 'user' || role === 'assistant') {
-    entry.text = clamp(redact(textOf(data) ?? JSON.stringify(data)), 8000);
+    entry.text = clamp(redact(redactUrls(textOf(data) ?? '')), 8000);
   } else if (role === 'tool_call') {
     entry.tool = toolName(data);
-    entry.call_id = callIdOf(data);
-    entry.arguments_preview = clamp(redact(typeof data?.arguments === 'string' ? data.arguments : JSON.stringify(data?.input ?? data?.arguments ?? {})), 1200);
+    entry.arguments_preview = '工具参数已隐藏。';
   } else if (role === 'tool_result') {
-    entry.call_id = callIdOf(data);
-    entry.tool = toolName(data) ?? callNames.get(entry.call_id) ?? null;
+    entry.tool = toolName(data) ?? safeToolName(callNames.get(callIdOf(data)));
     entry.is_error = errorFlag(data);
-    entry.result_preview = clamp(redact(textOf(data) ?? JSON.stringify(data?.result ?? data ?? {})), 1200);
+    entry.result_preview = entry.is_error ? '工具操作失败，详细输出已隐藏。' : '工具操作已完成，详细输出已隐藏。';
   }
   return entry;
 }
@@ -126,14 +136,15 @@ export function buildTranscript(file) {
   const callNames = new Map();
   for (const record of records) {
     const inner = record?.event ?? record;
-    if (inner?.type === 'tool/call' && inner?.data?.callId) callNames.set(inner.data.callId, inner.data.name ?? null);
+    if (inner?.type === 'tool/call' && inner?.data?.callId) callNames.set(inner.data.callId, safeToolName(inner.data.name));
   }
 
   for (const [index, record] of records.entries()) {
     const inner = record?.event ?? record;
     const type = inner?.type ?? 'UNKNOWN';
-    counts[type] = (counts[type] || 0) + 1;
-    if (!(type in EVENT_MAP)) {
+    const countType = COUNTED_TYPES.has(type) ? type : 'other';
+    counts[countType] = (counts[countType] || 0) + 1;
+    if (!Object.hasOwn(EVENT_MAP, type)) {
       skipped += 1;
       if (NEVER_RENDER.some((pattern) => pattern.test(type))) continue;
       continue;
@@ -148,9 +159,9 @@ export function buildTranscript(file) {
   }
 
   return {
-    session_id: header?.id ?? null,
-    cwd: header?.cwd ?? null,
-    created_at: header?.createdAt ?? null,
+    session_id: typeof header?.id === 'string' && /^session-[a-f0-9-]{36}$/i.test(header.id) ? header.id : null,
+    cwd: null,
+    created_at: timestamp(header?.createdAt),
     turns,
     counts,
     skipped,
@@ -159,7 +170,7 @@ export function buildTranscript(file) {
       frames: read.frames,
       framesDecoded: read.framesDecoded,
       truncated: read.truncated,
-      reason: read.reason,
+      reason: typeof read.reason === 'string' ? (read.reason.match(/^FRAME_\d+_FAILED/)?.[0] || 'FRAME_DECODE_FAILED') : null,
       malformed,
     },
   };

@@ -7,6 +7,13 @@ const REGISTRY_SCHEMA = 'workbench/frontend-handoff-registry-v1';
 const PROJECT_ID = /^project-[a-z0-9-]{8,80}$/;
 const HANDOFF_ID = /^handoff-[a-f0-9]{64}$/;
 const fail = code => { throw Error(code); };
+const writeRevision = data => data.imports.length + data.activations.length;
+const validateExpectedRevision = value => {
+  if (!Number.isSafeInteger(value) || value < 0) fail('FRONTEND_HANDOFF_REQUEST_INVALID');
+};
+const checkExpectedRevision = (data, value, present) => {
+  if (present && value !== writeRevision(data)) fail('FRONTEND_HANDOFF_REVISION_CONFLICT');
+};
 const names = item => new Set([item.name, ...item.aliases]);
 const overlaps = (a, b) => [...names(a)].some(name => names(b).has(name));
 const matches = (item, module) => typeof module === 'string' && names(item).has(module);
@@ -74,7 +81,7 @@ export class FrontendHandoffs {
   }
   async list(projectId) {
     const data = await this.read(projectId);
-    return { project_id: projectId, revision: data.activations.length, handoffs: await Promise.all(data.imports.map(async row =>
+    return { project_id: projectId, revision: data.activations.length, write_revision: writeRevision(data), handoffs: await Promise.all(data.imports.map(async row =>
       this.summary(row, await this.packageFor(projectId, data, row.handoff_id), this.active(data, row.handoff_id)))) };
   }
   async get(projectId, handoffId) {
@@ -83,13 +90,17 @@ export class FrontendHandoffs {
     return { ...this.summary(row, document, this.active(data, handoffId)), package: document };
   }
   async import(projectId, body) {
-    if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).some(key => !['package', 'enabled'].includes(key)) ||
+    if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).some(key => !['package', 'enabled', 'expected_write_revision'].includes(key)) ||
         (body.enabled !== undefined && typeof body.enabled !== 'boolean')) fail('FRONTEND_HANDOFF_REQUEST_INVALID');
+    const conditional = Object.hasOwn(body, 'expected_write_revision');
+    if (conditional) validateExpectedRevision(body.expected_write_revision);
     const validated = validateFrontendHandoff(body.package);
     if (!validated.ok) fail('FRONTEND_HANDOFF_PACKAGE_INVALID');
     const document = validated.package, sha256 = validated.sha256, handoffId = `handoff-${sha256}`, enabled = body.enabled !== false;
     return this.serial(async () => {
-      const data = await this.read(projectId), directory = await this.directory(projectId);
+      const data = await this.read(projectId);
+      checkExpectedRevision(data, body.expected_write_revision, conditional);
+      const directory = await this.directory(projectId);
       let row = data.imports.find(item => item.handoff_id === handoffId);
       const idempotent = Boolean(row);
       if (row) await this.packageFor(projectId, data, handoffId);
@@ -113,20 +124,24 @@ export class FrontendHandoffs {
       }
       this.activate(data, handoffId, enabled);
       await this.atomicJson(path.join(directory, 'index.json'), data);
-      return { ...this.summary(row, document, enabled), idempotent };
+      return { ...this.summary(row, document, enabled), idempotent, write_revision: writeRevision(data) };
     });
   }
-  async setEnabled(projectId, handoffId, enabled) {
+  async setEnabled(projectId, handoffId, enabled, ...revision) {
     if (typeof enabled !== 'boolean') fail('FRONTEND_HANDOFF_REQUEST_INVALID');
+    if (revision.length > 1) fail('FRONTEND_HANDOFF_REQUEST_INVALID');
+    if (revision.length) validateExpectedRevision(revision[0]);
     return this.serial(async () => {
-      const data = await this.read(projectId), document = await this.packageFor(projectId, data, handoffId);
+      const data = await this.read(projectId);
+      checkExpectedRevision(data, revision[0], revision.length > 0);
+      const document = await this.packageFor(projectId, data, handoffId);
       if (enabled) for (const row of data.imports) {
         if (row.handoff_id !== handoffId && this.active(data, row.handoff_id) &&
             overlaps((await this.packageFor(projectId, data, row.handoff_id)).module, document.module)) this.activate(data, row.handoff_id, false);
       }
       this.activate(data, handoffId, enabled);
       await this.atomicJson(path.join(await this.directory(projectId), 'index.json'), data);
-      return this.summary(data.imports.find(row => row.handoff_id === handoffId), document, enabled);
+      return { ...this.summary(data.imports.find(row => row.handoff_id === handoffId), document, enabled), write_revision: writeRevision(data) };
     });
   }
   async getForCase(projectId, handoffId, module) {
@@ -161,8 +176,11 @@ export async function frontendHandoffRoute({ request, response, url, manager, se
     value = await manager.import(projectId, await readJsonBody(request, 512 * 1024)); status = value.idempotent ? 200 : 201;
   } else if (request.method === 'POST' && match[3] === 'enabled') {
     const body = await readJsonBody(request);
-    if (!body || Object.keys(body).join(',') !== 'enabled') fail('FRONTEND_HANDOFF_REQUEST_INVALID');
-    value = await manager.setEnabled(projectId, handoffId, body.enabled);
+    if (!body || typeof body !== 'object' || Array.isArray(body) || !Object.hasOwn(body, 'enabled') ||
+        Object.keys(body).some(key => !['enabled', 'expected_write_revision'].includes(key))) fail('FRONTEND_HANDOFF_REQUEST_INVALID');
+    value = Object.hasOwn(body, 'expected_write_revision')
+      ? await manager.setEnabled(projectId, handoffId, body.enabled, body.expected_write_revision)
+      : await manager.setEnabled(projectId, handoffId, body.enabled);
   } else { sendJson(response, 404, { error: 'FRONTEND_HANDOFF_ROUTE_NOT_FOUND' }); return true; }
   sendJson(response, status, value);
   return true;

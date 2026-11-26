@@ -5,6 +5,7 @@ existing-directory deletion. Repeated equal inputs produce equal ZIP bytes.
 """
 import argparse
 import hashlib
+import io
 import importlib.util
 import json
 import os
@@ -20,13 +21,41 @@ SOURCE = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(SOURCE)
 POLICY = 'workbench/server/licensing/deployment-policy.mjs'
 MANIFEST = 'portable-manifest.json'
+PYTHON_VERSION = '3.14.10'
+PYTHON_ARCHIVE_SHA256 = '90905e64a840557d8c1bc4f5b74db3d7ee85e3ffb217611cac1c7813acea4159'
+XLSX_WHEELS = {
+    'openpyxl-3.1.5-py2.py3-none-any.whl': '5282c12b107bffeef825f4617dc029afaf41d0ea60823bbb665ef3079dc79de2',
+    'et_xmlfile-2.0.0-py3-none-any.whl': '7a91720bc756843502c3b7504c77b8fe44217c85c537d85037f0f536151b2caa',
+    'defusedxml-0.7.1-py2.py3-none-any.whl': 'a352e7e428770286cc899e2542b6cdaedb2b4953ff269a210103ec58f6198a61',
+}
 LOCAL_COMPONENT_FILES = ('package.json', 'index.mjs', 'hardware.mjs', 'bin/DeviceLicense.dll', 'bin/DeviceLicense.Bridge.exe', 'bin/build-manifest.json')
+OFFICE_ENGINE_PACKAGE = 'node_modules/@deepseek-ai/libreoffice-kit-win32-x64'
+OFFICE_ENGINE_OMISSIONS = (
+    'harness-probe/' + OFFICE_ENGINE_PACKAGE,
+    'workbench/native/' + OFFICE_ENGINE_PACKAGE,
+)
+OFFICE_ENGINE_VERSIONS = {'harness-probe': '0.0.1', 'workbench/native': '0.1.5'}
+OFFICE_TRIAL_NOTICE = ('本包为无 LibreOffice 引擎试验版。\r\n'
+    '普通 DOCX 和 XLSX 资料由包内 Python 读取；受保护文件是否可读取决于本机访问权限。\r\n'
+    'Office 文档转 PDF、渲染预览和部分 Office 编辑、导出技能不可用，不代表已由 Python 替代。\r\n'
+    '本机现有 Microsoft Office、WPS 及原有受控后备读取不受本包更改。\r\n')
 FORBIDDEN_PARTS = {'.git', '.local', '.npmrc', '.yarnrc', '.pnpm-store', '.env', '.DS_Store'}
 PRIVATE_KEY_BLOCK = re.compile(rb'-----BEGIN (?:RSA |EC |OPENSSH |ENCRYPTED )?PRIVATE KEY-----\r?\n[A-Za-z0-9+/=\r\n]{64,}')
 
 
 def digest(data):
     return hashlib.sha256(data).hexdigest()
+
+
+def add_office_trial_notice(content):
+    # Modify only the candidate's in-memory copies, never the source documents.
+    content['使用前请读-无Office引擎试验说明.txt'] = ('\ufeff' + OFFICE_TRIAL_NOTICE).encode('utf-8')
+    content['试用说明.md'] = content['试用说明.md'].rstrip() + ('\n\n## 无 LibreOffice 引擎试验版\n\n' + OFFICE_TRIAL_NOTICE.replace('\r\n', '\n')).encode('utf-8')
+
+
+def mark_office_trial(manifest):
+    manifest['office_capability'] = {'schema': 'workbench/office-engine-trial-v1', 'mode': 'python-docx-xlsx', 'omitted_packages': list(OFFICE_ENGINE_OMISSIONS)}
+    manifest['limitations'].append('LibreOffice conversion, rendering and some office skills unavailable; Python reads DOCX and XLSX data within documented limits')
 
 
 def windows_io_path(value):
@@ -117,14 +146,20 @@ def copy_component(stage, source, destination, expected_version):
     return {'name': package['name'], 'version': expected_version, 'files': records, 'content_sha256': digest(json_bytes(records))}
 
 
-def copy_dependencies(stage, root, relative):
+def copy_dependencies(stage, root, relative, *, without_libreoffice=False):
     base = root / relative
     lock = json.loads(read_regular(base / 'package-lock.json', root))
     records, components = [], []
+    omitted = 0
     for name, item in sorted(lock['packages'].items()):
         if not name.startswith('node_modules/') or item.get('dev'):
             continue
         if not applicable(item.get('os'), 'win32') or not applicable(item.get('cpu'), 'x64'):
+            continue
+        if without_libreoffice and relative in OFFICE_ENGINE_VERSIONS and name == OFFICE_ENGINE_PACKAGE:
+            if item.get('optional') is not True or item.get('version') != OFFICE_ENGINE_VERSIONS[relative] or item.get('os') != ['win32'] or item.get('cpu') != ['x64']:
+                raise ValueError('PORTABLE_OFFICE_TRIAL_LOCK_MISMATCH:' + relative)
+            omitted += 1
             continue
         source = base / name
         destination = (Path(relative) / name).as_posix()
@@ -140,6 +175,8 @@ def copy_dependencies(stage, root, relative):
             raise ValueError('PORTABLE_DEPENDENCY_VERSION_MISMATCH:' + destination)
         copy_tree(stage, source, destination, omit_modules=True)
         records.append({'path': destination, 'version': item['version'], 'lock_integrity': item.get('integrity')})
+    if without_libreoffice and relative in OFFICE_ENGINE_VERSIONS and omitted != 1:
+        raise ValueError('PORTABLE_OFFICE_TRIAL_LOCK_MISMATCH:' + relative)
     return records, components
 
 
@@ -169,6 +206,50 @@ def deployment_policy(args, node):
     return {'required': True, 'trust': validate_trust(trust_file, node)}
 
 
+def read_python_embed(file):
+    # Pin the official python.org Windows x64 embeddable archive, including
+    # the unmodified Python and third-party license notices.
+    payload = Path(file).read_bytes()
+    if digest(payload) != PYTHON_ARCHIVE_SHA256:
+        raise ValueError('PORTABLE_PYTHON_ARCHIVE_SHA256_MISMATCH')
+    with ZipFile(io.BytesIO(payload)) as archive:
+        items = archive.infolist()
+        names = [item.filename for item in items]
+        required = {'python.exe', 'python314.dll', 'python3.dll', 'python314.zip',
+                    'python314._pth', 'LICENSE.txt', 'pyexpat.pyd', '_elementtree.pyd',
+                    'vcruntime140.dll', 'vcruntime140_1.dll'}
+        if len(names) != len(set(names)) or not required.issubset(names) or any(
+            not safe_name(item.filename) or item.is_dir() or ((item.external_attr >> 16) & 0o170000) == 0o120000
+            for item in items
+        ) or sum(item.file_size for item in items) > 100 * 1024 * 1024:
+            raise ValueError('PORTABLE_PYTHON_ARCHIVE_INVALID')
+        return {item.filename: archive.read(item) for item in items}
+
+
+def verify_python_runtime(stage):
+    python = Path(native_path(stage)) / 'runtime/python/python.exe'
+    wheels = python.parent / 'wheels'
+    check = subprocess.run([str(python), '-I', '-B', '-c',
+        "import sys,io,json,zipfile,hashlib,xml.etree.ElementTree,pyexpat,pathlib;"
+        "sys.path[:0]=[str(p) for p in pathlib.Path(sys.argv[1]).glob('*.whl')];"
+        "import openpyxl,openpyxl.xml,defusedxml;"
+        "assert sys.version_info[:3]==(3,14,10) and sys.maxsize>2**32 and openpyxl.__version__=='3.1.5' and openpyxl.xml.DEFUSEDXML;"
+        "print('PYTHON_RUNTIME_OK')", str(wheels)],
+        capture_output=True, text=True, encoding='utf-8', timeout=20,
+        creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+    if check.returncode or check.stdout.strip() != 'PYTHON_RUNTIME_OK':
+        raise ValueError('PORTABLE_PYTHON_RUNTIME_INVALID:' + check.stderr.strip()[:1000])
+
+
+def read_xlsx_wheels(root):
+    wheels = {}
+    for name, expected in XLSX_WHEELS.items():
+        wheels[name] = read_regular(root / 'workbench/vendor/python-wheels' / name, root)
+        if digest(wheels[name]) != expected:
+            raise ValueError('PORTABLE_XLSX_WHEEL_SHA256_MISMATCH:' + name)
+    return wheels
+
+
 def build(args):
     if os.name != 'nt':
         raise ValueError('PORTABLE_BUILD_REQUIRES_WINDOWS_X64')
@@ -177,6 +258,8 @@ def build(args):
     archive_path = Path(args.output).resolve()
     if stage == root or root.is_relative_to(stage) or stage.exists() or archive_path.exists() or archive_path.is_relative_to(stage):
         raise ValueError('PORTABLE_REQUIRES_NEW_STAGE_AND_ARCHIVE')
+    python_files = read_python_embed(args.python_embed)
+    wheel_files = read_xlsx_wheels(root)
     node = Path(args.node).resolve()
     version = subprocess.check_output([str(node), '-p', "process.version+' '+process.platform+' '+process.arch"], timeout=10, text=True).strip()
     match = re.fullmatch(r'v(\d+)\.\d+\.\d+ win32 x64', version)
@@ -187,6 +270,9 @@ def build(args):
     if b'Permission is hereby granted' not in node_license or len(node_license) < 1000:
         raise ValueError('PORTABLE_NODE_LICENSE_REQUIRED')
     content = SOURCE.collect(root)
+    office_trial = bool(getattr(args, 'without_libreoffice', False))
+    if office_trial:
+        add_office_trial_notice(content)
     # Installed dependency trees can exceed MAX_PATH even when the package root
     # is short. Keep validation canonical, then use Windows extended paths for
     # every recursive I/O operation; ZIP member names remain relative.
@@ -200,11 +286,16 @@ def build(args):
         write_file(stage, name, data)
     dependencies, components = [], []
     for relative in ('.', 'workbench', 'harness-probe', 'workbench/native'):
-        deps, local = copy_dependencies(stage, root, relative)
+        deps, local = copy_dependencies(stage, root, relative, without_libreoffice=office_trial)
         dependencies.extend(deps)
         components.extend(local)
     write_file(stage, 'runtime/node/node.exe', read_regular(node, node.parent))
     write_file(stage, 'runtime/node/LICENSE', node_license)
+    for name, data in python_files.items():
+        write_file(stage, 'runtime/python/' + name, data)
+    for name, data in wheel_files.items():
+        write_file(stage, 'runtime/python/wheels/' + name, data)
+    verify_python_runtime(stage)
     browsers = json.loads((root / 'workbench/node_modules/playwright-core/browsers.json').read_text(encoding='utf8'))['browsers']
     browser_root = windows_io_path(args.browsers)
     browser_records = []
@@ -218,7 +309,9 @@ def build(args):
         if file.is_file():
             data = file.read_bytes()
             records.append({'path': file.relative_to(stage).as_posix(), 'bytes': len(data), 'sha256': digest(data)})
-    manifest = {'schema': 'workbench/portable-package-v1', 'status': 'PENDING_ACCEPTANCE', 'release': json.loads(content['workbench/release.json']), 'platform': 'win32-x64', 'entry': 'http://127.0.0.1:4322/workspace/', 'node_version': version.split()[0], 'browser_version': browser_records[0]['version'], 'browsers': browser_records, 'dependencies': dependencies, 'local_components': components, 'source_sha256': digest(json_bytes([{'path': n, 'sha256': digest(b)} for n, b in sorted(content.items())])), 'includes_credentials': False, 'model_enabled_by_default': False, 'license_required': policy['required'], 'trust_public_key_sha256': digest(policy['trust']['publicKey'].encode()) if policy['required'] else None, 'files': records, 'limitations': ['candidate on current Windows host; clean Windows is not verified', 'hash manifest is not publisher code signing or tamper resistance', 'model API use requires separate user credential and network'] + (['hardware change acceptance requires actual second hardware environment'] if policy['required'] else [])}
+    manifest = {'schema': 'workbench/portable-package-v1', 'status': 'PENDING_ACCEPTANCE', 'release': json.loads(content['workbench/release.json']), 'platform': 'win32-x64', 'entry': 'http://127.0.0.1:4322/workspace/', 'node_version': version.split()[0], 'python_version': PYTHON_VERSION, 'python_embed_sha256': PYTHON_ARCHIVE_SHA256, 'browser_version': browser_records[0]['version'], 'browsers': browser_records, 'dependencies': dependencies, 'local_components': components, 'source_sha256': digest(json_bytes([{'path': n, 'sha256': digest(b)} for n, b in sorted(content.items())])), 'includes_credentials': False, 'model_enabled_by_default': False, 'license_required': policy['required'], 'trust_public_key_sha256': digest(policy['trust']['publicKey'].encode()) if policy['required'] else None, 'files': records, 'limitations': ['candidate on current Windows host; clean Windows is not verified', 'hash manifest is not publisher code signing or tamper resistance', 'model API use requires separate user credential and network'] + (['hardware change acceptance requires actual second hardware environment'] if policy['required'] else [])}
+    if office_trial:
+        mark_office_trial(manifest)
     write_file(stage, MANIFEST, json_bytes(manifest))
     # Preserve a diagnostic of the raw stage. Some hosts expose different
     # process byte views for loose files; the serialized ZIP is the deliverable.
@@ -264,7 +357,9 @@ if __name__ == '__main__':
     parser.add_argument('--output', required=True, type=Path)
     parser.add_argument('--node', required=True, type=Path)
     parser.add_argument('--node-license', required=True, type=Path)
+    parser.add_argument('--python-embed', required=True, type=Path, help='Official Python 3.14.10 Windows x64 embeddable ZIP with pinned SHA-256')
     parser.add_argument('--browsers', required=True, type=Path)
+    parser.add_argument('--without-libreoffice', action='store_true', help='Explicit limited trial: omit the two Windows LibreOffice native engines; Office conversion and rendering are unavailable')
     license_mode = parser.add_mutually_exclusive_group(required=True)
     license_mode.add_argument('--trust-file', '--TrustFile', type=Path)
     license_mode.add_argument('--no-device-license', action='store_true', help='Explicit engineer trial without device activation')

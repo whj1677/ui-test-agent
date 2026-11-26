@@ -42,7 +42,8 @@ export function buildFailureFeedback({ record = {}, caseContent = null } = {}) {
     const error = step.error || step.attributed_errors?.find(e => e.error)?.error || null;
     if (error?.type || error?.code) codes.add(error.code || error.type);
     const uiStructured = ['PLAYWRIGHT_MATCHER_RESULT', 'PLAYWRIGHT_SOFT_MATCHER_ARGUMENTS'].includes(error?.value_source) &&
-      error.actual_present !== false && error.actual != null;
+      !error.value_unavailable_reason && error.actual_present !== false && error.actual_recorded !== false &&
+      Object.hasOwn(error, 'actual') && error.actual !== undefined;
     const requestActual = assertions.find(item => item.status === 'FAILED' && item.actual_exists !== false && item.actual_recorded);
     const actualRecorded = uiStructured || Boolean(requestActual);
     return clean({ order, action: original?.action ?? step.action ?? null, expected: original?.expected ?? step.expected ?? null,

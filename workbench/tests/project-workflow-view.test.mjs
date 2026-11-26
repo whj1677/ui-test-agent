@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { currentUiItems,splitUiReadiness,backendGroups,backendBatchInput,backendGenerationBlock,preparationHtml,limitsHtml,renderProjectWorkflow,currentCaseItems,visibleWorkflowItems,workflowSelection,workflowRunState,workflowBackendPlans,workflowEnvironmentState,workflowNextAction } from '../web-v2/project-workflow.js';
+import { currentUiItems,uiGenerationItems,splitUiReadiness,backendGroups,backendBatchInput,backendGenerationBlock,preparationHtml,limitsHtml,renderProjectWorkflow,currentCaseItems,visibleWorkflowItems,workflowSelection,workflowReviewHref,workflowRunState,workflowBackendPlans,workflowEnvironmentState,workflowNextAction } from '../web-v2/project-workflow.js';
 
 test('an empty project needs no runnable-batch preflight and keeps execution disabled',async()=>{
   const original={fetch:globalThis.fetch,document:globalThis.document,window:globalThis.window};
@@ -29,8 +29,59 @@ test('visible workflow selection excludes hidden types and reports disjoint fron
   assert.deepEqual(workflowSelection(items,selected,'ui'),{ids:['ui-1','ui-2'],ui:2,backend:0});
   assert.deepEqual(visibleWorkflowItems(items,'backend'),[items[1]]);
 });
+test('unclassified cases stay out of frontend views, generation, and execution readiness',()=>{
+  const items=[{case_id:'ui',case_type:'UI',status:'CONFIRMED',case_version:1},{case_id:'unknown',case_type:null,status:'CONFIRMED',case_version:1}],selected=new Set(['ui','unknown']);
+  assert.deepEqual(visibleWorkflowItems(items,'ui').map(item=>item.case_id),['ui']);
+  assert.deepEqual(workflowSelection(items,selected),{ids:['ui','unknown'],ui:1,backend:0});
+  const preview={case_id:'unknown',case_version:1,state:'QUEUED'};
+  assert.equal(workflowRunState(items[1],preview).ready,false);
+  assert.equal(workflowNextAction([items[1]],[preview],{}).action,'classify');
+  const project={cases:items.map(item=>({case_id:item.case_id,current_version:1,versions:[{version:1,content:item}]}))};
+  const readiness=items.map(item=>({case_id:item.case_id,case_version:1,state:'QUEUED'}));
+  assert.deepEqual(uiGenerationItems(project,readiness).map(item=>item.case_id),['ui']);
+  assert.deepEqual(uiGenerationItems(project,readiness,new Set(['unknown'])),[]);
+});
+test('failed DSH status blocks frontend actions until a successful explicit recheck',async()=>{
+  const original={fetch:globalThis.fetch,document:globalThis.document,window:globalThis.window,location:globalThis.location};
+  const nodes=new Map(),calls=[],runs=[],navigation=[];let failNative=true;
+  const node=selector=>{if(!nodes.has(selector))nodes.set(selector,{innerHTML:'',textContent:'',disabled:false,hidden:false,addEventListener(){},setAttribute(){},querySelectorAll(){return [];}});return nodes.get(selector);};
+  globalThis.document={querySelector:node};globalThis.window={addEventListener(){},removeEventListener(){}};globalThis.location={hash:'#/projects/p-native-recheck/automation?selected=ui'};
+  globalThis.fetch=async(path,options={})=>{calls.push({path,options});let body={};if(path.includes('/native-dsh/console')){if(failNative)throw Error('offline');body={project_id:'p-native-recheck',scripts:[],records:[],tasks:[]};}else if(path.endsWith('/environment'))body={ui:{id:'env'},ui_environment_id:'env',backend:{id:'be'}};else if(path.endsWith('/script-operations/preflight'))body={items:[{case_id:'ui',case_version:1,state:'QUEUED'}]};else if(path.endsWith('/batches/preflight'))body={items:[{case_id:'ui',case_version:1,state:'QUEUED'},{case_id:'be',case_version:1,state:'QUEUED'}]};else if(path.includes('/preparation'))body={items:[],protocols:[]};else if(path.endsWith('/generation-batches'))body={batches:[]};else if(path.endsWith('/script-operations'))body={operations:[]};return {ok:true,status:200,json:async()=>body};};
+  const project={project_id:'p-native-recheck',cases:[{case_id:'ui',current_version:1,versions:[{version:1,content:{case_type:'UI',status:'CONFIRMED',title:'前端'}}]},{case_id:'be',current_version:1,versions:[{version:1,content:{case_type:'BACKEND',status:'CONFIRMED',title:'后端'}}]}]};let dispose;
+  try{dispose=await renderProjectWorkflow({project,showPage(){},go:value=>navigation.push(value),launchBatch:(...args)=>runs.push(args)});
+    assert.equal(node('#pw-native-dsh').hidden,true);assert.equal(node('#pw-prepare-ui').disabled,true);assert.equal(node('#pw-generate-ui').disabled,true);assert.equal(node('#pw-run-selected').disabled,true);assert.equal(node('#pw-recheck-native').hidden,false);assert.match(node('#pw-native-state').textContent,/状态暂时未知/);assert.match(node('#pw-run-table').innerHTML,/前端状态未知/);
+    node('#pw-prepare-ui').onclick();node('#pw-run-selected').onclick();assert.deepEqual(navigation,[]);assert.deepEqual(runs,[]);
+    node('#pw-tab-backend').onclick();node('#pw-select-ready').onclick();assert.equal(node('#pw-run-selected').disabled,false);node('#pw-run-selected').onclick();assert.deepEqual(runs,[[project,'selected',['be']]]);
+    failNative=false;node('#pw-recheck-native').onclick();await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(node('#pw-native-dsh').hidden,false);assert.equal(node('#pw-recheck-native').hidden,true);assert.equal(node('#pw-prepare-ui').disabled,false);node('#pw-tab-ui').onclick();node('#pw-select-ready').onclick();assert.equal(node('#pw-generate-ui').disabled,false);assert.equal(node('#pw-run-selected').disabled,false);node('#pw-run-selected').onclick();assert.deepEqual(runs,[[project,'selected',['be']],[project,'selected',['ui']]]);
+    assert.equal(calls.filter(call=>call.path.includes('/native-dsh/console')).length,2);assert.ok(!calls.some(call=>call.options.method==='POST' && !call.path.endsWith('/preflight')));
+  }finally{dispose?.();Object.assign(globalThis,original);}
+});
+test('an unclassified selection is visibly blocked and leads to editing its type',async()=>{
+  const original={fetch:globalThis.fetch,document:globalThis.document,window:globalThis.window,location:globalThis.location};
+  const nodes=new Map(),calls=[],runs=[],navigation=[];
+  const node=selector=>{if(!nodes.has(selector))nodes.set(selector,{innerHTML:'',textContent:'',disabled:false,hidden:false,addEventListener(){},setAttribute(){},querySelectorAll(){return [];}});return nodes.get(selector);};
+  globalThis.document={querySelector:node};globalThis.window={addEventListener(){},removeEventListener(){}};globalThis.location={hash:'#/projects/p-unclassified/automation?selected=unknown'};
+  globalThis.fetch=async(path,options={})=>{calls.push({path,options});let body={};if(path.endsWith('/environment'))body={ui:{id:'env'},ui_environment_id:'env'};else if(path.endsWith('/script-operations/preflight'))body={items:[{case_id:'ui',case_version:1,state:'QUEUED'}]};else if(path.endsWith('/batches/preflight'))body={items:[{case_id:'ui',case_version:1,state:'QUEUED'},{case_id:'unknown',case_version:1,state:'QUEUED'}]};else if(path.includes('/preparation'))body={items:[],protocols:[]};else if(path.endsWith('/generation-batches'))body={batches:[]};else if(path.endsWith('/script-operations'))body={operations:[]};return {ok:true,status:200,json:async()=>body};};
+  const cases=[['ui','UI'],['unknown',null]].map(([case_id,case_type])=>({case_id,current_version:1,versions:[{version:1,content:{case_type,status:'CONFIRMED',title:case_id}}]}));let html='',dispose;
+  try{dispose=await renderProjectWorkflow({project:{project_id:'p-unclassified',cases},showPage:value=>html=value,go:value=>navigation.push(value),launchBatch:(...args)=>runs.push(args)});await new Promise(resolve=>setImmediate(resolve));
+    assert.match(html,/前端测试 <span>1<\/span>/);assert.match(node('#pw-run-table').innerHTML,/未分类/);assert.match(node('#pw-run-table').innerHTML,/设置用例类型/);assert.match(node('#pw-selection-summary').textContent,/未分类 1 条/);assert.equal(node('#pw-run-selected').disabled,true);
+    node('#pw-run-selected').onclick();assert.deepEqual(runs,[]);node('#pw-next-step').onclick();assert.match(navigation[0],/cases\/unknown\?tab=content/);
+    const preflight=calls.find(call=>call.path.endsWith('/script-operations/preflight'));assert.deepEqual(JSON.parse(preflight.options.body).items.map(item=>item.case_id),['ui']);
+    node('#pw-tab-ui').onclick();assert.doesNotMatch(node('#pw-run-table').innerHTML,/unknown/);
+  }finally{dispose?.();Object.assign(globalThis,original);}
+});
+test('review next step opens only pending cases within the current scope and retains the return location',()=>{
+  const scope=[{case_id:'pending-1',status:'PENDING_CONFIRMATION'}, {case_id:'confirmed',status:'CONFIRMED'}, {case_id:'pending-2',status:'PENDING_CONFIRMATION'}];
+  const route=workflowReviewHref('#/projects/p',scope,'#/projects/p/automation?test_type=ui&selected=pending-1');
+  const [path,query]=route.split('?');const params=new URLSearchParams(query);
+  assert.equal(path,'#/projects/p/cases');
+  assert.equal(params.get('review'),'all');
+  assert.equal(params.get('selected'),'pending-1,pending-2');
+  assert.equal(params.get('return'),'#/projects/p/automation?test_type=ui&selected=pending-1');
+});
 test('generation records and stale previews never become execution readiness',()=>{
-  const item={status:'CONFIRMED',case_version:2};
+  const item={status:'CONFIRMED',case_version:2,case_type:'UI'};
   for(const preview of [null,{case_version:2,state:'WAITING_HUMAN_REVIEW'},{case_version:2,state:'DRAFT'},{case_version:1,state:'QUEUED'},{case_version:2,state:'QUEUED',reason:'TRIAL_NOT_AUTHORIZED'}])assert.equal(workflowRunState(item,preview).ready,false);
   assert.equal(workflowRunState(item,{case_version:2,state:'QUEUED',reason:null}).ready,true);
   assert.equal(workflowRunState({...item,status:'PENDING_CONFIRMATION'},{case_version:2,state:'QUEUED'}).ready,false);
@@ -39,7 +90,7 @@ test('generation records and stale previews never become execution readiness',()
 test('current generation scope uses only confirmed current versions and excludes backend',()=>{
   const row=(id,current,versions)=>({case_id:id,current_version:current,versions});
   const version=(number,status,type)=>({version:number,content:{status,case_type:type}});
-  const items=currentUiItems({cases:[row('ui',2,[version(1,'CONFIRMED','UI'),version(2,'CONFIRMED','UI')]),row('pending',2,[version(1,'CONFIRMED','UI'),version(2,'PENDING_CONFIRMATION','UI')]),row('api',1,[version(1,'CONFIRMED','BACKEND')]),row('missing',1,[])]});
+  const items=currentUiItems({cases:[row('ui',2,[version(1,'CONFIRMED','UI'),version(2,'CONFIRMED','UI')]),row('pending',2,[version(1,'CONFIRMED','UI'),version(2,'PENDING_CONFIRMATION','UI')]),row('api',1,[version(1,'CONFIRMED','BACKEND')]),row('untyped',1,[version(1,'CONFIRMED',null)]),row('missing',1,[])]});
   assert.deepEqual(items.map(i=>[i.case_id,i.case_version]),[['ui',2]]);
 });
 test('an existing script or blocked item does not remove ready siblings',()=>{
@@ -64,7 +115,8 @@ test('project readiness distinguishes a failed generation from an existing revie
   globalThis.fetch=async(path,options={})=>{
     calls.push({path,options});
     let body={};
-    if(path.endsWith('/environment'))body={ui:{id:'env'},ui_environment_id:'env'};
+    if(path.includes('/native-dsh/console'))body={project_id:'p',scripts:[],records:[],tasks:[]};
+    else if(path.endsWith('/environment'))body={ui:{id:'env'},ui_environment_id:'env'};
     else if(path.endsWith('/batches/preflight'))body={items:[{case_id:'failed',case_version:1,state:'BLOCKED',reason:'SCRIPT_GENERATION_FAILED'},{case_id:'approved',case_version:1,state:'BLOCKED',reason:'TRIAL_NOT_AUTHORIZED'}]};
     else if(path.endsWith('/script-operations/preflight'))body={items:JSON.parse(options.body).items.map(item=>item.case_id==='failed'?{...item,state:'QUEUED',reason:null,failed_script_records:[{task_id:'task-one',reason:'HARNESS_MODEL_TRANSPORT_FAILED'}]}:{...item,state:'BLOCKED',reason:'SCRIPT_ALREADY_EXISTS'})};
     else if(path.includes('/preparation'))body={items:[],protocols:[]};
@@ -153,13 +205,55 @@ test('backend generation is blocked for unknown resource limits or unavailable m
   assert.match(backendGenerationBlock({model_available:true}),/服务尚未就绪/);
   assert.match(backendGenerationBlock({limits:{generation:{wall_ms:120000}}}),/服务尚未就绪/);
 });
+test('backend generation dialog enters its controls and keeps Escape from dismissing a pending request',async()=>{
+  const originals={fetch:globalThis.fetch,document:globalThis.document,window:globalThis.window,location:globalThis.location};
+  const nodes=new Map(),keyEvents=new Set();let release;
+  const node=selector=>{
+    if(!nodes.has(selector))nodes.set(selector,{innerHTML:'',textContent:'',disabled:false,value:'',checked:false,isConnected:true,
+      addEventListener(){},setAttribute(){},getClientRects(){return [1];},closest(){return null;},
+      focus(){document.activeElement=this;},contains(child){return child===this||[...nodes.values()].includes(child);},
+      querySelector:node,querySelectorAll(){return [];},remove(){this.isConnected=false;}});
+    return nodes.get(selector);
+  };
+  globalThis.location={hash:'#/projects/p/automation'};
+  globalThis.document={activeElement:null,querySelector:node,
+    addEventListener(name,handler){if(name==='keydown')keyEvents.add(handler);},removeEventListener(name,handler){if(name==='keydown')keyEvents.delete(handler);}};
+  globalThis.window={addEventListener(){},removeEventListener(){}};
+  globalThis.fetch=async(path,options={})=>{
+    if(path.endsWith('/generation-batches')&&options.method==='POST')return await new Promise(resolve=>{release=()=>resolve({ok:false,status:422,json:async()=>({error:'TEST_REJECTED'})});});
+    let body={};
+    if(path.includes('/native-dsh/console'))body={project_id:'p',scripts:[],records:[],tasks:[]};
+    else if(path.endsWith('/environment'))body={backend:{name:'非生产测试环境',reviewer:'operator'}};
+    else if(path.includes('/preparation'))body={preparation_sha256:'frozen',protocol_source_id:'protocol',items:[{status:'READY',case_id:'api'}],protocols:[],limits:{generation:{wall_ms:120000,tool_calls:18,harness_starts:2,self_tests:2}},model_available:true};
+    else if(path.endsWith('/generation-batches'))body={batches:[]};
+    return {ok:true,status:200,json:async()=>body};
+  };
+  try{
+    const dispose=await renderProjectWorkflow({project:{project_id:'p',cases:[]},showPage(){}});
+    const root=node('#modal-root'),dialog=node('dialog'),consents=['#pw-batch-analysis','#pw-batch-model','#pw-batch-http'];
+    root.firstElementChild=dialog;
+    dialog.querySelector=selector=>selector==='[role="dialog"]'?dialog:node(selector);
+    dialog.contains=control=>control===dialog||['#pw-reviewer',...consents,'#pw-batch-close','#pw-batch-submit'].map(node).includes(control);
+    dialog.querySelectorAll=selector=>selector==='input'?['#pw-reviewer',...consents].map(node):selector==='input,button'?['#pw-reviewer',...consents,'#pw-batch-submit','#pw-batch-close'].map(node):selector.startsWith('a[href]')?[...consents,'#pw-batch-close','#pw-batch-submit'].map(node).filter(control=>!control.disabled):[];
+    node('#pw-reviewer').value='operator';node('#pw-generate-backend').focus();node('#pw-generate-backend').onclick();
+    assert.equal(document.activeElement,node(consents[0]));
+    for(const selector of consents){node(selector).checked=true;node(selector).onchange();}
+    const sending=node('#pw-batch-submit').onclick();assert.equal(typeof release,'function');
+    const escape=()=>{const event={key:'Escape',preventDefault(){},stopPropagation(){}};for(const handler of [...keyEvents])handler(event);};
+    escape();assert.equal(dialog.isConnected,true);assert.equal(keyEvents.size,1);
+    release();await sending;escape();assert.equal(dialog.isConnected,false);assert.equal(keyEvents.size,0);
+    assert.equal(document.activeElement,node('#pw-generate-backend'));dispose();
+  } finally {Object.assign(globalThis,originals);}
+});
 test('valid login is reused, expiration restores login entry, and failed backend refresh blocks stale ready items',async()=>{
   const originals={fetch:globalThis.fetch,document:globalThis.document,window:globalThis.window};const calls=[],nodes=new Map();let status='VALID',backendFail=false,html='';
   const node=selector=>{if(!nodes.has(selector))nodes.set(selector,{innerHTML:'',textContent:'',disabled:false,value:'',checked:false,addEventListener(){},querySelector:node,querySelectorAll(){return [];},remove(){}});return nodes.get(selector);};
   globalThis.document={querySelector:node};globalThis.window={addEventListener(){},removeEventListener(){}};
-  globalThis.fetch=async(path,options={})=>{calls.push({path,options});let body={};if(path.endsWith('/environment'))body={ui:{id:'env',auth_required:true,auth_role:'admin'},ui_environment_id:'env',backend:{reviewer:'operator'}};else if(path.includes('/preflight'))body={items:[{case_id:'ui',case_version:1,reason:null}]};else if(path.includes('/preparation')){if(backendFail)throw Error('offline');body={items:[{status:'READY',case_id:'api'}],protocols:[],limits:{generation:{wall_ms:120000,tool_calls:18,harness_starts:2,self_tests:2}},model_available:true};}else if(path.endsWith('/generation-batches'))body={batches:[]};else if(path.includes('/auth?'))body={session:{status}};return {ok:true,status:200,json:async()=>body};};
+  globalThis.fetch=async(path,options={})=>{calls.push({path,options});if(path.endsWith('/generation-batches') && options.method==='POST')throw Error('controlled failure');let body={};if(path.includes('/native-dsh/console'))body={project_id:'p',scripts:[],records:[],tasks:[]};else if(path.endsWith('/environment'))body={ui:{id:'env',auth_required:true,auth_role:'admin'},ui_environment_id:'env',backend:{name:'非生产测试环境',reviewer:'operator'}};else if(path.includes('/preflight'))body={items:[{case_id:'ui',case_version:1,reason:null}]};else if(path.includes('/preparation')){if(backendFail)throw Error('offline');body={preparation_sha256:'frozen',protocol_source_id:'protocol',items:[{status:'READY',case_id:'api'}],protocols:[],limits:{generation:{wall_ms:120000,tool_calls:18,harness_starts:2,self_tests:2}},model_available:true};}else if(path.endsWith('/generation-batches'))body={batches:[]};else if(path.includes('/auth?'))body={session:{status}};return {ok:true,status:200,json:async()=>body};};
   try{const dispose=await renderProjectWorkflow({project:{project_id:'p',cases:[{case_id:'ui',current_version:1,versions:[{version:1,content:{status:'CONFIRMED',case_type:'UI'}}]}]},showPage:value=>html=value});assert.equal(node('#pw-login-status').textContent,'登录有效');assert.equal(node('#pw-login').hidden,false);assert.equal(node('#pw-login').textContent,'查看登录浏览器');assert.equal(node('#pw-generate-ui').disabled,false);assert.ok(!calls.some(c=>c.path.endsWith('/auth/focus')));assert.ok(calls.some(c=>c.path.includes('/auth?environment_id=env&role=admin')));
-    const root=node('#modal-root');root.firstElementChild=node('dialog');node('#pw-generate-backend').onclick();assert.equal((root.innerHTML.match(/type="checkbox"/g)||[]).length,0);assert.ok(!root.innerHTML.includes('费用'));assert.ok(root.innerHTML.includes('项目已选协议'));assert.ok(root.innerHTML.includes('value="operator"'));
+    const root=node('#modal-root'),dialog=node('dialog'),consents=['#pw-batch-analysis','#pw-batch-model','#pw-batch-http'];root.firstElementChild=dialog;dialog.querySelectorAll=selector=>selector==='input'?['#pw-reviewer',...consents].map(node):selector==='input,button'?['#pw-reviewer',...consents,'#pw-batch-submit','#pw-batch-close'].map(node):[];node('#pw-reviewer').value='operator';node('#pw-batch-submit').disabled=true;node('#pw-generate-backend').onclick();assert.equal((root.innerHTML.match(/type="checkbox"/g)||[]).length,3);assert.match(root.innerHTML,/外部模型.*费用/);assert.match(root.innerHTML,/非生产.*真实 HTTP 请求/);assert.match(root.innerHTML,/id="pw-batch-submit" disabled/);assert.ok(root.innerHTML.includes('项目已选协议'));assert.ok(root.innerHTML.includes('value="operator"'));
+    for(const selector of consents.slice(0,2)){node(selector).checked=true;node(selector).onchange();assert.equal(node('#pw-batch-submit').disabled,true);await node('#pw-batch-submit').onclick();assert.ok(!calls.some(c=>c.path.endsWith('/generation-batches') && c.options.method==='POST'));}
+    node(consents[2]).checked=true;node(consents[2]).onchange();assert.equal(node('#pw-batch-submit').disabled,false);await node('#pw-batch-submit').onclick();const request=calls.find(c=>c.path.endsWith('/generation-batches') && c.options.method==='POST');assert.ok(request);const payload=JSON.parse(request.options.body);assert.equal(payload.confirm_protocol_analysis,true);assert.equal(payload.allow_model,true);assert.equal(payload.allow_http_self_test,true);
     status='INVALID';await node('#pw-recheck-ui').onclick();await new Promise(resolve=>setTimeout(resolve,0));assert.equal(node('#pw-login').hidden,false);assert.equal(node('#pw-generate-ui').disabled,true);
     backendFail=true;node('#pw-recheck-backend').onclick();await new Promise(resolve=>setTimeout(resolve,0));assert.equal(node('#pw-generate-backend').disabled,true);assert.ok(node('#pw-backend-preparation').innerHTML.includes('可生成'));assert.ok(node('#pw-backend-gate').textContent.includes('仅供参考'));backendFail=false;node('#pw-recheck-backend').onclick();await new Promise(resolve=>setTimeout(resolve,0));assert.equal(node('#pw-generate-backend').disabled,false);dispose();
   }finally{Object.assign(globalThis,originals);}
@@ -168,7 +262,7 @@ test('readiness checks split at 200 without starting generation',async()=>{
   const originals={fetch:globalThis.fetch,document:globalThis.document,window:globalThis.window};const calls=[],nodes=new Map();
   globalThis.document={querySelector(selector){if(!nodes.has(selector))nodes.set(selector,{innerHTML:'',textContent:'',disabled:false,addEventListener(){}});return nodes.get(selector);}};
   globalThis.window={addEventListener(){},removeEventListener(){}};
-  globalThis.fetch=async(path,options={})=>{calls.push({path,options});let body={};if(path.endsWith('/environment'))body={ui:{id:'env',auth_required:false},ui_environment_id:'env'};else if(path.includes('/preflight'))body={items:JSON.parse(options.body).items.map(item=>({...item,reason:null}))};else if(path.includes('/preparation'))body={items:[],protocols:[]};else if(path.endsWith('/generation-batches'))body={batches:[]};return {ok:true,status:200,json:async()=>body};};
+  globalThis.fetch=async(path,options={})=>{calls.push({path,options});let body={};if(path.includes('/native-dsh/console'))body={project_id:'p',scripts:[],records:[],tasks:[]};else if(path.endsWith('/environment'))body={ui:{id:'env',auth_required:false},ui_environment_id:'env'};else if(path.includes('/preflight'))body={items:JSON.parse(options.body).items.map(item=>({...item,reason:null}))};else if(path.includes('/preparation'))body={items:[],protocols:[]};else if(path.endsWith('/generation-batches'))body={batches:[]};return {ok:true,status:200,json:async()=>body};};
   try{const cases=Array.from({length:201},(_,i)=>({case_id:`case-${i}`,current_version:1,versions:[{version:1,content:{case_type:'UI',status:'CONFIRMED'}}]}));const dispose=await renderProjectWorkflow({project:{project_id:'p',cases},showPage(){}});const checks=calls.filter(c=>c.path.includes('/script-operations/preflight'));assert.deepEqual(checks.map(c=>JSON.parse(c.options.body).items.length),[200,1]);assert.ok(nodes.get('#pw-ui-readiness').innerHTML.includes('本次处理前 200 条'));assert.ok(!calls.some(c=>c.path.endsWith('/script-operations') && c.options.method==='POST'));dispose();}
   finally{Object.assign(globalThis,originals);}
 });
@@ -224,12 +318,12 @@ test('switching test tabs preserves inputs and old-version running receipts with
   const node=selector=>{if(!nodes.has(selector))nodes.set(selector,{innerHTML:'',textContent:'',hidden:false,value:'',disabled:false,attributes:{},setAttribute(name,value){this.attributes[name]=value;},addEventListener(){},querySelector:node});return nodes.get(selector);};
   globalThis.document={querySelector:node};globalThis.window={addEventListener(){},removeEventListener(){}};
   const receipt={operation_id:'op-switch',state:'RUNNING',created_at:'2026-10-05T01:00:00Z',items:[{state:'RUNNING',external_id:'UI-1'}]};
-  globalThis.fetch=async(path,options={})=>{calls.push({path,options});const body=path.endsWith('/environment')?{ui:{id:'env'},ui_environment_id:'env'}:path.endsWith('/preflight')?{items:[]}:path.includes('/preparation')?{items:[],protocols:[]}:path.endsWith('/generation-batches')?{batches:[]}:path.endsWith('/script-operations')?{operations:[receipt]}:receipt;return {ok:true,status:200,json:async()=>body};};
+  globalThis.fetch=async(path,options={})=>{calls.push({path,options});const body=path.includes('/native-dsh/console')?{project_id:'p-switch',scripts:[],records:[],tasks:[]}:path.endsWith('/environment')?{ui:{id:'env'},ui_environment_id:'env'}:path.endsWith('/preflight')?{items:[]}:path.includes('/preparation')?{items:[],protocols:[]}:path.endsWith('/generation-batches')?{batches:[]}:path.endsWith('/script-operations')?{operations:[receipt]}:receipt;return {ok:true,status:200,json:async()=>body};};
   let dispose;
   try{const project={project_id:'p-switch',cases:[]};let html='';dispose=await renderProjectWorkflow({project,showPage:value=>html=value,launchBatch:(...args)=>runs.push(args),go:value=>navigation.push(value)});assert.doesNotMatch(html,/<section class="panel pw-workspace" hidden/);await new Promise(resolve=>setImmediate(resolve));
     const before=calls.length,progress=node('#pw-ui-progress').innerHTML;node('#pw-protocol-select').value='chosen-protocol';
     node('#pw-tab-backend').onclick();assert.equal(node('#pw-panel-ui').hidden,true);assert.equal(node('#pw-panel-backend').hidden,true);assert.equal(node('#pw-panel-all').hidden,false);assert.equal(node('#pw-tab-backend').attributes['aria-selected'],'true');
-    node('#pw-tab-ui').onclick();assert.equal(node('#pw-panel-ui').hidden,true);node('#pw-prepare-ui').onclick();assert.deepEqual(navigation,['#/projects/p-switch/native-dsh']);assert.equal(node('#pw-panel-ui').hidden,true);assert.equal(node('#pw-protocol-select').value,'chosen-protocol');assert.equal(node('#pw-ui-progress').innerHTML,progress);assert.equal(calls.length,before);assert.equal(node('#pw-generate-ui').disabled,true);
+    node('#pw-tab-ui').onclick();assert.equal(node('#pw-panel-ui').hidden,true);node('#pw-prepare-ui').onclick();assert.deepEqual(navigation,['#/projects/p-switch/native-dsh?selected=']);assert.equal(node('#pw-panel-ui').hidden,true);assert.equal(node('#pw-protocol-select').value,'chosen-protocol');assert.equal(node('#pw-ui-progress').innerHTML,progress);assert.equal(calls.length,before);assert.equal(node('#pw-generate-ui').disabled,true);
     node('#pw-run-selected').onclick();assert.deepEqual(runs,[]);assert.ok(!calls.some(c=>c.options.method==='POST' && c.path.endsWith('/script-operations')));
   }finally{dispose?.();Object.assign(globalThis,original);}
 });
@@ -258,20 +352,35 @@ test('daily table runs explicit mixed selections, clears them on type changes, a
   const preview=[{case_id:'u1',case_version:1,state:'QUEUED'},{case_id:'u2',case_version:1,state:'BLOCKED',reason:'AUTH_SESSION_REQUIRED'},{case_id:'b1',case_version:1,state:'QUEUED'}];
   const node=selector=>{if(!nodes.has(selector)){const value={textContent:'',hidden:false,disabled:false,value:'',attributes:{},addEventListener(){},setAttribute(name,value){this.attributes[name]=value;},querySelectorAll(selector){return selector==='[data-pw-case]'?this.inputs || []:[];}};let html='';Object.defineProperty(value,'innerHTML',{get:()=>html,set:text=>{html=text;value.inputs=[...text.matchAll(/<input type="checkbox" data-pw-case="([^"]+)"[^>]*>/g)].map(match=>({dataset:{pwCase:match[1]},checked:/\schecked[ >]/.test(match[0])}));}});nodes.set(selector,value);}return nodes.get(selector);};
   globalThis.document={querySelector:node};globalThis.window={addEventListener(){},removeEventListener(){}};
-  globalThis.fetch=async(path,options={})=>{calls.push({path,options});let body={};if(path.endsWith('/environment'))body={ui:{id:'env'},ui_environment_id:'env',backend:{id:'be'}};else if(path.endsWith('/batches/preflight'))body={items:preview};else if(path.endsWith('/script-operations/preflight'))body={items:JSON.parse(options.body).items.map(item=>({...item,reason:'SCRIPT_ALREADY_EXISTS'}))};else if(path.includes('/preparation'))body={items:[],protocols:[]};else if(path.endsWith('/generation-batches'))body={batches:[]};else if(path.endsWith('/script-operations'))body={operations:[]};return {ok:true,status:200,json:async()=>body};};
-  let dispose;
+  globalThis.fetch=async(path,options={})=>{calls.push({path,options});let body={};if(path.includes('/native-dsh/console'))body={project_id:'p-selected-v2',scripts:[],records:[],tasks:[]};else if(path.endsWith('/environment'))body={ui:{id:'env'},ui_environment_id:'env',backend:{id:'be'}};else if(path.endsWith('/batches/preflight'))body={items:preview};else if(path.endsWith('/script-operations/preflight'))body={items:JSON.parse(options.body).items.map(item=>({...item,reason:'SCRIPT_ALREADY_EXISTS'}))};else if(path.includes('/preparation'))body={items:[],protocols:[]};else if(path.endsWith('/generation-batches'))body={batches:[]};else if(path.endsWith('/script-operations'))body={operations:[]};return {ok:true,status:200,json:async()=>body};};
+  let dispose,pageHtml='';
   try{
-    const project={project_id:'p-selected-v2',name:'项目',cases};dispose=await renderProjectWorkflow({project,showPage(){},launchBatch:(...args)=>runs.push(args),go:value=>navigation.push(value)});
+    const project={project_id:'p-selected-v2',name:'项目',cases};dispose=await renderProjectWorkflow({project,showPage(value){pageHtml=value;},launchBatch:(...args)=>runs.push(args),go:value=>navigation.push(value)});
+    const assertCaseReturn=(caseId,type,ids)=>{
+      const href=[...node('#pw-run-table').innerHTML.matchAll(/href="([^"]+)"/g)].map(match=>match[1]).find(value=>value.includes(`/cases/${caseId}?`) && value.includes('return='));
+      assert.ok(href,`case ${caseId} has a return link`);
+      const target=new URLSearchParams(href.split('?')[1].replaceAll('&amp;','&')).get('return');
+      assert.ok(target?.startsWith('#/projects/p-selected-v2/automation?'));
+      const params=new URLSearchParams(target.split('?')[1]);
+      assert.equal(params.get('test_type'),type);assert.ok(params.has('selected'));assert.deepEqual(params.get('selected').split(',').filter(Boolean),ids);
+    };
     assert.equal(node('#pw-tab-all').attributes['aria-selected'],'true');assert.equal(node('#pw-run-selected').disabled,true);assert.match(node('#pw-run-table').innerHTML,/前端待登录/);assert.match(node('#pw-run-table').innerHTML,/需登录/);
+    assertCaseReturn('u1','all',[]);assertCaseReturn('b1','all',[]);
     node('#pw-run-selected').onclick();assert.equal(runs.length,0);
     node('#pw-select-ready').onclick();assert.equal(node('#pw-selection-summary').textContent,'已选择 2 条：前端 1 条，后端 1 条');node('#pw-run-selected').onclick();assert.deepEqual(runs[0],[project,'selected',['u1','b1']]);
+    assertCaseReturn('u1','all',['u1','b1']);assertCaseReturn('b1','all',['u1','b1']);
+    assert.match(decodeURIComponent(node('#pw-run-table').innerHTML),/#\/projects\/p-selected-v2\/automation\?test_type=all&selected=u1/,'case detail should return to the script workspace with the selection');
+    assert.match(pageHtml,/#\/projects\/p-selected-v2\/automation\?prepare=ui&amp;legacy=1|#\/projects\/p-selected-v2\/automation\?prepare=ui&legacy=1/,'history entry must target the workspace route that consumes legacy');
     node('#pw-tab-ui').onclick();assert.equal(node('#pw-run-selected').disabled,true);assert.match(node('#pw-selection-summary').textContent,/请选择本次要运行/);assert.ok(!node('#pw-run-table').innerHTML.includes('后端正常'));
+    assertCaseReturn('u1','ui',[]);
     assert.equal(node('#pw-panel-all').hidden,false);assert.equal(node('#pw-panel-ui').hidden,true);
-    node('#pw-prepare-ui').onclick();assert.deepEqual(navigation,['#/projects/p-selected-v2/native-dsh']);assert.equal(node('#pw-panel-ui').hidden,true);assert.equal(node('#pw-panel-all').hidden,false);
+    node('#pw-prepare-ui').onclick();assert.deepEqual(navigation,['#/projects/p-selected-v2/native-dsh?selected=']);assert.equal(node('#pw-panel-ui').hidden,true);assert.equal(node('#pw-panel-all').hidden,false);
     node('#pw-back-to-cases').onclick();assert.equal(node('#pw-panel-all').hidden,false);assert.equal(node('#pw-panel-ui').hidden,true);assert.equal(node('#pw-generation-footer').hidden,true);assert.equal(node('#pw-tab-ui').attributes['aria-selected'],'true');
     node('#pw-select-ready').onclick();assert.equal(node('#pw-selection-summary').textContent,'已选择 1 条：前端 1 条，后端 0 条');node('#pw-run-selected').onclick();assert.deepEqual(runs[1],[project,'selected',['u1']]);
+    assertCaseReturn('u1','ui',['u1']);
     const blocked=node('#pw-run-table').inputs.find(input=>input.dataset.pwCase==='u2');blocked.checked=true;blocked.onchange();assert.equal(node('#pw-selection-summary').textContent,'已选择 2 条：前端 2 条，后端 0 条');node('#pw-run-selected').onclick();assert.deepEqual(runs[2],[project,'selected',['u1','u2']]);
-    node('#pw-tab-all').onclick();assert.equal(node('#pw-run-selected').disabled,true);assert.ok(calls.every(call=>!call.options.method || call.path.endsWith('/preflight')));
+    node('#pw-tab-backend').onclick();assertCaseReturn('b1','backend',[]);node('#pw-select-ready').onclick();assertCaseReturn('b1','backend',['b1']);
+    node('#pw-tab-all').onclick();assert.equal(node('#pw-run-selected').disabled,true);assertCaseReturn('u1','all',[]);assert.ok(calls.every(call=>!call.options.method || call.path.endsWith('/preflight')));
   }finally{dispose?.();Object.assign(globalThis,original);}
 });
 
@@ -287,7 +396,7 @@ test('backend return restores only visible case selections and exposes run confi
     if(path.endsWith('/environment'))body={backend:{id:'env'}};
     else if(path.endsWith('/batches/preflight'))body={items:[{case_id:'b1',case_version:1,state:'QUEUED'},{case_id:'b2',case_version:1,state:'BLOCKED',reason:'BACKEND_PLAN_REVIEW_REQUIRED'}]};
     else if(path.endsWith('/backend'))body={plans:[{case_id:'b1',case_version:1,state:'CONFIRMED'},{case_id:'b2',case_version:1,state:'DRAFT'}]};
-    else if(path.includes('/preparation'))body={items:[],protocols:[]};
+    else if(path.includes('/preparation'))body={items:[{case_id:'b1',case_version:1,status:'NEEDS_SUPPLEMENT',title:'补充',missing:[{message:'补充字段'}]}],protocols:[]};
     else if(path.endsWith('/generation-batches'))body={batches:[]};
     return {ok:true,status:200,json:async()=>body};};
   let dispose;
@@ -303,6 +412,12 @@ test('backend return restores only visible case selections and exposes run confi
     assert.match(html,/return=/);assert.match(decodeURIComponent(html),/test_type=backend&selected=b1/);
     node('#pw-run-selected').onclick();assert.deepEqual(runs,[[project,'selected',['b1']]]);
     node('#pw-prepare-backend').onclick();assert.equal(node('#pw-panel-backend').hidden,false);
+    const preparationHref=[...node('#pw-backend-preparation').innerHTML.matchAll(/href="([^"]+)"/g)].map(match=>match[1]).find(value=>value.includes('/cases/b1?') && value.includes('return='));
+    assert.ok(preparationHref,'backend preparation has a case return link');
+    const preparationReturn=new URLSearchParams(preparationHref.split('?')[1].replaceAll('&amp;','&')).get('return');
+    assert.ok(preparationReturn.startsWith('#/projects/p/automation?'));
+    const preparationParams=new URLSearchParams(preparationReturn.split('?')[1]);
+    assert.equal(preparationParams.get('test_type'),'backend');assert.equal(preparationParams.get('prepare'),'backend');assert.equal(preparationParams.get('selected'),'b1');
     node('#pw-back-to-cases').onclick();assert.equal(node('#pw-panel-all').hidden,false);assert.equal(node('#pw-run-selected').disabled,false);
     assert.ok(calls.every(call=>!call.options.method || call.path.endsWith('/preflight')));
   }finally{dispose?.();Object.assign(globalThis,original);}
@@ -354,8 +469,34 @@ test('ordinary frontend preparation routes straight to DSH with selected fronten
   globalThis.fetch=async(path,options={})=>{calls.push({path,options});return {ok:true,status:200,json:async()=>({ui:{id:'env'},ui_environment_id:'env'})};};
   const cases=[['u1','UI'],['b1','BACKEND']].map(([case_id,case_type])=>({case_id,current_version:1,versions:[{version:1,content:{case_type,status:'CONFIRMED'}}]}));
   try{const dispose=await renderProjectWorkflow({project:{project_id:'p',cases},showPage(){assert.fail('Old prepare UI');},go:value=>navigation.push(value)});
-    assert.deepEqual(navigation,['#/projects/p/native-dsh?selected=u1']);assert.equal(calls.length,1);assert.equal(calls[0].options.method,undefined);dispose();
+    assert.deepEqual(navigation,['#/projects/p/native-dsh?selected=u1%2Cb1']);assert.equal(calls.length,1);assert.equal(calls[0].options.method,undefined);dispose();
   }finally{Object.assign(globalThis,original);}
+});
+
+test('first content review returns frontend-only work to frontend preparation and mixed or backend work to the shared workspace', async () => {
+  const original={fetch:globalThis.fetch,document:globalThis.document,window:globalThis.window,location:globalThis.location};
+  try {
+    for(const types of [['UI'],['UI','BACKEND'],['BACKEND']]) {
+      const nodes=new Map(),calls=[];
+      const node=selector=>{if(!nodes.has(selector))nodes.set(selector,{innerHTML:'',textContent:'',hidden:false,disabled:false,setAttribute(){},addEventListener(){},querySelectorAll(){return [];}});return nodes.get(selector);};
+      globalThis.document={querySelector:node};globalThis.window={addEventListener(){},removeEventListener(){}};globalThis.location={hash:'#/projects/p/automation'};
+      globalThis.fetch=async(path,options={})=>{calls.push({path,options});let body={};
+        if(path.endsWith('/environment'))body={ui:{id:'env'},ui_environment_id:'env',backend:{id:'be'},backend_environment_id:'be'};
+        else if(path.endsWith('/generation-batches'))body={batches:[]};
+        else if(path.includes('/preparation'))body={items:[],protocols:[]};
+        return {ok:true,status:200,json:async()=>body};};
+      const cases=types.map((case_type,i)=>({case_id:`case-${i}`,current_version:1,versions:[{version:1,content:{status:'PENDING_CONFIRMATION',case_type,title:`用例${i}`,external_id:`TC-${i}`}}]}));
+      let html='',dispose;
+      try {
+        dispose=await renderProjectWorkflow({project:{project_id:'p',cases},showPage:value=>{html=value;}});
+        const href=html.match(/href="([^"]*review=all[^"]*)"[^>]*>批量核对用例/)?.[1];
+        assert.ok(href,'review entry is visible');
+        const params=new URLSearchParams(href.split('?')[1].replaceAll('&amp;','&'));
+        assert.equal(params.get('return'),types.length===1&&types[0]==='UI'?'#/projects/p/automation?prepare=ui':'#/projects/p/automation');
+        assert.ok(calls.every(call=>!call.options.method||call.path.endsWith('/preflight')),'opening the workspace does not generate scripts');
+      } finally {dispose?.();}
+    }
+  } finally {Object.assign(globalThis,original);}
 });
 
 test('an active project task turns generation entries into a read-only return to the original progress',async()=>{
@@ -373,9 +514,9 @@ test('an active project task turns generation entries into a read-only return to
   try{
     const project={project_id:'p',cases:[{case_id:'u1',current_version:1,versions:[{version:1,content:{external_id:'u1',case_type:'UI',status:'CONFIRMED'}}]}]};
     dispose=await renderProjectWorkflow({project,showPage(){},go:path=>navigation.push(path)});
-    assert.equal(node('#pw-native-dsh').textContent,'查看当前测试进度');assert.equal(node('#pw-native-dsh').attrs.href,'#/projects/p/native-dsh');
+    assert.equal(node('#pw-native-dsh').textContent,'查看当前测试进度');assert.equal(node('#pw-native-dsh').attrs.href,'#/projects/p/native-dsh?selected=u1');
     assert.equal(node('#pw-prepare-ui').textContent,'查看前端生成进度');assert.equal(node('#pw-run-selected').disabled,true);assert.equal(node('#pw-run-error').textContent,'');
-    node('#pw-prepare-ui').onclick();assert.deepEqual(navigation,['#/projects/p/native-dsh']);
+    node('#pw-prepare-ui').onclick();assert.deepEqual(navigation,['#/projects/p/native-dsh?selected=u1']);
     assert.ok(calls.every(call=>!call.options.method||call.path.endsWith('/preflight')),'opening progress never submits a generation request');
   }finally{dispose?.();Object.assign(globalThis,original);}
 });

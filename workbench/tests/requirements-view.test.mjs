@@ -271,6 +271,8 @@ test('source locations are readable without losing segment identity', () => {
   assert.equal(formatSourceLocation({ paragraph: 3 }), '第 3 段');
   assert.equal(formatSourceLocation({ table: 2, row: 4, cell: 1 }), '表 2 第 4 行第 1 列');
   assert.equal(formatSourceLocation({ line: 8 }, 'table_row'), '第 8 行（表格行）');
+  assert.equal(formatSourceLocation({ sheet: '运行策略', row: 2, column: 28, cell: 'AB2' }), '工作表 运行策略 · AB2');
+  assert.equal(formatSourceLocation({ sheet: '运行策略', row: 3, column: 2 }), '工作表 运行策略 · 第 3 行第 2 列');
   assert.equal(formatSourceLocation({ other: 1 }), '位置待核对');
 });
 

@@ -5,10 +5,11 @@ import { windowTimelineFromObservations } from '../build/window-timeline.mjs';
 const read = async file => fs.readFile(file, 'utf8').then(JSON.parse).catch(() => null);
 
 export function nativeEvidenceFiles(artifacts) {
-  return artifacts.filter(a => /\.(?:png|webm|zip)$/i.test(a.relative_path)).map(a => ({
+  return artifacts.filter(a => !a.relative_path.startsWith('manual-evidence/') && /\.(?:png|webm|zip)$/i.test(a.relative_path)).map(a => ({
     file_id: a.id, file_name: a.name, relative_path: a.relative_path, bytes: a.bytes, sha256: a.sha256, mime_type: a.mime_type,
     kind: a.relative_path === 'artifacts/window-recording/browser-window.webm' ? 'trial_window_video' :
       a.relative_path === 'artifacts/step-replay-v1.webm' ? 'trial_step_replay_video' :
+      /^artifacts\/step-evidence\/case_step_\d+-target-[a-f\d-]{36}\.webm$/i.test(a.relative_path) ? 'trial_assertion_clip' :
         a.kind === 'screenshot' ? 'trial_screenshot' : a.kind === 'trace' ? 'trial_trace' : 'trial_video',
   }));
 }
@@ -22,7 +23,7 @@ export async function assembleNativeEvidence({ root, result, identity, caseConte
   const items = (caseContent.steps || []).map(source => {
     const found = observations.filter(o => o.step_id === `CASE_STEP_${source.order}`);
     const observation = found.length === 1 && matches(found[0]) && found[0].order === source.order ? found[0] : null;
-    const priorFailure = mappingValid && observations.some(o => matches(o) && o.order < source.order && o.status === 'FAILED');
+    const priorFailure = mappingValid && observations.some(o => matches(o) && o.order < source.order && ['FAILED','INCOMPLETE'].includes(o.status));
     return { step_id: `CASE_STEP_${source.order}`, order: source.order, raw_title: `CASE_STEP_${source.order}`,
       observed: Boolean(mappingValid && observation), execution_status: mappingValid && observation ? observation.status : priorFailure ? 'NOT_EXECUTED' : 'MISSING',
       attributed_assertions: mappingValid && observation ? observation.assertions : [], attributed_errors: [] };
@@ -32,10 +33,10 @@ export async function assembleNativeEvidence({ root, result, identity, caseConte
   result.evidence_mapping = metadata?.mapping || { status: 'UNAVAILABLE', reason: 'RUNTIME_METADATA_MISSING' };
   result.step_coverage = { status: complete ? 'COMPLETE' : 'INCOMPLETE', expected_steps: items.length, observed_steps: items.filter(i => i.observed).length, items };
   result.unbound_assertions = await read(path.join(directory, 'unbound-assertions.json')) || [];
-  result.window_recording = await read(path.join(root, 'artifacts', 'window-recording', 'recording.json')) || { status: 'UNAVAILABLE', reason: 'WINDOW_RECORDING_NOT_COLLECTED' };
+  result.window_recording = result.execution_mode === 'BACKGROUND' ? {status:'NOT_REQUESTED',scope:'PAGE',reason:'BACKGROUND_MODE_PAGE_VIDEO'} : await read(path.join(root, 'artifacts', 'window-recording', 'recording.json')) || { status: 'UNAVAILABLE', reason: 'WINDOW_RECORDING_NOT_COLLECTED' };
   const basicSteps = items.map(item => {
     const source = caseContent.steps.find(s => s.order === item.order), observation = observations.find(o => o.step_id === item.step_id);
-    const assertion = item.attributed_assertions.find(a => a.status === 'FAILED' && a.actual_present) || item.attributed_assertions.findLast(a => a.actual_present);
+    const assertion = item.execution_status==='FAILED' ? item.attributed_assertions.find(a => a.status === 'FAILED') : item.attributed_assertions.findLast(a => a.actual_present);
     return { ...item, action: source.action, expected: source.expected, assertions: item.attributed_assertions,
       actual_present: Boolean(assertion?.actual_present), actual_recorded: Boolean(assertion?.actual_present),
       ...(assertion?.actual_present ? { actual: assertion.actual } : {}), assertion_expected: assertion?.assertion_expected,
@@ -54,6 +55,9 @@ export async function assembleNativeEvidence({ root, result, identity, caseConte
   if (!result.step_replay.steps) result.step_replay.steps = basicSteps;
   else result.step_replay.steps = result.step_replay.steps.map(step => ({ ...step, ...basicSteps.find(s => s.step_id === step.step_id) }));
   result.evidence_errors = [...(metadata?.errors || [])];
+  if (result.evidence_errors.includes('NATIVE_DSH_ACCOUNT_STEP_MISMATCH') && result.status === 'PASSED') {
+    result.status = 'ERROR'; result.error = 'NATIVE_DSH_ACCOUNT_STEP_MISMATCH';
+  }
   try {
     const gaps = (await fs.readFile(path.join(root, 'instrumentation-gaps.ndjson'), 'utf8')).trim().split(/\r?\n/).filter(Boolean).map(JSON.parse);
     result.instrumentation_gaps = gaps;
@@ -63,12 +67,34 @@ export async function assembleNativeEvidence({ root, result, identity, caseConte
 }
 export function finalizeNativeEvidence(result, identity, observations) {
   result.files = nativeEvidenceFiles(result.artifacts);
+  const byPath = new Map(result.files.map(file => [file.relative_path, file]));
+  for (const step of result.step_replay?.steps || []) {
+    for (const assertion of step.assertions || []) {
+      const capture = assertion.target_capture;
+      if (!capture) continue;
+      const file = byPath.get('artifacts/step-evidence/' + capture.file_name);
+      if (assertion.status === 'FAILED' && file?.kind === 'trial_screenshot' &&
+          file.file_name.startsWith(step.step_id.toLowerCase() + '-target-')) {
+        capture.file_id = file.file_id;
+        const viewport = byPath.get('artifacts/step-evidence/' + capture.viewport_file_name);
+        if (viewport?.kind === 'trial_screenshot' && viewport.file_name === file.file_name.replace('.png','-viewport.png')) {
+          capture.viewport_file_id = viewport.file_id;
+        }
+      } else delete assertion.target_capture;
+    }
+  }
   result.window_timeline = windowTimelineFromObservations({ ...result, ...identity, origin: 'NATIVE_DSH' }, observations);
+  if(result.execution_mode === 'BACKGROUND'){
+    const videos=result.files.filter(file=>file.kind==='trial_video');
+    result.page_recording={status:videos.length?'COMPLETE':'UNAVAILABLE',scope:'PAGE',file_ids:videos.map(file=>file.file_id)};
+  }
+  const recordingComplete=result.execution_mode === 'BACKGROUND' ? result.page_recording?.status==='COMPLETE' : result.window_timeline.status === 'VERIFIED';
   const assertions = result.step_replay?.steps?.flatMap(step => step.assertions || []) || [];
+  if (result.status === 'FAILED' && assertions.some(a => a.status === 'FAILED' && a.actual_present && a.failure_category === 'MISSING_TEST_DATA')) result.failure_category = 'MISSING_TEST_DATA';
   const actual = assertions.filter(a => a.actual_present && a.actual_recorded !== false).length;
   result.assertion_coverage = { total: assertions.length, actual, missing: assertions.length - actual,
     status: assertions.length && actual === assertions.length ? 'COMPLETE' : 'INCOMPLETE' };
-  result.evidence_status = result.step_coverage?.status === 'COMPLETE' && result.window_timeline.status === 'VERIFIED' &&
+  result.evidence_status = result.step_coverage?.status === 'COMPLETE' && recordingComplete &&
     result.step_replay?.status === 'READY' && result.step_replay.evidence_complete && !result.evidence_errors?.length &&
     result.step_replay.steps.every(s => s.actual_present) && result.assertion_coverage.status === 'COMPLETE' ? 'COMPLETE' : 'INCOMPLETE';
 }

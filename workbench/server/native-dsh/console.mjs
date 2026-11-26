@@ -1,4 +1,5 @@
 import fs from 'node:fs/promises';
+import { frozenEnvironmentBinding } from './environment-snapshot.mjs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { normalizedEntry } from './execution-purpose.mjs';
@@ -22,12 +23,16 @@ function relativeSource(value) {
 export async function readFrozenNativeFile(projectDirectory, runId, relative, store = 'runs') {
   if (!(store === 'runs' ? /^run-[a-f0-9-]{36}$/ : store === 'drafts' ? /^draft-[a-f0-9-]{36}$/ : /$a/).test(runId)) throw Error('SOURCE_PATH_INVALID');
   let file = projectDirectory;
+  const paths = [];
   for (const part of [store, runId, ...relativeSource(relative).split('/')]) {
     file = path.join(file, part);
-    const info = await fs.lstat(file);
-    if (info.isSymbolicLink()) throw Error('SOURCE_PATH_INVALID');
+    paths.push(file);
   }
-  const info = await fs.stat(file);
+  // All path components are still checked on every read, before reading bytes.
+  // Independent metadata calls need not wait for one another's round trips.
+  const infos = await Promise.all(paths.map(value => fs.lstat(value)));
+  if (infos.some(info => info.isSymbolicLink())) throw Error('SOURCE_PATH_INVALID');
+  const info = infos.at(-1);
   if (!info.isFile() || info.size > 2 * 1024 * 1024) throw Error('SOURCE_PATH_INVALID');
   return fs.readFile(file);
 }
@@ -72,9 +77,9 @@ function mediaProjection(run, artifacts) {
   const files = artifacts.map(artifact => {
     const recorded = (run.files || []).find(file => file.file_id === artifact.id || file.relative_path === artifact.relative_path && sha(file.sha256) === artifact.sha256);
     return { ...artifact, file_id: artifact.id, file_name: artifact.name, mime_type: artifact.content_type,
-      kind: recorded?.kind || legacyKind[artifact.kind] || artifact.kind };
+      kind: artifact.relative_path.startsWith('manual-evidence/') ? (artifact.content_type?.startsWith('image/')?'manual_physical_screenshot':'manual_physical_video') : recorded?.kind || legacyKind[artifact.kind] || artifact.kind };
   });
-  const evidence = Object.fromEntries(['step_coverage', 'step_replay', 'window_recording', 'window_timeline', 'caption_timeline', 'timing_validation', 'failure_step']
+  const evidence = Object.fromEntries(['manual_checks', 'execution_mode', 'page_recording', 'step_coverage', 'step_replay', 'window_recording', 'window_timeline', 'caption_timeline', 'timing_validation', 'failure_step']
     .filter(key => run[key] != null).map(key => [key, structuredClone(run[key])]));
   for (const key of ['unbound_assertions', 'evidence_mapping', 'evidence_errors']) {
     if (run[key] != null) evidence[key] = publicEvidence(run[key]);
@@ -181,14 +186,16 @@ export async function nativeDshConsole(manager, projectId, { caseId, caseVersion
     for (const run of task.runs || []) {
       const binding = bindingFor(project, task, run), artifacts = artifactsFor(projectId, task.id, run);
       const source = sources.get(`runs/${run.id}`);
+      const item = task.items.find(row => row.case_id === run.case_id);
       const counted = run.purpose === 'case' && run.counts_for_case === true;
       records.push({ origin: 'NATIVE_DSH', project_id: projectId, task_id: task.id, run_id: run.id, ...binding,
         execution_kind: run.execution_kind || task.kind || 'DSH_GENERATION_SELF_TEST', source_task_id: run.source_task_id || null, source_run_id: run.source_run_id || null,
         ...(run.source_kind==='IMPORTED_SCRIPT'?{source_kind:'IMPORTED_SCRIPT',source_draft_id:run.source_draft_id}:{}),
-        status: run.status, purpose: run.purpose || 'unclassified', recorded_counts_for_case: counted,
+        status: run.status, purpose: run.purpose || 'unclassified', recorded_counts_for_case: counted, ...(item?.account_plan?.accounts?.length ? { prepared_accounts: item.account_plan.accounts.map(({ account, confirmation }) => ({ account, confirmation })) } : {}),
         counts_for_case: Boolean(counted && binding.binding_status !== 'UNBOUND' && source.available), is_latest_for_case: false,
         started_at: run.started_at || null, finished_at: run.finished_at || null, created_at: task.created_at || null,
-        environment_binding: publicEvidence(run.environment_identity || task.environment_identity || null),
+        environment_binding: publicEvidence(frozenEnvironmentBinding(projectId, task, run)),
+        ...(run.status === 'FAILED' && run.failure_category === 'MISSING_TEST_DATA' ? {failure_category:'MISSING_TEST_DATA'} : {}),
         service_identity: publicEvidence(run.service_identity || task.service_identity || null),
         error: run.error || null, entry: run.entry || null, script_sha256: sha(run.script_sha256), bundle_sha256: sha(run.bundle_sha256),
         human_review_status: 'NOT_REVIEWED', source,
@@ -229,12 +236,14 @@ export async function nativeDshConsole(manager, projectId, { caseId, caseVersion
       const status = item.status === 'RUNNING' ? 'RUNNING' : latest?.counts_for_case ? latest.status : 'NOT_RUN';
       const draft = drafts.find(row => row.task_id === task.id && row.case_id === item.case_id && row.case_version === item.case_version && row.content_sha256 === sha(item.content_sha256));
       return { case_id: item.case_id, external_id: item.external_id, case_version: item.case_version, content_sha256: sha(item.content_sha256), status,
+        ...(status === 'FAILED' && latest?.failure_category === 'MISSING_TEST_DATA' ? {failure_category:'MISSING_TEST_DATA', run_id:latest.run_id} : {}),
         ...(draft ? { draft_id: draft.draft_id, draft_status: draft.draft_status, blocker: draft.blocker } : {}) };
     });
     const completed = task.kind !== 'REGISTER_EXISTING_DRAFT' && (task.recorded_status || task.status) === 'COMPLETED';
     const status = completed ? items.every(item => item.status === 'PASSED') ? 'COMPLETED' : taskRecords.some(record => record.counts_for_case) ? 'PARTIAL' : 'FAILED' : task.status;
     const diagnostics = taskDiagnostics(task, projectId);
-    return { task_id: task.id, kind: task.kind || 'DSH_GENERATION_SELF_TEST', model_calls: task.kind === 'FROZEN_SCRIPT_RERUN' ? 0 : task.model_calls ?? null,
+    return { task_id: task.id, execution_mode:task.execution_mode || 'FOREGROUND', kind: task.kind || 'DSH_GENERATION_SELF_TEST', model_calls: task.kind === 'FROZEN_SCRIPT_RERUN' ? 0 : task.model_calls ?? null,
+      project_id: projectId, stage: task.stage, manual_checks: publicEvidence(task.manual_checks || []),
       status, recorded_status: task.recorded_status || (status !== task.status ? task.status : null),
       created_at: task.created_at || null, finished_at: task.finished_at || null, revision_notes: task.revision_notes || '',
       run_ids: taskRecords.map(record => record.run_id), items, ...(diagnostics.length ? { diagnostics } : {}) };
@@ -245,7 +254,7 @@ export async function nativeDshConsole(manager, projectId, { caseId, caseVersion
 
 function assertionCoverage(run) {
   const assertions = (run.step_replay?.steps || []).flatMap(step => step.assertions || []);
-  const actual = assertions.filter(value => ['PLAYWRIGHT_MATCHER_RESULT', 'PLAYWRIGHT_MATCHER_ARGUMENTS', 'PLAYWRIGHT_SOFT_MATCHER_ARGUMENTS', 'PLAYWRIGHT_LOCATOR_OBSERVATION'].includes(value?.value_source) &&
+  const actual = assertions.filter(value => ['PLAYWRIGHT_MATCHER_RESULT', 'PLAYWRIGHT_MATCHER_ARGUMENTS', 'PLAYWRIGHT_SOFT_MATCHER_ARGUMENTS', 'PLAYWRIGHT_LOCATOR_OBSERVATION','HUMAN_SELF_REPORTED'].includes(value?.value_source) &&
     value.actual_present !== false && value.actual_recorded !== false && Object.hasOwn(value, 'actual') && value.actual !== undefined).length;
   return { total: assertions.length, actual, missing: assertions.length - actual };
 }

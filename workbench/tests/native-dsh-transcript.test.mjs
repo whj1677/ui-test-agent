@@ -96,6 +96,53 @@ test('transcript renders operator input, assistant text and tool results without
   assert.ok(transcript.integrity.framesDecoded === transcript.integrity.frames);
 });
 
+test('transcript hides URLs and all tool argument and result text without changing the source log', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'native-public-transcript-'));
+  t.after(() => fs.rmSync(root, {recursive:true, force:true}));
+  const file = path.join(root,'session.zstd');
+  const records = [
+    {type:'session',id:SESSION},
+    {type:'user/message',data:{text:'请检查 https://synthetic-user:synthetic-pass@example.test/path?name=synthetic-query#synthetic-fragment 页面'}},
+    {type:'assistant/message',data:{text:'继续访问 https:\\/\\/example.test/path\\u003fsynthetic-escaped 页面'}},
+    {type:'tool/call',data:{name:'read',callId:'call1',arguments:JSON.stringify({'data-private':'synthetic-attribute'})}},
+    {type:'tool/result',data:{message:{toolCallId:'call1',isError:false,content:[{type:'text',text:'value=synthetic-result'}]}}},
+    {type:'tool/result',data:{message:{isError:true,content:[{type:'text',text:'failure synthetic-failure'}]}}},
+    {type:'tool/call',data:{name:'synthetic-unknown',callId:'synthetic-call',arguments:'synthetic-args'}},
+    {type:'tool/result',data:{message:{toolCallId:'synthetic-call',isError:true,content:[{type:'text',text:'synthetic-other-result'}]}}},
+  ];
+  const bytes=Buffer.concat(records.map(record=>zlib.zstdCompressSync(Buffer.from(JSON.stringify(record)+'\n'))));
+  fs.writeFileSync(file,bytes);
+  const result=buildTranscript(file), rendered=JSON.stringify(result);
+  for (const value of ['synthetic-user','synthetic-pass','synthetic-query','synthetic-fragment','synthetic-escaped','synthetic-attribute','synthetic-result','synthetic-failure','synthetic-unknown','synthetic-call','synthetic-args','synthetic-other-result']) assert.ok(!rendered.includes(value),value);
+  assert.match(result.turns.find(v=>v.role==='user').text,/请检查 \[链接已隐藏\] 页面/);
+  assert.match(result.turns.find(v=>v.role==='assistant').text,/继续访问 \[链接已隐藏\] 页面/);
+  assert.equal(result.turns.find(v=>v.role==='tool_call').arguments_preview,'工具参数已隐藏。');
+  assert.equal(result.turns.find(v=>v.role==='tool_result').tool,'read');
+  assert.equal(result.turns.find(v=>v.role==='tool_result'&&v.is_error).result_preview,'工具操作失败，详细输出已隐藏。');
+  assert.equal(result.turns.at(-1).tool,null);
+  assert.deepEqual(fs.readFileSync(file),bytes);
+});
+
+test('transcript excludes untrusted metadata while retaining valid sequence and timestamps', t => {
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'native-transcript-metadata-'));
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  const file=path.join(root,'session.zstd');
+  const records=[
+    {type:'session',id:'synthetic-header-id',cwd:'synthetic-header-cwd',createdAt:'synthetic-header-date'},
+    {type:'synthetic-type',data:{text:'synthetic-content'}},
+    {type:'__proto__'},
+    {type:'user/message',seq:'synthetic-seq',at:'synthetic-time',data:{text:'普通消息'}},
+    {type:'assistant/message',seq:5,time:1791973577305,data:{text:'正常回复'}},
+    {type:'assistant/message',data:{other:'synthetic-structured-data'}},
+  ];
+  fs.writeFileSync(file,Buffer.concat(records.map(r=>zlib.zstdCompressSync(Buffer.from(JSON.stringify(r)+'\n')))));
+  const transcript=buildTranscript(file), output=JSON.stringify(transcript);
+  assert.doesNotMatch(output,/synthetic-/);
+  assert.equal(transcript.session_id,null); assert.equal(transcript.cwd,null); assert.equal(transcript.created_at,null);
+  assert.equal(transcript.turns[0].at,null); assert.equal(transcript.turns[1].seq,5); assert.equal(transcript.turns[1].at,1791973577305);
+  assert.equal(transcript.counts.other,2); assert.equal(transcript.turns.length,2);
+});
+
 test('manager reads the transcript by locating the session directory that belongs to this workspace', async () => {
   const { manager, frames } = fixture();
   const value = await manager.getTranscript(PROJECT);
@@ -206,7 +253,13 @@ test('public view prioritizes the latest assistant reply and its input while ret
   assert.match(latest,/LATEST_REPLY/);assert.match(latest,/CURRENT_INPUT/);assert.doesNotMatch(latest,/OLDER_INPUT|OLDER_REPLY|KEPT_TOOL/);
   const history=html.slice(html.indexOf('class="native-transcript-history"'));
   for(const value of ['OLDER_INPUT','OLDER_REPLY','CURRENT_INPUT','KEPT_TOOL','LATEST_REPLY'])assert.ok(history.includes(value));
-  assert.ok(history.indexOf('OLDER_REPLY')<history.indexOf('LATEST_REPLY'));assert.match(html,/完整公开对话（6 条，按时间顺序）/);assert.match(html,/data-native-transcript-jump/);
+  assert.ok(history.indexOf('OLDER_INPUT')<history.indexOf('OLDER_REPLY'));
+  assert.ok(history.indexOf('OLDER_REPLY')<history.indexOf('CURRENT_INPUT'));
+  assert.ok(history.indexOf('CURRENT_INPUT')<history.indexOf('KEPT_TOOL'));
+  assert.ok(history.indexOf('KEPT_TOOL')<history.indexOf('LATEST_REPLY'));
+  assert.match(html,/会话记录（6 条，按原始时间顺序）/);
+  assert.match(history,/<details class="native-transcript-technical-group"><summary>技术记录（2 条）<\/summary>/);
+  assert.match(html,/data-native-transcript-jump/);
 });
 
 test('public assistant reply formats real tables, emphasis, inline code and retains the exact original',()=>{

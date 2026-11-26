@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {observeLocatorActual} from '../server/native-dsh/locator-observation.mjs';
+import {observeLocatorActual,safeAttributeExpected,safeUrlExpected} from '../server/native-dsh/locator-observation.mjs';
 import {nativeStepActualHtml,nativeAssertionCoverage,nativeEvidenceHtml} from '../web-v2/native-console-view.js';
 
 test('enabled and disabled matcher observations retain true and false without changing the matcher',async()=>{
@@ -30,6 +30,41 @@ test('sensitive, unsupported, accessor and timed-out observations stay unavailab
   assert.equal(await observeLocatorActual(accessor,'toHaveText',['x']),null);assert.equal(touched,0);
   assert.equal(await observeLocatorActual({evaluateAll:()=>assert.fail()},'unknown',[]),null);
   assert.equal((await observeLocatorActual({evaluateAll:()=>new Promise(()=>{})},'toHaveText',['x'])).reason,'LOCATOR_OBSERVATION_TIMEOUT');
+});
+test('common matchers capture only their independently observed values after the matcher',async()=>{
+  const attrs={'aria-expanded':'false'};
+  const element={matches:()=>false,getAttribute:name=>attrs[name]??null,tagName:'BUTTON',textContent:'设备中心',closest:()=>null};
+  const locator={evaluateAll:async(fn,opts)=>fn([element],opts),toString:()=>"locator('button')",isHidden:async()=>false};
+  const text=await observeLocatorActual(locator,'toContainText',['设备']);
+  const attr=await observeLocatorActual(locator,'toHaveAttribute',['aria-expanded','true']);
+  const hidden=await observeLocatorActual(locator,'toBeHidden',[]);
+  assert.equal(text.actual,'设备中心');assert.equal(attr.actual,'false');assert.equal(hidden.actual,false);
+  for(const value of [text,attr,hidden]){assert.equal(value.observation_phase,'AFTER_MATCHER');assert.equal(value.value_source,'PLAYWRIGHT_LOCATOR_OBSERVATION');assert.ok(value.observed_at);}
+  const absent={...locator,evaluateAll:async(fn,opts)=>fn([],opts),isHidden:async()=>true};
+  assert.equal((await observeLocatorActual(absent,'toBeHidden',[])).actual,true);
+  assert.equal((await observeLocatorActual({...locator,evaluateAll:async()=>{throw Error('closed');}},'toBeHidden',[])).reason,'LOCATOR_OBSERVATION_UNAVAILABLE');
+});
+test('sensitive attribute names, values and URL details never leave the observation',async()=>{
+  let reads=0;
+  const element={matches:()=>false,getAttribute:name=>name==='aria-expanded'?'arbitrary-secret-value':null,tagName:'BUTTON',closest:()=>null};
+  const locator={evaluateAll:async(fn,opts)=>{reads++;return fn([element],opts);}};
+  assert.equal((await observeLocatorActual(locator,'toHaveAttribute',['data-token','x'])).reason,'SENSITIVE_OR_UNSUPPORTED_ATTRIBUTE_NOT_CAPTURED');
+  assert.equal(reads,0);
+  const attr=await observeLocatorActual(locator,'toHaveAttribute',['aria-expanded','true']);
+  assert.equal(attr.reason,'SENSITIVE_OR_UNSUPPORTED_ATTRIBUTE_NOT_CAPTURED');assert.equal(Object.hasOwn(attr,'actual'),false);
+  assert.equal(safeAttributeExpected('aria-expanded','false'),true);
+  assert.equal(safeAttributeExpected('data-token','sample-secret'),false);
+  assert.equal(safeAttributeExpected('aria-expanded','sample-secret'),false);
+  const page=url=>({locator:()=>({evaluateAll:async(fn,opts)=>fn([{matches:()=>false,getAttribute:()=>null,tagName:'HTML',closest:()=>null,ownerDocument:{location:{href:url}}}],opts)})});
+  const safe=await observeLocatorActual(page('http://127.0.0.1:4479/architecture/'),'toHaveURL',['ignored']);
+  assert.equal(safe.actual,'http://127.0.0.1:4479/architecture/');assert.equal(safe.observation_phase,'AFTER_MATCHER');
+  for(const url of ['http://user:pass@example.com/app/','http://example.com/app/?token=abc','http://example.com/app/#secret','http://example.com/token/','http://example.com/a123456789/']){
+    assert.equal(safeUrlExpected(url),false);
+    const value=await observeLocatorActual(page(url),'toHaveURL',['ignored']);
+    assert.equal(value.reason,'SENSITIVE_OR_UNSUPPORTED_URL_NOT_CAPTURED');assert.equal(Object.hasOwn(value,'actual'),false);
+    assert.ok(!JSON.stringify(value).includes('abc'));assert.ok(!JSON.stringify(value).includes('user:pass'));
+  }
+  assert.equal(safeUrlExpected('http://127.0.0.1:4479/architecture/'),true);
 });
 test('step summary pairs chronological page values with expectations instead of promoting an arbitrary HTTP code',()=>{
   const dom=(value,expected)=>({matcher_name:'toHaveText',actual:value,assertion_expected:expected,expected_present:true,actual_present:true,actual_recorded:true,value_source:'PLAYWRIGHT_LOCATOR_OBSERVATION',status:'PASSED',target_label:'页面反馈',target:"locator('#feedback')",observed_at:'2026-10-16T03:00:00.000Z'});

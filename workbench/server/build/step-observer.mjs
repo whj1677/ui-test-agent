@@ -6,7 +6,7 @@ import { parseProjectCaseStepTitle } from './report.mjs';
 import { sessionTerminationRequest } from '../auth/session-request-policy.mjs';
 import { startTimingObservation } from './timing-observer.mjs';
 import { attachTargetNetworkGuard } from './cdp-network-guard.mjs';
-import { installActionHighlight } from './action-highlight.mjs';
+import { hideActionHighlight, installActionHighlight } from './action-highlight.mjs';
 import { startWindowRecording } from './window-recorder.mjs';
 import { installBrowserAssertionEvidence } from './browser-assertion-evidence.mjs';
 
@@ -51,7 +51,7 @@ export function structuredAssertion(error) {
     ...(expected.complete ? { expected: expected.value } : {}), ...(actual.complete ? { actual: actual.value } : {}) };
 }
 
-export function installStepObserver({ directory, identity, allowedOrigin = null, networkPolicy = null, windowRecording = null, sessionTerminationEndpoints = [], timingRequirements = [], capture = async (page, file) => page.screenshot({ path: file, style: '[data-workbench-action-highlight]{visibility:hidden!important}' }) }) {
+export function installStepObserver({ directory, identity, allowedOrigin = null, networkPolicy = null, windowRecording = null, sessionTerminationEndpoints = [], timingRequirements = [], capture = async (page, file) => page.screenshot({ path: file, style: hideActionHighlight }) }) {
   if (!directory || !identity?.run_id || !identity?.candidate_sha256) throw new Error('STEP_OBSERVER_IDENTITY_REQUIRED');
   const originalStep = test.step;
   const softDescriptor = Object.getOwnPropertyDescriptor(expect, 'soft');
@@ -230,7 +230,7 @@ export function installStepObserver({ directory, identity, allowedOrigin = null,
           started_at: startedAt, ended_at: new Date().toISOString(),
           business_started_at: businessStartedAt, business_ended_at: businessEndedAt,
           status: state,
-          action_highlight: { version: 'passive-dom-v1', status: actionHighlightStatus },
+          action_highlight: { version: 'passive-dom-v1', style:'operation-verdict', status: actionHighlightStatus },
           timing_observations: timingObservations,
           raw_error: rawError, assertions: assertionRecord.assertions, captures: [before, after] };
         try { await fs.mkdir(directory, { recursive: true }); await fs.appendFile(evidencePath, `${JSON.stringify(entry)}\n`, 'utf8'); }

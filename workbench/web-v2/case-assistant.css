@@ -2,3 +2,10 @@
 @media(max-width:760px){.ca-result-header{align-items:flex-start}.ca-case summary{flex-wrap:wrap}.ca-case summary strong{flex-basis:65%}.ca-compose-actions>.actions{width:100%;justify-content:flex-end}.ca-case-content dl{grid-template-columns:1fr}.ca-case-content dd{margin-bottom:8px}.ca-downloads .button{flex:1}.case-assistant .panel-body{padding:18px}}
 
 .ca-history-questions{margin:12px 0;padding:4px 14px;border:1px solid var(--line);border-radius:8px;color:var(--muted)}.ca-history-questions summary{cursor:pointer;padding:9px 0}.ca-history-questions li{white-space:pre-wrap;overflow-wrap:anywhere;margin:6px 0}
+.ca-local-drop{margin:10px 0}.ca-local-drop p:empty{display:none}.ca-local-drop>p{padding:10px 12px;background:var(--accent-soft);border-radius:8px;overflow-wrap:anywhere}.ca-local-files{display:grid;gap:8px;margin:8px 0}.ca-local-file{display:grid;gap:5px;padding:10px 12px;border:1px solid var(--line);border-radius:8px;overflow-wrap:anywhere}.ca-local-file-error{background:var(--warning-soft)}.ca-local-file span{font-size:13px}.ca-local-drop>.actions{flex-wrap:wrap}
+.ca-case{display:grid;grid-template-columns:auto minmax(0,1fr);column-gap:12px}
+.ca-case>details{grid-column:2;min-width:0}
+.ca-case>input{margin-top:14px}
+.ca-case fieldset.ca-step{margin:12px 0;padding:12px;border:1px solid var(--line);border-radius:var(--radius,8px);min-width:0}
+.ca-case legend{padding:0 6px;font-weight:600}
+[data-ca-result-status]:empty,[data-ca-edit-status]:empty{display:none}

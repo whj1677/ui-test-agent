@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { chromium } from '@playwright/test';
+import playwrightUtils from 'playwright-core/lib/utilsBundle';
 import { installActionHighlight } from '../server/build/action-highlight.mjs';
+import { observeLocatorActual } from '../server/native-dsh/locator-observation.mjs';
 
 const executablePath = process.env.DSH_PROBE_BROWSER_EXECUTABLE || 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 const html = `<!doctype html><html><body style="margin:40px;background:white">
@@ -32,6 +34,18 @@ async function borderPixel(page, selector) {
   return pixel(page, Math.round(box.x - 2), Math.round(box.y + box.height / 2));
 }
 
+async function hasActionDashes(page,selector) {
+  const box=await page.locator(selector).boundingBox();
+  const {data,width}=playwrightUtils.PNG.sync.read(await page.screenshot());
+  let blue=0, gaps=0;
+  for(let x=Math.ceil(box.x+8);x<box.x+box.width-8;x++){
+    const i=(Math.round(box.y-2)*width+x)*4;
+    if(data[i]<60 && data[i+1]>60 && data[i+2]>155)blue++;
+    else gaps++;
+  }
+  return blue>5 && gaps>5;
+}
+
 function near(actual, expected) {
   assert(actual.slice(0, 3).every((channel, index) => Math.abs(channel - expected[index]) < 35),
     `expected RGB ${expected}, got ${actual}`);
@@ -58,17 +72,25 @@ test('events highlight real click, input, and select without altering actions or
       return document.elementFromPoint(r.x + 10, r.y + 10) === button;
     }), true, 'overlay does not intercept pointer targeting');
     await page.evaluate(() => document.querySelector('#hidden').dispatchEvent(new MouseEvent('click', { bubbles: true })));
-    assert.notDeepEqual((await borderPixel(page, '#button')).slice(0, 3), [233, 84, 32], 'hidden target has no action ring');
+    assert.equal(await hasActionDashes(page,'#button'),false,'hidden target has no action ring');
 
     await page.locator('#button').hover();
-    assert.notDeepEqual((await borderPixel(page, '#button')).slice(0, 3), [233, 84, 32], 'hover is not orange action');
+    assert.equal(await hasActionDashes(page,'#button'),false,'hover has no blue action ring');
     await page.locator('#button').click();
-    near(await borderPixel(page, '#button'), [233, 84, 32]);
+    assert.ok(await hasActionDashes(page,'#button'));
     assert.equal(await page.locator('#button').getAttribute('data-clicked'), 'yes');
+
+    const button = page.locator('#button');
+    const observed = await observeLocatorActual(button,'toHaveText',['Go'],{}, {failed:false});
+    assert.equal(observed.actual,'Go');
+    near(await borderPixel(page, '#button'), [8, 114, 100]);
+    await observeLocatorActual(button,'toHaveText',['Other'],{}, {failed:true, only:true});
+    near(await borderPixel(page, '#button'), [187, 41, 56]);
+    assert.equal(await page.getByText('断言失败').count(),0);
 
     const secret = 'fixture-secret-37';
     await page.locator('#password').fill(secret);
-    near(await borderPixel(page, '#password'), [22, 138, 74]);
+    assert.ok(await hasActionDashes(page,'#password'));
     assert.equal(await page.evaluate(() => document.activeElement?.id), 'password');
     assert.equal(await page.locator('#password').inputValue(), secret);
     assert.equal(await page.evaluate(() => document.querySelector('[data-workbench-action-highlight]').outerHTML.includes('fixture-secret-37')), false);
@@ -76,7 +98,7 @@ test('events highlight real click, input, and select without altering actions or
     assert.equal(await page.locator('#password').inputValue(), secret);
 
     await page.locator('#select').selectOption('B');
-    near(await borderPixel(page, '#select'), [105, 65, 198]);
+    assert.ok(await hasActionDashes(page,'#select'));
     assert.equal(await page.locator('#select').inputValue(), 'B');
     assert.equal(await page.locator('#hidden').isVisible(), false);
     assert.equal(await page.locator('[data-workbench-action-highlight]').count(), 1);
@@ -85,7 +107,7 @@ test('events highlight real click, input, and select without altering actions or
     await page.evaluate(installActionHighlight);
     assert.equal(await page.locator('[data-workbench-action-highlight]').count(), 1, 'document replacement does not accumulate hosts');
     await page.locator('#next').click();
-    near(await borderPixel(page, '#next'), [233, 84, 32]);
+    assert.ok(await hasActionDashes(page,'#next'));
     await context.close();
   } finally { await browser.close(); }
 });
@@ -121,11 +143,25 @@ test('click ring follows DOM reflow and disappears when its target is removed', 
     const old = await page.locator('#next').boundingBox();
     await page.evaluate(() => document.querySelector('#rows').style.height = '80px');
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-    near(await borderPixel(page, '#next'), [233, 84, 32]);
-    assert.notDeepEqual((await pixel(page, Math.round(old.x - 2), Math.round(old.y + old.height / 2))).slice(0, 3), [233,84,32]);
+    assert.ok(await hasActionDashes(page,'#next'));
+    assert.notDeepEqual((await pixel(page, Math.round(old.x - 2), Math.round(old.y + old.height / 2))).slice(0, 3), [21,101,192]);
     const moved = await page.locator('#next').boundingBox();
     await page.locator('#next').evaluate(node => node.remove());
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-    assert.notDeepEqual((await pixel(page, Math.round(moved.x - 2), Math.round(moved.y + moved.height / 2))).slice(0, 3), [233,84,32]);
+    assert.notDeepEqual((await pixel(page, Math.round(moved.x - 2), Math.round(moved.y + moved.height / 2))).slice(0, 3), [21,101,192]);
   } finally { await browser.close(); }
+});
+
+test('document replacement preserves action marks and a count check outlines each matching element',async()=>{
+  const browser=await chromium.launch({executablePath,headless:true});
+  try{
+    const page=await browser.newPage();
+    await page.evaluate(installActionHighlight);
+    await page.setContent('<main style="margin:50px"><button id="one">One</button><button id="two" style="margin-left:80px">Two</button></main>');
+    await page.locator('#one').click();
+    assert.ok(await hasActionDashes(page,'#one'));
+    const observation=await observeLocatorActual(page.locator('button'),'toHaveCount',[2],{},{failed:false});
+    assert.equal(observation.actual,2);
+    for(const id of ['#one','#two'])near(await borderPixel(page,id),[8,114,100]);
+  }finally{await browser.close();}
 });

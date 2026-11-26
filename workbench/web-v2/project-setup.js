@@ -68,11 +68,43 @@ const errors = {
   BACKEND_NAMESPACE_PREFIX_INVALID:'运行编号前缀限 1–26 位小写字母、数字或连字符，首尾须为字母或数字。',
 };
 
+const validTimestamp = text => {
+  const parts=/^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?)?(?:Z|[+-]\d{2}:?\d{2})?$/i.exec(text);
+  if(!parts)return false;
+  const [,y,m,d,h='0',minute='0',s='0']=parts, calendar=new Date(Date.UTC(+y,+m-1,+d));
+  return calendar.getUTCFullYear()===+y&&calendar.getUTCMonth()===+m-1&&calendar.getUTCDate()===+d&&+h<24&&+minute<60&&+s<60;
+};
+const formatTimestamp = value => {
+  const text=String(value ?? '').trim();
+  if(!text)return '未提供';
+  if(!validTimestamp(text))return `${text}（时间无效）`;
+  const hasTimezone=/(?:Z|[+-]\d{2}:?\d{2})$/i.test(text),date=new Date(text);
+  if(hasTimezone&&Number.isFinite(date.getTime()))return `北京时间 ${date.toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false,year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit'})}`;
+  return `${text}（${hasTimezone?'时间无效':'时区未记录'}）`;
+};
+const savedAuthValid = session => {
+  if(session?.status!=='VALID')return false;
+  if(session.expires_at==null)return true;
+  const expires=typeof session.expires_at==='string'&&validTimestamp(session.expires_at)&&/(?:Z|[+-]\d{2}:?\d{2})$/i.test(session.expires_at)?Date.parse(session.expires_at):NaN;
+  return Number.isFinite(expires)&&expires>Date.now();
+};
+const savedAuthDescription = session => {
+  if(!session)return '未取得已保存环境的登录检查结论；不能视为页面可访问。检查时间：未提供；账号未单独核验；角色未单独核验。';
+  const checked=formatTimestamp(session.checked_at);
+  const account=session.account_verified===true?'账号已单独核验':'账号未单独核验';
+  const role=session.role_verified===true?'角色已单独核验':'角色未单独核验';
+  if(!savedAuthValid(session))return `受保护页面访问尚未确认有效，可能未检查、检查失败或已经过期；检查时间：${checked}；${account}；${role}。`;
+  const scope=session.verification_mode==='browser-page'
+    ? '检查范围：受保护页面可访问（浏览器页面检查），仅此不代表账号或角色已经核验'
+    : '会话状态有效，但具体检查范围未登记';
+  return `${scope}；检查时间：${checked}；${account}；${role}。`;
+};
+
 export function projectSetupHtml(project, environment, v) {
   const pid=encodeURIComponent(project.project_id), configured=Boolean(environment.ui_environment_id || environment.backend_environment_id);
-  return `<div class="project-setup-page"><div class="page-heading"><div><h1>${configured?'项目设置':'配置测试环境'}</h1><p>设置一次，后续生成与运行沿用本项目环境。</p></div><a class="button" data-nav href="#/projects/${pid}">返回工作台</a></div>
+  return `<div class="project-setup-page"><div class="page-heading"><div><h1>${configured?'项目设置':'配置测试环境'}</h1><p>设置一次，后续生成与运行沿用本项目环境。${configured?'':' 尚未保存时可返回全部项目，稍后从此项目继续配置。'}</p></div><a class="button" data-nav href="${configured?`#/projects/${pid}`:'#/projects'}">${configured?'返回工作台':'返回全部项目'}</a></div>
     <ol class="setup-steps" aria-label="项目测试流程"><li aria-current="step"><span>1</span>配置环境</li><li><span>2</span>准备测试用例</li><li><span>3</span>生成脚本</li><li><span>4</span>运行与结果</li></ol>
-    ${configured?`<section class="panel setup-saved" aria-label="已保存的项目环境"><h2>当前项目环境</h2><p>已保存 · 下方修改仅在保存后生效</p><dl>${environment.ui_environment_id?`<div><dt>前端 Base URL</dt><dd>${esc(v.base_url || '运行时准备，详见高级环境设置')}</dd></div>`:''}${environment.backend_environment_id?`<div><dt>后端 Base URL</dt><dd>${esc(v.backend_url)}</dd></div>`:''}<div><dt>登录方式</dt><dd>${environment.ui_environment_id?(v.login_required?'由你在被测系统中登录，状态待检查':'当前前端环境无需登录'):'未配置前端环境'}</dd></div></dl></section>`:''}
+    ${configured?`<section class="panel setup-saved" aria-label="已保存的项目环境"><h2>当前项目环境</h2><p>已保存 · 下方修改仅在保存后生效</p><dl>${environment.ui_environment_id?`<div><dt>前端 Base URL</dt><dd>${esc(v.base_url || '运行时准备，详见高级环境设置')}</dd></div>`:''}${environment.backend_environment_id?`<div><dt>后端 Base URL</dt><dd>${esc(v.backend_url)}</dd></div>`:''}<div><dt>登录方式</dt><dd>${environment.ui_environment_id?(v.login_required?'由你在被测系统中登录，登录状态需单独检查':'当前前端环境无需登录'):'未配置前端环境'}</dd></div></dl></section>`:''}
     <div class="setup-layout"><section class="panel project-setup"><div class="panel-body"><form id="project-setup-form">
       <h2>基本设置</h2>
       <label class="field setup-name"><span>环境名称</span><input name="name" maxlength="100" value="${esc(v.name.slice(0,100))}"></label>
@@ -82,7 +114,7 @@ export function projectSetupHtml(project, environment, v) {
         <label class="field wide"><span>访问前端系统需要登录吗？</span><select name="login_required"><option value="no" ${v.login_required?'':'selected'}>无需登录</option><option value="yes" ${v.login_required?'selected':''}>需要登录</option></select></label>
         <div class="wide form-grid setup-auth-fields" data-setup-auth>
           <label class="field wide"><span>登录页面</span><input name="login_url" type="url" value="${esc(v.login_url)}" placeholder="https://test.example.com/login"><small>填写与 Base URL 同源的完整地址；留空则从 Base URL 打开。</small></label>
-          <p class="muted wide">无需提供登录校验接口。在专用浏览器完成登录后，点击“我已登录，检查页面”，工作台会检查测试入口能否访问。保存环境并不代表已经登录。</p>
+          <p class="muted wide">无需提供登录校验接口。在专用浏览器完成登录后，点击“我已登录，检查状态”，工作台会检查测试入口能否访问。保存环境并不代表已经登录。</p>
         </div>
       </div>
       <div data-setup-backend class="form-grid setup-backend-fields">
@@ -96,7 +128,7 @@ export function projectSetupHtml(project, environment, v) {
       <p id="project-setup-status" role="status" aria-live="polite"></p>
       <div class="setup-footer"><span class="muted">保存后在工作台继续准备测试用例</span><button class="button primary" type="submit">保存并继续 →</button></div>
     </form></div></section>
-    <aside class="panel setup-account"><div class="panel-body"><span class="setup-account-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg></span><h2>账号由你登录</h2><p>需要登录时，在工作台打开专用浏览器，由你完成账号、密码、验证码或多因素认证，再回到工作台检查登录。</p><p class="muted">这里不收集账号或密码。</p><h3>环境准备情况</h3><dl><div><dt>项目环境</dt><dd id="setup-binding-status">${configured?'已保存':'尚未保存'}</dd></div><div><dt>已保存环境的前端登录</dt><dd id="setup-auth-status">${!environment.ui_environment_id?'未配置前端':v.login_required?'待检查':'无需登录'}</dd></div></dl><p class="muted">环境保存和登录验证分别检查。生成或运行时仍以当前环境与登录检查结果为准。</p></div></aside></div>
+    <aside class="panel setup-account"><div class="panel-body"><span class="setup-account-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg></span><h2>账号由你登录</h2><p>需要登录时，在工作台打开专用浏览器，由你完成账号、密码、验证码或多因素认证，再回到工作台检查登录。</p><p class="muted">这里不收集账号或密码。</p><h3>环境准备情况</h3><dl><div><dt>项目环境</dt><dd id="setup-binding-status">${configured?'已保存':'尚未保存'}</dd></div><div><dt>已保存环境的前端登录</dt><dd id="setup-auth-status">${!environment.ui_environment_id?'未配置前端':v.login_required?'正在读取状态…':'无需登录'}</dd></div></dl><p id="setup-auth-scope-note" class="muted">以下状态仅属于当前已保存环境；未保存的表单修改不在检查范围内。</p><p id="setup-auth-detail" class="muted" role="status" aria-live="polite"></p>${environment.ui_environment_id?`<p><a class="button" data-nav href="#/projects/${pid}/native-dsh">前往前端测试页登录与检查</a></p>`:''}<p class="muted">环境保存和登录验证分别检查。生成或运行时仍以当前环境与登录检查结果为准。</p></div></aside></div>
     <details class="setup-handoffs"><summary><span><strong>前端技术交接资料</strong><small>可选：导入页面定位、控件和等待条件</small></span><span class="setup-handoff-action">展开高级设置</span></summary><section id="project-frontend-handoffs"></section></details></div>`;
 }
 
@@ -110,6 +142,8 @@ export async function renderProjectSetup({project,showPage,go,isCurrent=()=>true
   const handoffDetails = document.querySelector('.setup-handoffs');
   let handoffsLoaded = false;
   handoffDetails?.addEventListener('toggle', () => {
+    const action = handoffDetails.querySelector('.setup-handoff-action');
+    if (action) action.textContent = handoffDetails.open ? '收起高级设置' : '展开高级设置';
     if (!handoffDetails.open || handoffsLoaded || !isCurrent()) return;
     handoffsLoaded = true;
     void renderFrontendHandoffs({projectId:project.project_id,container:handoffs,isCurrent});
@@ -127,8 +161,28 @@ export async function renderProjectSetup({project,showPage,go,isCurrent=()=>true
     for (const section of form.querySelectorAll('[data-setup-ui],[data-setup-backend]'))
       for (const control of section.querySelectorAll('input,select,textarea')) control.disabled=Boolean(control.closest('[hidden]'));
   };
-  const changed=()=>{onDirty(true);refresh();const saved=document.querySelector('#setup-binding-status');if(saved)saved.textContent='有未保存修改';};
+  const changed=()=>{onDirty(true);refresh();const saved=document.querySelector('#setup-binding-status');if(saved)saved.textContent='有未保存修改';const note=document.querySelector('#setup-auth-scope-note');if(note)note.textContent='表单有未保存修改；以下状态仍只属于已保存环境，不能视为新配置已检查。';};
   form.addEventListener('input',changed); form.addEventListener('change',changed); refresh();
+  const loadSavedAuth=async()=>{
+    const status=document.querySelector('#setup-auth-status'),detail=document.querySelector('#setup-auth-detail');
+    if(!environment.ui_environment_id||!environment.ui?.auth_required){
+      if(detail)detail.textContent=environment.ui_environment_id?'已保存环境设置为无需登录。':'尚未配置已保存的前端环境。';
+      return;
+    }
+    try {
+      const result=await api(`${base}/auth?environment_id=${encodeURIComponent(environment.ui_environment_id)}&role=${encodeURIComponent(environment.ui.auth_role || '')}`);
+      if(!isCurrent()||!form.isConnected)return;
+      const candidate=result?.session;
+      const session=candidate?.project_id===project.project_id&&candidate?.environment_id===environment.ui_environment_id&&candidate?.role===environment.ui.auth_role?candidate:null;
+      if(status)status.textContent=savedAuthValid(session)?(session.verification_mode==='browser-page'?'受保护页面可访问':'登录会话有效'):'未取得有效登录状态';
+      if(detail)detail.textContent=savedAuthDescription(session);
+    } catch(error) {
+      if(!isCurrent()||!form.isConnected)return;
+      if(status)status.textContent='读取失败，未取得有效状态';
+      if(detail)detail.textContent=`登录状态读取失败：${error.message || '请前往前端测试页重新检查。'} 不沿用旧状态作为成功结论。`;
+    }
+  };
+  void loadSavedAuth();
   // Keep successfully registered immutable targets if a later request fails,
   // so retrying this form does not create duplicate environments.
   const registered=new Map();

@@ -25,6 +25,7 @@ FILES = (
     'workbench/native/package.json', 'workbench/native/package-lock.json', 'workbench/release.json',
     '安装.ps1', '安装.cmd', '启动.ps1', '启动.cmd', '环境检查.cmd', '试用说明.md',
     '配置模型密钥.cmd', '启用模型工作台.cmd', '诊断模型启动.cmd',
+    '导出诊断日志.cmd', 'workbench/scripts/export-diagnostics.mjs',
     'harness-probe/src/setup-harness.mjs',
     'workbench/scripts/start-workbench.ps1', 'workbench/scripts/check-install.ps1',
     'workbench/scripts/start-workbench.local.json.example',
@@ -56,6 +57,16 @@ FILES = (
     'workbench/server/skills/case-design-v1/SKILL.md',
     'workbench/server/requirements/office-word-reader.exe',
     'workbench/server/requirements/office-word-reader.build.json',
+    'workbench/server/requirements/local-python-reader.exe',
+    'workbench/server/requirements/local-python-reader.build.json',
+    'workbench/server/requirements/python-local-snapshot.py',
+    'workbench/server/requirements/python-docx-reader.py',
+    'workbench/server/requirements/python-docx-reader.mjs',
+    'workbench/server/requirements/python-xlsx-reader.py',
+    'workbench/server/requirements/python-xlsx-reader.mjs',
+    'workbench/vendor/python-wheels/openpyxl-3.1.5-py2.py3-none-any.whl',
+    'workbench/vendor/python-wheels/et_xmlfile-2.0.0-py3-none-any.whl',
+    'workbench/vendor/python-wheels/defusedxml-0.7.1-py2.py3-none-any.whl',
 )
 EXTENSIONS = {'.mjs', '.cjs', '.js', '.json', '.html', '.css', '.yml', '.svg', '.cs'}
 MANIFEST = 'candidate-manifest.json'

@@ -13,7 +13,9 @@ const result = await new Promise((resolve, reject) => {
   // asynchronous persistence within its bounded completion deadline.
   // A stalled browser or native fixture must fail the engineering run instead
   // of holding it forever. This does not affect business execution timeouts.
-  const child = spawn(process.execPath, ['--test', '--test-concurrency=1', '--test-timeout=180000', ...files], { cwd: new URL('..', import.meta.url), stdio: 'inherit', shell: false });
+  // The evidence file includes several real browser/window recordings in
+  // sequence; its total now exceeds three minutes even when each case passes.
+  const child = spawn(process.execPath, ['--test', '--test-concurrency=1', '--test-timeout=600000', ...files], { cwd: new URL('..', import.meta.url), stdio: 'inherit', shell: false });
   child.once('error', reject);
   child.once('exit', (code, signal) => resolve({ code, signal }));
 });

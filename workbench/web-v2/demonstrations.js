@@ -1,5 +1,5 @@
 import { api } from './api.js';
-import { esc, batchReasons } from './workflow.js';
+import { esc, batchReasons, bindModalFocus } from './workflow.js';
 
 const post = body => ({ method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
 const active = new Set(['PREPARING', 'WAITING_LOGIN', 'PAUSED', 'RECORDING']);
@@ -101,8 +101,13 @@ export async function openDemonstrationDialog({ project, item, onClose = () => {
   const history = (previous || []).filter(value => value.case_id === item.case_id && value.case_version === version.version);
   let recording = null, busy = false, closed = false, closeRequested = false, timer = null, sequence = 0;
   let popupWindow = null, popupWasOpen = false;
-  let ownedDialog = null;
-  const ownership = new MutationObserver(() => { if (!closed && ownedDialog && root.firstElementChild !== ownedDialog) void close(); });
+  let ownedDialog = null, focusBinding = null;
+  const ownership = new MutationObserver(() => {
+    if (!closed && ownedDialog && root.firstElementChild !== ownedDialog) {
+      focusBinding?.dispose({ restoreFocus: false });
+      void close();
+    }
+  });
   const reviewed = new Set();
   const selectedTargets = new Map();
   const safeSteps = () => recording?.steps?.length === caseSteps.length ? recording.steps : caseSteps;
@@ -117,6 +122,7 @@ export async function openDemonstrationDialog({ project, item, onClose = () => {
     if (environment) environment.disabled = value || Boolean(recording);
     const step = root.querySelector('#demonstration-step');
     if (step) step.disabled = value || Boolean(recording?.selection_mode) || !['PAUSED', 'RECORDING'].includes(recording?.status);
+    focusBinding?.ensureFocus();
   };
   const pauseIfPopupClosed = async () => {
     if (!popupWasOpen || !popupWindow?.closed || busy || closed) return;
@@ -160,8 +166,7 @@ export async function openDemonstrationDialog({ project, item, onClose = () => {
           ${status === 'STOPPED' ? `<label><input type="checkbox" data-demo-review="${index}" ${reviewed.has(index) ? 'checked' : ''}>我已核对本步骤沿用原预期</label>
           <fieldset class="field"><legend>检查对象定位提示（可选，最多 20 项）</legend>${hints.length ? hints.map(event => `<label style="display:block;margin:8px 0"><input type="checkbox" data-demo-target="${index}" value="${esc(event.event_id)}" ${targets.has(event.event_id) ? 'checked' : ''}> <strong>${esc(eventSummary(event))}</strong><small style="display:block;margin-left:22px;overflow-wrap:anywhere">${esc(event.locator_hint?.css_path || event.locator_hint?.row_path || event.event_id)}</small></label>`).join('') : '<small>尚无检查对象标记</small>'}</fieldset>` : ''}</div></article>`;
     }).join('');
-    root.innerHTML = `<div class="modal-backdrop"><section class="modal script-dialog" role="dialog" aria-modal="true" aria-label="人工示范录制">
-      <header><h2>人工示范录制</h2><button class="icon-button" id="demonstration-close" aria-label="关闭">×</button></header>
+    const content = `<header><h2>人工示范录制</h2><button class="icon-button" id="demonstration-close" aria-label="关闭">×</button></header>
       <div class="modal-body"><p class="notice">只支持当前已确认 UI 用例 v${esc(version.version)}。登录阶段不录制；输入值和页面实际值不会成为断言。示范只提供动作与定位提示，原预期仍是唯一断言来源。</p>
         <input type="hidden" id="demonstration-environment" value="${esc(projectEnvironment.ui_environment_id || '')}">
         ${projectEnvironment.ui ? `<p>项目当前被测系统：${esc(projectEnvironment.ui.name || projectEnvironment.ui.id)} · ${esc(projectEnvironment.ui.entry_url || projectEnvironment.ui.entry || '地址未记录')}</p>` : '<p class="notice warning">项目尚未配置 UI 测试环境。<a data-nav href="#/projects/'+encodeURIComponent(project.project_id)+'/auth">去项目测试环境设置</a></p>'}
@@ -186,8 +191,13 @@ export async function openDemonstrationDialog({ project, item, onClose = () => {
         <div class="step-list">${stepRows}</div>
         <p id="demonstration-error" role="alert"></p>
       </div><footer>${status === 'STOPPED' ? `<button class="button primary" data-demo-action="confirm" ${canConfirmDemonstration(recording) ? '' : 'disabled'}>确认示范</button>` : ''}
-        <button class="button" id="demonstration-close-footer">关闭${active.has(status) ? '并停止录制（保留草稿）' : ''}</button></footer></section></div>`;
-    ownedDialog = root.firstElementChild;
+        <button class="button" id="demonstration-close-footer">关闭${active.has(status) ? '并停止录制（保留草稿）' : ''}</button></footer>`;
+    if (!ownedDialog) {
+      root.innerHTML = `<div class="modal-backdrop"><section class="modal script-dialog" role="dialog" aria-modal="true" aria-label="人工示范录制">${content}</section></div>`;
+      ownedDialog = root.firstElementChild;
+    } else {
+      ownedDialog.querySelector('.modal').innerHTML = content;
+    }
     root.querySelector('#demonstration-environment').value = recording?.environment_id || projectEnvironment.ui_environment_id || '';
     root.querySelectorAll('[data-demo-review]').forEach(node => node.addEventListener('change', () => node.checked ? reviewed.add(Number(node.dataset.demoReview)) : reviewed.delete(Number(node.dataset.demoReview))));
     root.querySelectorAll('[data-demo-target]').forEach(node => node.addEventListener('change', () => {
@@ -210,6 +220,8 @@ export async function openDemonstrationDialog({ project, item, onClose = () => {
     root.querySelector('#demonstration-close-footer').addEventListener('click', () => void close());
     root.querySelector('.modal').scrollTop = priorScrollTop;
     if (focusSelector) root.querySelector(focusSelector)?.focus({ preventScroll: true });
+    if (!focusBinding) focusBinding = bindModalFocus(ownedDialog, { onEscape: () => void close() });
+    else focusBinding.ensureFocus();
   };
   const openPopup = () => {
     if (!recording || !active.has(recording.status)) return;
@@ -293,14 +305,12 @@ export async function openDemonstrationDialog({ project, item, onClose = () => {
     }
     closed = true; clearTimeout(timer); ownership.disconnect(); window.removeEventListener('hashchange', onRouteChange);
     if (popupWindow && !popupWindow.closed) popupWindow.close();
-    document.removeEventListener('keydown', onKey);
+    focusBinding?.dispose({ restoreFocus: root.firstElementChild === ownedDialog });
     if (root.firstElementChild === ownedDialog) root.innerHTML = '';
     onClose();
   };
-  const onRouteChange = () => { void close(); };
-  const onKey = event => { if (event.key === 'Escape') void close(); };
+  const onRouteChange = () => { focusBinding?.dispose({ restoreFocus: false }); void close(); };
   window.addEventListener('hashchange', onRouteChange);
-  document.addEventListener('keydown', onKey);
   render();
   ownership.observe(root, { childList: true });
 }

@@ -17,7 +17,7 @@ test('auth origin accepts only HTTPS, loopback and explicit private IPv4 HTTP', 
 });
 
 for (const mode of ['cookie', 'local-storage']) test(`manual page login with ${mode} verifies access, transfers session and rejects expiry`, async () => {
-  let expired = false, broken = false, identityRequests = 0, entryRequests = 0;
+  let expired = false, broken = false, identityRequests = 0, entryRequests = 0, now = Date.UTC(2026, 9, 31, 2, 30);
   const protectedHtml = mode === 'cookie' ? '<main>Protected price configuration</main>' :
     `<main>Loading</main><script>
       const token=localStorage.getItem('fixture_token');
@@ -55,7 +55,7 @@ for (const mode of ['cookie', 'local-storage']) test(`manual page login with ${m
   const scope = { project_id: `project-page-${mode}`, environment_id: `page-${mode}`, role: 'tester' };
   const sessions = new TargetAuthSessions({ environments: [{ environment_id: scope.environment_id, roles: [scope.role], origin,
     login_url: `${origin}/login`, entry_url: `${origin}/app`, path_prefix: '/', verification_mode: 'browser-page' }],
-    browserExecutable: executable, headless: true });
+    browserExecutable: executable, headless: true, now: () => now });
   try {
     const opened = await sessions.open(scope);
     assert.equal(opened.status, 'AWAITING_LOGIN');
@@ -76,9 +76,19 @@ for (const mode of ['cookie', 'local-storage']) test(`manual page login with ${m
     await item.page.goto(`${origin}/app`);
     await item.page.getByText('Protected price configuration').waitFor();
     const pagesBefore = item.context.pages(), requestsBefore = entryRequests;
-    for (let i = 0; i < 5; i++) assert.equal((await sessions.check(scope, { passive: true })).status, 'VALID');
+    assert.equal(valid.checked_at, '2026-10-31T02:30:00.000Z');
+    now += 60_000;
+    for (let i = 0; i < 5; i++) {
+      const passive = await sessions.check(scope, { passive: true });
+      assert.equal(passive.status, 'VALID');
+      assert.equal(passive.checked_at, valid.checked_at, 'passive inspection cannot imply another protected-page probe');
+    }
     assert.equal(entryRequests, requestsBefore, 'watch polls must not reload the registered entry');
     assert.deepEqual(item.context.pages(), pagesBefore, 'watch polls must not replace attached tabs');
+    const activelyChecked = await sessions.check(scope);
+    assert.equal(activelyChecked.status, 'VALID');
+    assert.equal(activelyChecked.checked_at, '2026-10-31T02:31:00.000Z');
+    assert.ok(entryRequests > requestsBefore, 'an active check really probes the protected entry');
     const browser = await chromium.launch({ headless: true, executablePath: executable });
     try {
       const context = await browser.newContext({ storageState: state });

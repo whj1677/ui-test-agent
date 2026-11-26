@@ -88,6 +88,8 @@ test('preflight and frozen rerun require no model, preserve source, append actua
   await f.manager.completion;
   const saved = await f.manager.get(f.projectId, task.id);
   assert.equal(saved.kind, 'FROZEN_SCRIPT_RERUN'); assert.equal(saved.model_calls, 0); assert.equal(saved.status, 'PARTIAL');
+  assert.equal(saved.environment_snapshot.base_url, 'http://sut.invalid/');
+  assert.equal(saved.environment_snapshot.project_id, f.projectId);
   assert.equal(saved.runs[0].status, 'FAILED'); assert.equal(saved.runs[0].source_run_id, f.selection.source_run_id);
   assert.equal(saved.runs[0].evidence_status, 'INCOMPLETE'); assert.equal(f.executions.length, 1); assert.equal(f.protectedCount(), 0);
   assert.equal((await f.manager.createRerun(f.projectId, input)).id, task.id); assert.equal(f.executions.length, 1);
@@ -96,8 +98,36 @@ test('preflight and frozen rerun require no model, preserve source, append actua
   assert.deepEqual(await fs.readFile(path.join(f.sourceDirectory, 'snapshot/helper.mjs')), sourceBefore);
   assert.equal(stored.session_id, 'session-preserved');
   const console = await f.manager.console(f.projectId);
+  assert.equal(console.records[0].environment_binding.base_url, 'http://sut.invalid/');
   assert.equal(console.records[0].execution_kind, 'FROZEN_SCRIPT_RERUN'); assert.equal(console.records[0].status, 'FAILED');
   assert.equal(console.records[0].evidence_status, 'INCOMPLETE'); assert.equal(console.records[0].step_coverage.items[0].execution_status, 'FAILED');
+});
+
+test('frozen rerun records its original environment when configuration changes during login check', async t => {
+  const f = await fixture(t);
+  const original = f.manager.buildManager.developmentEnvironments[0];
+  original.name = '复跑原环境';
+  let releaseCheck, reportCheckStarted, first = true;
+  const pendingCheck = new Promise(resolve => { releaseCheck = resolve; });
+  const checkStarted = new Promise(resolve => { reportCheckStarted = resolve; });
+  f.manager.buildManager.authSessions.check = async () => {
+    if (first) { first = false; reportCheckStarted(); await pendingCheck; }
+    return { status: 'VALID', session_version: 'auth-v1' };
+  };
+  const creating = f.manager.createRerun(f.projectId, f.input());
+  await checkStarted;
+  original.name = '旧对象被修改';
+  original.normal_url = 'http://changed.invalid';
+  f.manager.buildManager.developmentEnvironments[0] = { ...original, name: '替换后的环境' };
+  releaseCheck();
+  const task = await creating;
+  await f.manager.completion;
+  const saved = await f.manager.get(f.projectId, task.id);
+  assert.equal(saved.environment_snapshot.name, '复跑原环境');
+  assert.equal(saved.environment_snapshot.base_url, 'http://sut.invalid/');
+  assert.equal(saved.environment_identity.environment_id, 'env-one');
+  assert.equal(saved.environment_identity.configuration_sha256, 'e'.repeat(64));
+  assert.equal(saved.model_calls, 0);
 });
 
 test('preflight rejects stale case, source hash, foreign source, diagnostics, changed environment and invalid login', async t => {
@@ -145,8 +175,8 @@ test('unconfirmed execution retains STOP_UNCONFIRMED lock and login protection',
 });
 
 test('registered evidence remaps file references consistently and rerun routes enforce mutation gate', async () => {
-  const result = registeredRunEvidence({ error: 'video', tests: [{ actual: 'video' }], artifacts: [{ id: 'video', relative_path: 'video.webm' }], files: [{ file_id: 'video' }], window_recording: { file_id: 'video' } }, 'run-owned');
-  assert.equal(result.files[0].file_id, result.artifacts[0].id); assert.equal(result.window_recording.file_id, result.artifacts[0].id);
+  const result = registeredRunEvidence({ error: 'video', tests: [{ actual: 'video' }], artifacts: [{ id: 'video', relative_path: 'video.webm' }], files: [{ file_id: 'video' }], window_recording: { file_id: 'video' },page_recording:{file_ids:['video']} }, 'run-owned');
+  assert.equal(result.files[0].file_id, result.artifacts[0].id); assert.equal(result.window_recording.file_id, result.artifacts[0].id);assert.equal(result.page_recording.file_ids[0],result.artifacts[0].id);
   assert.equal(result.error, 'video'); assert.equal(result.tests[0].actual, 'video');
   for (const [suffix, method] of [['reruns/preflight', 'previewRerun'], ['reruns', 'createRerun']]) {
     let called = false, status;

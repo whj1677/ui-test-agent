@@ -32,6 +32,7 @@ import { createServiceRestart } from './service-restart.mjs';
 import { CaseAssistantManager } from './case-assistant/manager.mjs';
 import { createCaseAssistantClient } from './case-assistant/dsh-client.mjs';
 import { RequirementsManager } from './requirements/manager.mjs';
+import { ManagedWorkbenchWindow } from './workbench-window.mjs';
 import { createRequirementsModel } from './requirements-model.mjs';
 import { createCandidateQualityReviewer } from './quality-review.mjs';
 import { createHarnessQualityReviewer } from './quality-review-harness.mjs';
@@ -46,6 +47,13 @@ import { createNativeDshRuntime } from './native-dsh/runtime.mjs';
 import { nativeDshPackage } from '../scripts/native-dsh-package.mjs';
 import { prepareNativeWorkspaceRuntime } from './native-dsh/workspace-runtime.mjs';
 import { startupPhase } from './startup-phase.mjs';
+import {configureDiagnostics,diagnostics} from './diagnostics.mjs';
+import {fileURLToPath} from 'node:url';
+
+const diagnosticRelease=await fs.readFile(new URL('../release.json',import.meta.url),'utf8').then(JSON.parse).catch(()=>({version:'unknown'}));
+configureDiagnostics({programRoot:fileURLToPath(new URL('../../',import.meta.url)),version:diagnosticRelease.version});
+await diagnostics.record('service','startup',{platform:process.platform,arch:process.arch,node:process.version});
+process.on('uncaughtExceptionMonitor',error=>diagnostics.fatal(error));
 
 const host = '127.0.0.1';
 const port = Number(process.env.WORKBENCH_PORT || 4322);
@@ -153,7 +161,8 @@ const scriptOperations = new ScriptOperations({root:path.join(paths.dataRoot,'sc
 await scriptOperations.init();
 const reportSnapshots = new ReportSnapshots({root:path.join(paths.dataRoot,'report-snapshots'),caseStore,batchManager,
   records: async id => [...await records(id), ...await nativeReportRecords(nativeDshManager,id)],store,buildStore,
-  nativeArtifact: (projectId,taskId,fileId) => nativeDshManager.artifact(projectId,taskId,fileId)});
+  nativeArtifact: (projectId,taskId,fileId) => nativeDshManager.artifact(projectId,taskId,fileId),
+  nativeTask: (projectId,taskId) => nativeDshManager.get(projectId,taskId)});
 const requirementsModel = await createRequirementsModel({disabled:buildManager.generationDisabled,
   configuration:modelConfiguration,dshHome:harnessDshHome,useStoredCredentials:useStoredDshCredentials,credentialProvider:modelCredentialProvider});
 // A separate, tool-free model context checks candidate fidelity. Its verdict
@@ -183,7 +192,7 @@ const caseAssistantClient = buildManager.generationDisabled ? null : createCaseA
   root: path.join(paths.caseLibraryRoot, 'case-assistant-harness'),
 });
 caseAssistantManager = new CaseAssistantManager({root:path.join(paths.caseLibraryRoot,'case-assistant'),
-  projectStore:caseStore,sourceStore:requirementsManager.store,client:caseAssistantClient,
+  projectStore:caseStore,caseLibrary:caseManager,sourceStore:requirementsManager.store,client:caseAssistantClient,
   accepting:()=>serviceState.accepting&&!manager.storageFault&&!buildManager.storageFault,
   otherActive:()=>Boolean(manager.active||manager.starting||buildManager.active||buildManager.starting||buildManager.generationOwner||buildManager.generationStarting||
     requirementsManager.active||requirementsManager.starting||backendManager.active||backendManager.generationBatchActive||backendManager.storageFault||
@@ -250,24 +259,28 @@ store.serviceIdentity = serviceIdentity;
 buildStore.serviceIdentity = serviceIdentity;
 reportSnapshots.serviceIdentity = serviceIdentity;
 let drain;
+const workbenchWindow = new ManagedWorkbenchWindow({ requirementsManager,
+  profileDirectory:path.join(paths.dataRoot,'workbench-browser'), executablePath:process.env.DSH_PROBE_BROWSER_EXECUTABLE });
 const serviceRestart = createServiceRestart({serviceState,serviceIdentity,
-  managers:{nativeDsh:nativeDshManager,caseAssistant:caseAssistantManager,run:manager,build:buildManager,batch:batchManager,script:scriptOperations,requirements:requirementsManager,backend:backendManager,demonstrations},
+  managers:{workbenchWindow,nativeDsh:nativeDshManager,caseAssistant:caseAssistantManager,caseImport:caseManager,run:manager,build:buildManager,batch:batchManager,script:scriptOperations,requirements:requirementsManager,backend:backendManager,demonstrations},
   inFlightMutations:()=>serviceState.inFlightMutations || 0,onDrain:()=>drain()});
 manager.onStorageFault = (error,operation) => buildManager.reportStorageFault(error,operation);
 manager.otherActive = () => Boolean(nativeDshManager.active||nativeDshManager.starting||buildManager.active||buildManager.starting||buildManager.storageFault||scriptOperations.active||scriptOperations.starting||batchManager.active||batchManager.starting||requirementsManager.active||requirementsManager.starting||caseAssistantManager?.active||caseAssistantManager?.starting||backendManager?.active || backendManager?.generationBatchActive || backendManager?.storageFault||demonstrations?.active||demonstrations?.starting);
-const server = createWorkbenchServer({ nativeDshManager, frontendHandoffs, caseAssistantManager, demonstrations, projectEnvironments, projectTargetAccess, projectTrialAuthorization, backendManager, serviceState, serviceIdentity, serviceRestart, requirementsManager, scriptOperations, reportSnapshots, batchManager, store, manager, buildStore, buildManager, buildRevalidationStore, buildAssessmentStore, caseStore, caseManager, authSessions });
+const server = createWorkbenchServer({ workbenchWindow, nativeDshManager, frontendHandoffs, caseAssistantManager, demonstrations, projectEnvironments, projectTargetAccess, projectTrialAuthorization, backendManager, serviceState, serviceIdentity, serviceRestart, requirementsManager, scriptOperations, reportSnapshots, batchManager, store, manager, buildStore, buildManager, buildRevalidationStore, buildAssessmentStore, caseStore, caseManager, authSessions });
 server.listen(port, host, () => {
+  void diagnostics.record('service','ready',{service_instance_id:serviceIdentity.service_instance_id,source_sha256:serviceIdentity.source_sha256,configuration_sha256:serviceIdentity.configuration_sha256,data_root_sha256:serviceIdentity.data_root_sha256});
   serviceRestart.markReady();
   console.log(`Approved test workbench http://${host}:${port}`);
   if (recovered.length) console.log(`Recovered interrupted runs: ${recovered.join(', ')}`);
   if (recoveredBuilds.length) console.log(`Recovered interrupted build tasks: ${recoveredBuilds.join(', ')}`);
 });
 
-drain = createServiceShutdown({nativeDshManager,caseAssistantManager,demonstrations,backendManager,state:serviceState,server,runManager:manager,buildManager,batchManager,scriptOperations,authSessions,requirementsManager,requirementsModel,
+drain = createServiceShutdown({workbenchWindow,nativeDshManager,caseAssistantManager,caseManager,demonstrations,backendManager,state:serviceState,server,runManager:manager,buildManager,batchManager,scriptOperations,authSessions,requirementsManager,requirementsModel,
   onError:(error,operation)=>console.error(JSON.stringify({type:'shutdown_error',operation,code:error?.code||error?.message||'UNKNOWN'}))});
 function shutdown(signal) {
+  void diagnostics.record('service','shutdown.requested',{signal});
   console.log(JSON.stringify({ type: 'service_shutdown_requested', service_instance_id: serviceInstanceId, signal }));
-  return drain();
+  return drain().finally(()=>diagnostics.flush());
 }
 process.once('SIGINT', () => void shutdown('SIGINT'));
 process.once('SIGTERM', () => void shutdown('SIGTERM'));

@@ -1,13 +1,18 @@
 {
   "schema": "workbench/office-word-reader-build-v1",
   "framework": ".NET Framework 4.8 (existing package prerequisite)",
-  "source_sha256": "db887bae811f7fb5ff14d5dc32e190551f1749e181ce3bba287fdc3e0d4da2b1",
-  "sha256": "b4f4d82d1afad798abb8b402a08e404078f243484f4592492d68ef89a688f234",
-  "bytes": 20480,
+  "source_sha256": "8062b11291aa074f118fa794200f4574aa1516d69070d750f4320bd3f2967369",
+  "sha256": "6d9d1e4e9221006e373b208e1cc32437f28fb11ad44d8bcd00668f42b329607d",
+  "bytes": 36352,
   "providers": [
     "Word.Application",
     "KWPS.Application",
     "WPS.Application"
   ],
-  "target": "winexe"
+  "target": "winexe",
+  "platform": "win32-x64",
+  "registry_views": [
+    64,
+    32
+  ]
 }

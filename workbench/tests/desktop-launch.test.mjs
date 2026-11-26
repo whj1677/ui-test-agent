@@ -9,3 +9,14 @@ test('desktop launch opens only an identified ready workbench',async()=>{
   const c=new AbortController();c.abort();assert.equal(await openWorkbenchWhenReady({signal:c.signal,inspect:async()=>({status:'ready'}),open:()=>opened++}),false);
   assert.equal(opened,1);
 });
+
+test('desktop launch awaits the managed window result and reports an opening failure',async()=>{
+  let complete;
+  const opening=new Promise(resolve=>{complete=resolve;});
+  let finished=false;
+  const result=openWorkbenchWhenReady({inspect:async()=>({status:'ready'}),open:()=>opening}).then(value=>{finished=true;return value;});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(finished,false);
+  complete();assert.equal(await result,true);
+  assert.equal(await openWorkbenchWhenReady({inspect:async()=>({status:'ready'}),open:async()=>{throw Error('WORKBENCH_WINDOW_OPEN_FAILED');}}),false);
+});

@@ -14,6 +14,11 @@ export async function caseAssistantRoute({ request, response, url, manager, send
   else if (parts[0] === 'conversations' && parts.length === 3 && parts[2] === 'messages' && method === 'POST') {
     value = await manager.send(projectId, parts[1], await readJsonBody(request, 64 * 1024)); status = 202;
   } else if (parts[0] === 'conversations' && parts.length === 3 && parts[2] === 'cancel' && method === 'POST') value = await manager.cancel(projectId, parts[1]);
+  else if (parts[0] === 'conversations' && parts.length === 5 && parts[2] === 'turns' && method === 'POST' && parts[4] === 'draft') {
+    value = await manager.saveDraft(projectId, parts[1], parts[3], await readJsonBody(request, 2 * 1024 * 1024));
+  } else if (parts[0] === 'conversations' && parts.length === 5 && parts[2] === 'turns' && method === 'POST' && parts[4] === 'transfer') {
+    value = await manager.transferDrafts(projectId, parts[1], parts[3], await readJsonBody(request, 8 * 1024));
+  }
   else if (parts[0] === 'conversations' && parts.length === 5 && parts[2] === 'turns' && parts[4] === 'export' && method === 'GET') {
     const caseType = url.searchParams.get('case_type');
     if (!['UI', 'BACKEND'].includes(caseType)) throw Error('CASE_ASSISTANT_CASE_TYPE_INVALID');

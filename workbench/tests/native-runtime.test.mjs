@@ -6,7 +6,7 @@ import os from 'node:os';
 import {fileURLToPath} from 'node:url';
 import {promisify} from 'node:util';
 import {execFile,spawn} from 'node:child_process';
-import {setupRuntime,verifyCredentialBroker,readJson,applicationRoot} from '../scripts/native-runtime.mjs';
+import {setupRuntime,verifyCredentialBroker,readJson,applicationRoot,runtimePaths,runNode} from '../scripts/native-runtime.mjs';
 import {prepareLaunch,existingService,savedModelOptIn} from '../scripts/native-entry.mjs';
 import {readWindowsCredential} from '../server/model-credentials.mjs';
 import {modelDiagnostics} from '../scripts/diagnose-model.mjs';
@@ -63,6 +63,33 @@ async function relocatedRoot(f,name) {
   await fs.copyFile(path.join(applicationRoot,'workbench/config/empty-trial.json'),path.join(root,'workbench/config/empty-trial.json'));
   return root;
 }
+
+test('portable Windows PATH preserves system tools and inherited entries across path spellings',async t=>{
+  const f=await fixture(t),systemRoot=process.env.SystemRoot || process.env.WINDIR,system32=path.join(systemRoot,'System32');
+  const inspectTools=`const {execFileSync}=require('node:child_process');
+    const options={windowsHide:true,encoding:'utf8',timeout:5000};
+    const cmd=execFileSync('cmd.exe',['/d','/c','echo','PORTABLE_PATH_OK'],options).trim();
+    const curl=execFileSync('curl.exe',['--version'],options);
+    console.log(JSON.stringify({pathKeys:Object.keys(process.env).filter(key=>key.toUpperCase()==='PATH'),cmd,curl:curl.startsWith('curl ')}));`;
+  for(const name of ['program','中文 空格 程序']) {
+    const root=path.join(f.root,name),node=path.join(root,'runtime/node/node.exe');
+    await fs.mkdir(path.dirname(node),{recursive:true});
+    await fs.copyFile(process.execPath,node);
+    await fs.writeFile(path.join(root,'portable-manifest.json'),'{}');
+    const existingBin=path.join(root,'existing-bin'),anotherBin=path.join(root,'another-bin');
+    const environment={SystemRoot:systemRoot,WINDIR:systemRoot,TEMP:os.tmpdir(),TMP:os.tmpdir(),Path:system32,PATH:existingBin,pAtH:anotherBin};
+    const before={...environment},runtime=await runtimePaths(root,environment);
+    assert.equal(runtime.portable,true);assert.equal(runtime.node,node);
+    assert.deepEqual(Object.keys(runtime.env).filter(key=>key.toUpperCase()==='PATH'),['PATH']);
+    assert.equal(runtime.env.PATH,[path.dirname(node),system32,existingBin,anotherBin].join(path.delimiter));
+    assert.deepEqual(environment,before,'runtime preparation must not mutate its caller environment');
+    const tools=JSON.parse((await runNode(runtime,['-e',inspectTools])).stdout);
+    assert.deepEqual(tools.pathKeys,['PATH']);assert.equal(tools.cmd,'PORTABLE_PATH_OK');assert.equal(tools.curl,true);
+  }
+  const sourceEnvironment={Path:system32,PATH:'source-existing-bin'};
+  const source=await runtimePaths(f.root,sourceEnvironment);
+  assert.equal(source.portable,false);assert.deepEqual(source.env,sourceEnvironment);
+});
 test('private Harness relocation preserves user files and refreshes only owned junction/configuration',async t=>{
   const f=await fixture(t),one=await relocatedRoot(f,'第一版 程序'),two=await relocatedRoot(f,'第二版 程序'),runtimeHome=path.join(f.root,'私有 运行时');
   await setupRuntime({root:one,runtimeHome});

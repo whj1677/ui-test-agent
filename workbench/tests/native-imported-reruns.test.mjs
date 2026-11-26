@@ -4,7 +4,6 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {createHash,randomUUID} from 'node:crypto';
-import {pathToFileURL} from 'node:url';
 import {NativeDshManager} from '../server/native-dsh/manager.mjs';
 import {executeNativeScript} from '../server/native-dsh/executor.mjs';
 import {contentHash} from '../server/cases/excel.mjs';
@@ -27,7 +26,10 @@ async function fixture(t){
     buildManager:{developmentEnvironments:[{id:'env-target',project_id:projectId,user_registered_target:true,normal_url:'http://local-sut.invalid/',auth_requirement:{environment_id:'env-target',role:'qa'}}],authSessions:{check:async()=>({status:authValid?'VALID':'INVALID'}),beginTaskProtection:()=>()=>{},stateForExecution:async()=>({cookies:[],origins:[]})}},
     execute:async args=>{executions++;assert.equal(args.workspace,undefined);assert.equal(args.frozenSource.runDirectory,undefined);assert.equal(args.frozenSource.importedPackage.bundle_sha256,pkg.bundle_sha256);assert.equal(args.identity.source_draft_id,imported.id);assert.equal(args.identity.source_kind,'IMPORTED_SCRIPT');
       return executeNativeScript(args,{prepareRecorder:async()=>null,finalizeEvidence:async()=>{},execute:async(_,argv,options)=>{
-        const config=(await import(pathToFileURL(argv.at(-1)).href)).default;assert.equal(config.use.headless,false);assert.equal(options.env.DEEPSEEK_API_KEY,undefined);
+        // This executor double reads the generated config; account-worker startup
+        // belongs to the child process with options.env, not this test process.
+        const configText=await fs.readFile(argv.at(-1),'utf8');
+        const config=JSON.parse(configText.match(/(?:^|\n)const config=(.*);\n/)[1]);assert.equal(config.use.headless,true);assert.equal(options.env.DEEPSEEK_API_KEY,undefined);
         for(const [name,text]of Object.entries(texts))assert.equal(await fs.readFile(path.join(config.testDir,name),'utf8'),text);
         await fs.writeFile(config.reporter[0][1].outputFile,JSON.stringify({status:'failed',finished_at:new Date().toISOString(),tests:[{title:'PKG-001 fixture',status:'failed',expected_status:'passed',errors:['factual fixture failure']}]}));
         return {exitCode:1,stdout:'',stderr:'',outputComplete:true};
@@ -42,7 +44,7 @@ test('imported UI package runs without model or source project, freezes exact fi
   const f=await fixture(t),before=JSON.stringify(f.project),preview=await f.manager.previewRerun(f.projectId,{items:[f.selection]});
   assert.equal(preview.allowed,true);assert.equal(preview.model_calls,0);assert.equal(preview.items[0].environment_url,'http://local-sut.invalid/');assert.deepEqual(preview.items[0].environment_identity,f.identity);assert.equal(f.executions(),0);
   const input=f.input(),task=await f.manager.createRerun(f.projectId,input);await f.manager.completion;
-  const saved=await f.manager.get(f.projectId,task.id);assert.equal(saved.model_calls,0);assert.equal(saved.status,'PARTIAL');assert.equal(saved.runs[0].status,'FAILED');assert.equal(saved.runs[0].source_draft_id,f.imported.id);assert.equal(saved.runs[0].source_kind,'IMPORTED_SCRIPT');
+  const saved=await f.manager.get(f.projectId,task.id);assert.equal(saved.model_calls,0);assert.equal(saved.status,'PARTIAL');assert.equal(saved.runs[0].status,'FAILED',JSON.stringify(saved.runs[0]));assert.equal(saved.runs[0].source_draft_id,f.imported.id);assert.equal(saved.runs[0].source_kind,'IMPORTED_SCRIPT');
   assert.equal(saved.runs[0].script_sha256,f.pkg.script_sha256);assert.equal(saved.runs[0].bundle_sha256,f.pkg.bundle_sha256);assert.equal(JSON.stringify(f.project),before);
   const projection=await f.manager.console(f.projectId),model=nativeConsoleModel(f.project,projection);assert.equal(model.passed,0);assert.equal(model.failed,1);assert.equal(projection.drafts[0].execution_status,'NOT_RUN');assert.equal(projection.drafts[0].counts_for_case,false);
   assert.equal((await f.manager.createRerun(f.projectId,input)).id,task.id);assert.equal(f.executions(),1);await assert.rejects(f.manager.createRerun(f.projectId,{...input,timeout_minutes:2}),/REQUEST_CONFLICT/);

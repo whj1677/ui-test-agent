@@ -7,7 +7,7 @@ import { redact } from './transcript.mjs';
 
 const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const sameSha = (a, b) => typeof a === 'string' && typeof b === 'string' && /^[a-f0-9]{64}$/i.test(a) && a.toLowerCase() === b.toLowerCase();
-const blockerCodes = new Set(['MISSING_AUTHORIZED_TEST_DATA', 'TARGET_UNAVAILABLE', 'LOGIN_REQUIRED', 'OTHER_PRECONDITION']);
+const blockerCodes = new Set(['MISSING_AUTHORIZED_TEST_DATA', 'TEST_DATA_UNVERIFIED', 'TARGET_UNAVAILABLE', 'LOGIN_REQUIRED', 'OTHER_PRECONDITION']);
 export const REGISTER_EXISTING_DRAFT = 'REGISTER_EXISTING_DRAFT';
 
 export async function prepareExistingDraftWorkspace(source, workspace, item) {
@@ -54,6 +54,9 @@ export function registerNativeDraft(manager, projectId, taskId, input, authoriza
       if (previous.request_sha256 !== requestSha) throw Error('NATIVE_DSH_REQUEST_CONFLICT');
       return previous;
     }
+    if (task.missing_data_policy === 'FAIL_VERIFIED_ABSENCE' && blocker?.code === 'MISSING_AUTHORIZED_TEST_DATA') {
+      throw Error('NATIVE_DSH_MISSING_DATA_REQUIRES_FORMAL_ASSERTION');
+    }
     const item = boundItem(await manager.caseStore.getProject(projectId), task, input);
     const id = `draft-${randomUUID()}`, root = path.join(manager.directory(projectId), 'drafts', id), snapshot = path.join(root, 'snapshot');
     if (inside(path.resolve(active.workspace), path.resolve(root)) || inside(path.resolve(root), path.resolve(active.workspace))) throw Error('NATIVE_DRAFT_DIRECTORY_UNSAFE');
@@ -89,7 +92,8 @@ export function nativeTaskOutcome(task, result, active) {
   if (active.unconfirmed) return 'STOP_UNCONFIRMED';
   if (active.controller.signal.aborted) return active.controller.signal.reason === 'timeout' ? 'TIMED_OUT' : 'CANCELLED';
   if (result.error) return 'FAILED';
-  if (task.items.every(item => item.status === 'PASSED')) return 'COMPLETED';
+  if (task.items.every(item => item.status === 'PASSED')) return task.items.some(item =>
+    task.runs.filter(run => run.case_id === item.case_id && run.counts_for_case).at(-1)?.evidence_status === 'INCOMPLETE') ? 'PARTIAL' : 'COMPLETED';
   if (task.runs.length) return 'PARTIAL';
   const latest = new Map((task.drafts || []).map(draft => [draft.case_id, draft]));
   if (task.items.length && task.items.every(item => latest.get(item.case_id)?.draft_status === 'BLOCKED_PRECONDITION')) return 'BLOCKED';
@@ -97,22 +101,35 @@ export function nativeTaskOutcome(task, result, active) {
   return latest.size ? 'PARTIAL' : 'FAILED';
 }
 
-export function nativeTaskHelper(endpoint, token, { registrationOnly = false } = {}) {
+export function nativeTaskHelper(endpoint, token, { registrationOnly = false, manualTimeouts = {} } = {}) {
   return `import { readFile } from 'node:fs/promises';
-const args=process.argv.slice(2),register=args[0]==='register-draft';
+const args=process.argv.slice(2),register=args[0]==='register-draft',finish=args[0]==='finish-batch';
 ${registrationOnly ? "if(!register)throw Error('NATIVE_DSH_EXECUTION_DISABLED');" : ''}
 if(register)args.shift();
 const option=name=>{const i=args.indexOf(name);return i<0?undefined:args[i+1];};
 let body={request_id:option('--request-id')||crypto.randomUUID(),case_id:args[0],entry:args[1]};
-if(register){
+if(finish){
+ const task=JSON.parse(await readFile(new URL('./current-task.json',import.meta.url),'utf8'));
+ body={batch_number:task.batch_number};
+}else if(register){
  const task=JSON.parse(await readFile(new URL('./current-task.json',import.meta.url),'utf8'));
  const item=task.cases.find(row=>row.case_id===args[0]||row.external_id===args[0]);
  if(!item)throw Error('NATIVE_DSH_CASE_NOT_IN_TASK');
  const code=option('--blocked-code');
  body={...body,case_id:item.case_id,case_version:item.case_version,content_sha256:item.content_sha256,draft_status:code?'BLOCKED_PRECONDITION':'UNEXECUTED',...(code?{blocker:{code,summary:option('--reason')}}:{})};
 }else body.purpose=args[2]==='--diagnostic'?'diagnostic':args[2]||'case';
-const response=await fetch(${JSON.stringify(endpoint)}+(register?'/drafts':'/execute'),{method:'POST',headers:{'Content-Type':'application/json','Authorization':${JSON.stringify('Bearer ' + token)}},body:JSON.stringify(body)});
+const url=${JSON.stringify(endpoint)}+(finish?'/finish':register?'/drafts':'/execute'),options={method:'POST',headers:{'Content-Type':'application/json','Authorization':${JSON.stringify('Bearer ' + token)}},body:JSON.stringify(body)};
+const manualTimeout=${JSON.stringify(manualTimeouts)}[body.case_id];
+// A human gate can outlast fetch's default five-minute header wait. Keep one request, never retry an operation.
+const response=manualTimeout&&!register&&!finish?await new Promise(async(resolve,reject)=>{
+  try{
+    const {request}=await import('node:http');
+    const req=request(url,options,res=>{let text='';res.setEncoding('utf8');res.on('data',chunk=>{text+=chunk;});res.on('error',reject);res.on('end',()=>resolve({ok:res.statusCode>=200&&res.statusCode<300,json:async()=>JSON.parse(text)}));});
+    const timer=setTimeout(()=>req.destroy(Error('MANUAL_EXECUTION_RESPONSE_TIMEOUT')),manualTimeout);
+    req.on('close',()=>clearTimeout(timer));req.on('error',reject);req.end(options.body);
+  }catch(error){reject(error);}
+}):await fetch(url,options);
 const result=await response.json();console.log(JSON.stringify(result,null,2));
-process.exit(response.ok&&(register?result.operation==='REGISTER_DRAFT'&&result.execution_status==='NOT_RUN':result.status==='PASSED')?0:1);
+process.exit(response.ok&&(finish?result.operation==='BATCH_FINISHED':register?result.operation==='REGISTER_DRAFT'&&result.execution_status==='NOT_RUN':result.status==='PASSED')?0:1);
 `;
 }

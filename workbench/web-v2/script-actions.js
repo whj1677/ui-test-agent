@@ -1,5 +1,5 @@
 import { api } from './api.js';
-import { esc, batchReasons, stateLabel, candidateOptionLabel } from './workflow.js';
+import { esc, batchReasons, stateLabel, candidateOptionLabel, bindModalFocus } from './workflow.js';
 import { failureFeedbackHtml } from './execution-list.js';
 import { eligibleDemonstration, demonstrationLabel } from './demonstrations.js';
 const post = body => ({method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});
@@ -16,7 +16,7 @@ export function scriptRevisionRunMatches(projectId,item,run,candidate){
     (run.environment_id||run.selection?.environment_id)===candidate.selection.environment_id &&
     ['FAILED','TIMEDOUT','TIMED_OUT','ERROR'].includes(run.status));
 }
-const reasons={GENERATION_TARGET_UNREACHABLE:'被测系统地址无法访问，请在项目测试环境设置中核对目标地址',GENERATION_MODEL_CONFIRMATION_REQUIRED:'本次生成尚未提交，请重新点击开始生成',GENERATION_NOT_AUTHORIZED:'当前服务尚未开放用户发起生成，且没有本次可用授权',GENERATION_ENVIRONMENT_NOT_READY:'尚未登记可供建例的环境',PROJECT_TARGET_PROJECT_MISMATCH:'该被测系统属于其他项目，请在当前项目重新登记',PROJECT_TARGET_SCOPE_INVALID:'被测系统的项目或路径范围无效',PROJECT_TARGET_CONFIGURATION_CHANGED:'被测系统登记内容已变化，请重新核对并登记',PROJECT_ENVIRONMENT_SCRIPT_REGENERATION_REQUIRED:'旧脚本没有可核验的环境记录，请在当前项目环境下重新生成；历史结果保留。',PROJECT_ENVIRONMENT_NOT_CONFIGURED:'项目尚未配置 UI 测试环境，请先前往项目测试环境设置。',PROJECT_ENVIRONMENT_MISMATCH:'原脚本或运行绑定的环境与项目当前 UI 环境不同；历史环境不会自动切换，请前往项目测试环境设置核对。',PROJECT_ENVIRONMENT_CONFIGURATION_CHANGED:'项目测试环境配置已变化，请刷新后重新检查。',PROJECT_ENVIRONMENT_BUSY:'有项目运行任务正在使用测试环境，暂不能更改绑定。',PROJECT_ENVIRONMENT_REVISION_CONFLICT:'项目测试环境修订已变化，请刷新后重新保存。',MODEL_GENERATION_DISABLED_IN_TRIAL_PROFILE:'当前配置禁止模型调用',REVISION_SCRIPT_AND_FEEDBACK_REQUIRED:'需明确选定旧脚本并填写问题反馈',REVISION_SOURCE_NOT_AVAILABLE:'原运行绑定的旧脚本包已不可用；请回到原记录核对，不能改选其他候选',REVISION_SOURCE_IDENTITY_INCOMPLETE:'原运行的旧脚本身份不完整，不能自动带入修订',REVISION_ENVIRONMENT_MISMATCH:'所选运行绑定不同被测系统，请分批处理',BACKEND_EXECUTOR_NOT_CONFIGURED:'后端协议绑定可继续管理；执行器尚未开放，不能生成或运行后端脚本',SCRIPT_ALREADY_EXISTS:'已有脚本，请选择修订或从头重新生成',CASE_CONTENT_NOT_CONFIRMED:'用例正文尚未确认',GENERATION_AUTHORIZATION_AMBIGUOUS:'存在多条授权，请先核对授权范围'};
+const reasons={GENERATION_TARGET_UNREACHABLE:'被测系统地址无法访问，请在项目测试环境设置中核对目标地址',GENERATION_MODEL_CONFIRMATION_REQUIRED:'本次生成尚未提交，请重新点击开始生成',GENERATION_NOT_AUTHORIZED:'当前服务未开放生成或本次授权不可用，请联系工作台管理员开通；重新检查后再试',GENERATION_ENVIRONMENT_NOT_READY:'尚未登记可供建例的环境',PROJECT_TARGET_PROJECT_MISMATCH:'该被测系统属于其他项目，请在当前项目重新登记',PROJECT_TARGET_SCOPE_INVALID:'被测系统的项目或路径范围无效',PROJECT_TARGET_CONFIGURATION_CHANGED:'被测系统登记内容已变化，请重新核对并登记',PROJECT_ENVIRONMENT_SCRIPT_REGENERATION_REQUIRED:'旧脚本没有可核验的环境记录，请在当前项目环境下重新生成；历史结果保留。',PROJECT_ENVIRONMENT_NOT_CONFIGURED:'项目尚未配置 UI 测试环境，请先前往项目测试环境设置。',PROJECT_ENVIRONMENT_MISMATCH:'原脚本或运行绑定的环境与项目当前 UI 环境不同；历史环境不会自动切换，请前往项目测试环境设置核对。',PROJECT_ENVIRONMENT_CONFIGURATION_CHANGED:'项目测试环境配置已变化，请刷新后重新检查。',PROJECT_ENVIRONMENT_BUSY:'有项目运行任务正在使用测试环境，暂不能更改绑定。',PROJECT_ENVIRONMENT_REVISION_CONFLICT:'项目测试环境修订已变化，请刷新后重新保存。',MODEL_GENERATION_DISABLED_IN_TRIAL_PROFILE:'当前配置禁止模型调用',REVISION_SCRIPT_AND_FEEDBACK_REQUIRED:'需明确选定旧脚本并填写问题反馈',REVISION_SOURCE_NOT_AVAILABLE:'原运行绑定的旧脚本包已不可用；请回到原记录核对，不能改选其他候选',REVISION_SOURCE_IDENTITY_INCOMPLETE:'原运行的旧脚本身份不完整，不能自动带入修订',REVISION_ENVIRONMENT_MISMATCH:'所选运行绑定不同被测系统，请分批处理',BACKEND_EXECUTOR_NOT_CONFIGURED:'后端协议绑定可继续管理；执行器尚未开放，不能生成或运行后端脚本',SCRIPT_ALREADY_EXISTS:'已有脚本，请选择修订或从头重新生成',CASE_CONTENT_NOT_CONFIRMED:'用例正文尚未确认',GENERATION_AUTHORIZATION_AMBIGUOUS:'存在多条授权，请先核对授权范围'};
 Object.assign(reasons, {
   MISSING_TEST_PREREQUISITE:'缺少用例要求的前置数据或条件，请查看过程中的检查范围与原因',
   AUTH_SESSION_REQUIRED:'请到“被测系统与登录”完成对应角色登录并检查有效，再重新检查准备条件',
@@ -97,7 +97,21 @@ export function watchGenerationProgress({projectId,kind='ui',initial,onUpdate,on
 export function mountGenerationProgress({container,projectId,kind='ui',record,compact=false,isCurrent=()=>true,onSettled=()=>{}}) {
   let disposed=false,current=record,task=null,error='',cancelPending=false;
   const live=()=>!disposed && isCurrent();
-  const render=()=>{if(live()){const restoreFocus=document.activeElement?.matches('[data-generation-stop]') && container.contains(document.activeElement);const detailsOpen=container.querySelector?.('[data-generation-details]')?.open;container.innerHTML=generationProgressHtml(current,{kind,projectId,task,error,cancelPending,compact});if(detailsOpen)container.querySelector('[data-generation-details]').open=true;if(restoreFocus)container.querySelector('[data-generation-stop]')?.focus();}};
+  const render=()=>{if(live()){
+    const active=document.activeElement, hadFocus=Boolean(container.contains?.(active));
+    const focusHref=hadFocus && active?.matches?.('a[href]') ? active.getAttribute('href') : null;
+    const focusStop=hadFocus && active?.matches?.('[data-generation-stop]');
+    const focusSummary=hadFocus && active?.matches?.('[data-generation-details] > summary');
+    const detailsOpen=container.querySelector?.('[data-generation-details]')?.open;
+    container.innerHTML=generationProgressHtml(current,{kind,projectId,task,error,cancelPending,compact});
+    if(detailsOpen)container.querySelector('[data-generation-details]').open=true;
+    if(hadFocus){
+      const target=focusHref ? [...container.querySelectorAll('a[href]')].find(link=>link.getAttribute('href')===focusHref)
+        : focusStop ? container.querySelector('[data-generation-stop]') : focusSummary ? container.querySelector('[data-generation-details] > summary') : null;
+      const fallback=container.closest?.('[role="dialog"]')?.querySelector('[data-progress-close]') || container.querySelector?.('[data-generation-details] > summary');
+      if(target && !target.disabled)target.focus();else if(fallback)fallback.focus();else{container.setAttribute?.('tabindex','-1');container.focus?.();}
+    }
+  }};
   const watcher=watchGenerationProgress({projectId,kind,initial:record,isCurrent:live,onUpdate:(value,detail)=>{current=value;task=detail;error='';render();},onError:()=>{error='暂时无法更新进度';render();},onSettled});
   container.onclick=async event=>{
     if(!event.target.closest('[data-generation-stop]') || cancelPending || !live())return;
@@ -108,29 +122,34 @@ export function mountGenerationProgress({container,projectId,kind='ui',record,co
   };
   return ()=>{disposed=true;watcher.dispose();container.onclick=null;};
 }
-export function openGenerationProgress({project,record,isCurrent=()=>true}) {
+export function openGenerationProgress({project,record,isCurrent=()=>true,returnFocus}) {
   const root=document.querySelector('#modal-root');
   root.innerHTML='<div class="modal-backdrop"><section class="modal script-dialog" role="dialog" aria-modal="true" aria-label="脚本生成进度"><header><h2>脚本生成进度</h2><button class="icon-button" data-progress-close aria-label="收起进度">×</button></header><div class="modal-body" data-progress-body></div><footer><span class="muted">收起后任务继续；项目首页会显示最新进度。</span><button class="button" data-progress-close>收起</button></footer></section></div>';
   const dialog=root.firstElementChild;
   const stop=mountGenerationProgress({container:dialog.querySelector('[data-progress-body]'),projectId:project.project_id,record,isCurrent:()=>dialog.isConnected && isCurrent()});
-  const close=()=>{stop();dialog.remove();window.removeEventListener('hashchange',close);document.removeEventListener('keydown',key);};
-  const key=event=>{if(event.key==='Escape')close();};
+  let closed=false;
+  const dispose=(restoreFocus=true)=>{if(closed)return;closed=true;stop();window.removeEventListener('hashchange',navigated);focus.dispose({restoreFocus});dialog.remove();};
+  const close=()=>dispose();
+  const navigated=()=>dispose(false);
+  const focus=bindModalFocus(dialog,{onEscape:close,returnFocus});
   dialog.querySelectorAll('[data-progress-close]').forEach(button=>button.onclick=close);
-  window.addEventListener('hashchange',close);document.addEventListener('keydown',key);
+  window.addEventListener('hashchange',navigated);
   return close;
 }
 export async function openScriptOperation({project,items,mode,go,onError,initialFeedback='',isCurrent=()=>true,onStarted}){
   const root=document.querySelector('#modal-root');
   const initialHash=location.hash;
+  const opener=document.activeElement;
   const controller=new AbortController();
   let loadingClosed=false;
   root.innerHTML=`<div class="modal-backdrop"><section class="modal script-dialog" role="dialog" aria-modal="true" aria-label="${labels[mode]}"><header><h2>${labels[mode]}</h2></header><div class="modal-body"><p role="status">正在检查 ${items.length} 条用例的生成准备条件…</p></div><footer><button class="button" data-loading-close>取消</button><button class="button primary" disabled>生成脚本</button></footer></section></div>`;
   const loadingDialog=root.firstElementChild;
-  const closeLoading=()=>{loadingClosed=true;controller.abort();loadingDialog.remove();detachLoading();};
-  const loadingKey=event=>{if(event.key==='Escape')closeLoading();};
-  const detachLoading=()=>{window.removeEventListener('hashchange',closeLoading);document.removeEventListener('keydown',loadingKey);};
-  loadingDialog.querySelector('[data-loading-close]').onclick=closeLoading;
-  window.addEventListener('hashchange',closeLoading);document.addEventListener('keydown',loadingKey);
+  const closeLoading=(restoreFocus=true)=>{if(loadingClosed)return;loadingClosed=true;controller.abort();detachLoading(restoreFocus);loadingDialog.remove();};
+  const loadingNavigated=()=>closeLoading(false);
+  const detachLoading=(restoreFocus=false)=>{window.removeEventListener('hashchange',loadingNavigated);loadingFocus.dispose({restoreFocus});};
+  const loadingFocus=bindModalFocus(loadingDialog,{onEscape:()=>closeLoading(),returnFocus:opener});
+  loadingDialog.querySelector('[data-loading-close]').onclick=()=>closeLoading();
+  window.addEventListener('hashchange',loadingNavigated);
   const live=()=>!loadingClosed && isCurrent() && location.hash===initialHash;
   const read=path=>api(path,{signal:AbortSignal.any([controller.signal,AbortSignal.timeout(30000)])});
   try{
@@ -138,7 +157,7 @@ export async function openScriptOperation({project,items,mode,go,onError,initial
       read(`/api/script-environments?project_id=${encodeURIComponent(project.project_id)}`),
       read(`/api/case-library/projects/${encodeURIComponent(project.project_id)}/environment`),
     ]);
-    if(!live()){detachLoading();return;}
+    if(!live()){closeLoading(false);return;}
     const currentUiId=projectEnvironment.ui_environment_id;
     const currentUi=projectEnvironment.ui;
     const rows=await Promise.all(items.map(async item=>{
@@ -172,11 +191,11 @@ export async function openScriptOperation({project,items,mode,go,onError,initial
       const result=await read(`/api/case-library/projects/${encodeURIComponent(project.project_id)}/demonstrations`);
       demonstrations=(result.recordings||[]).filter(recording=>eligibleDemonstration(recording,rows[0].case_id,rows[0].case_version,recording.environment_id));
     }catch{/* Optional hint is unavailable; ordinary script generation remains available. */}
-    if(!live() || root.firstElementChild!==loadingDialog){detachLoading();return;}
+    if(!live() || root.firstElementChild!==loadingDialog){closeLoading(false);return;}
     detachLoading();
     let sending=false,closed=false,plan=null,sequence=0,timer;const requestId='script-'+crypto.randomUUID();
     const revisionSourceTable=`<div class="table-wrap"><table><thead><tr><th>用例</th><th>版本</th><th>修订来源</th></tr></thead><tbody>${rows.map((r,i)=>`<tr><td>${esc(r.external_id||r.case_id)}</td><td>v${r.case_version}</td><td><select data-revision-source="${i}" aria-label="${esc(r.external_id)} 修订来源" ${r.lockedSource?'disabled':''}><option value="">请选择精确脚本版本</option>${r.candidates.map((c,j)=>`<option value="${j}" ${r.lockedSource===c?'selected':''}>${esc(candidateOptionLabel(c))}</option>`).join('')}</select>${r.lockedSource?'<small>来源已与本次运行精确绑定</small>':''}</td></tr>`).join('')}</tbody></table></div>`;
-    root.innerHTML=`<div class="modal-backdrop"><section class="modal script-dialog" role="dialog" aria-modal="true" aria-label="${labels[mode]}"><header><h2>${labels[mode]}</h2><button class="icon-button" id="script-close" aria-label="关闭">×</button></header><div class="modal-body"><div class="notice">将为 ${items.length} 条已选用例生成脚本。</div><div class="notice ${currentUi?'':'warning'}"><strong>测试环境：</strong>${currentUi?`${esc(currentUi.name||currentUi.id)} · ${esc(currentUi.entry_url||currentUi.entry||'无固定地址')}`:'尚未配置'} · <a data-nav href="#/projects/${encodeURIComponent(project.project_id)}/auth">环境设置</a></div><input type="hidden" id="script-environment" value="${esc(currentUiId||'')}"><p><strong>${mode==='revise'?'选定旧脚本并说明问题，Agent 将观察、自测和修订。':'Agent 将依据已确认用例与项目环境观察、编写并自测。'}</strong></p>${mode==='revise'?`${revisionSourceTable}<label class="field">问题反馈<textarea id="script-feedback" rows="3" maxlength="6000" placeholder="描述实际问题；原动作与预期保持不变"></textarea></label>`:''}<div id="script-plan" role="status" aria-live="polite">正在检查准备条件…</div><details class="script-advanced"><summary>高级设置</summary><p id="script-environment-info" class="muted"></p><div id="script-plan-details"></div><p>此操作调用 Coding Agent；不修改原动作与预期。软件版本在运行时另填。每次执行使用独立测试浏览器。</p><label class="backend-check"><input type="checkbox" id="script-skill-profile">使用测试编写规范（实验）</label><label class="field"><span>生成方式</span><select id="script-review-mode"><option value="self-test-v1">自测通过即可运行（默认）</option><option value="static-v1">A：无工具审查</option><option value="dsh-tools-v1">B：受控工具审查（实验）</option></select></label><p class="muted">默认自测通过即可运行；可按需启用独立审查。</p>${mode==='revise'?'<p>修订脚本来源请在主视图明确选择；其他旧候选不会自动代入。</p>':`<div class="table-wrap"><table><thead><tr><th>用例</th><th>版本</th><th>已有脚本（始终保留）</th></tr></thead><tbody>${rows.map((r,i)=>`<tr><td>${esc(r.external_id||r.case_id)}</td><td>v${r.case_version}</td><td data-script-history="${i}">正在检查…</td></tr>`).join('')}</tbody></table></div>`}${rows.length===1?'<label class="field" id="script-demonstration-field" hidden>人工示范（可选）<select id="script-demonstration"><option value="">不使用示范</option></select><small>仅传入已确认的脱敏示范，原用例预期仍是唯一断言来源。</small><details><summary>示范记录身份</summary><code id="script-demonstration-identity"></code></details></label>':''}<p class="notice">失败、取消或超时保留旧脚本、历史结果与媒体；自测通过的脚本可直接运行；正在执行的批次仍使用原脚本。</p></details><p role="alert" id="script-error"></p></div><footer><button class="button" id="script-cancel">取消</button><button class="button" id="script-check">重查</button><button class="button primary" id="script-confirm" disabled>${mode==='regenerate'?'重新生成':mode==='revise'?'修订脚本':'生成脚本'}</button></footer></section></div>`;
+    root.innerHTML=`<div class="modal-backdrop"><section class="modal script-dialog" role="dialog" aria-modal="true" aria-label="${labels[mode]}"><header><h2>${labels[mode]}</h2><button class="icon-button" id="script-close" aria-label="关闭">×</button></header><div class="modal-body"><div class="notice">将为 ${items.length} 条已选用例生成脚本。</div><div class="notice ${currentUi?'':'warning'}"><strong>测试环境：</strong>${currentUi?`${esc(currentUi.name||currentUi.id)} · ${esc(currentUi.entry_url||currentUi.entry||'无固定地址')}`:'尚未配置'} · <a data-nav href="#/projects/${encodeURIComponent(project.project_id)}/auth">环境设置</a></div><input type="hidden" id="script-environment" value="${esc(currentUiId||'')}"><p><strong>${mode==='revise'?'选定旧脚本并说明问题，Agent 将观察、自测和修订。':'Agent 将依据已确认用例与项目环境观察、编写并自测。'}</strong></p>${mode==='revise'?`${revisionSourceTable}<label class="field">问题反馈<textarea id="script-feedback" rows="3" maxlength="6000" placeholder="描述实际问题；原动作与预期保持不变"></textarea></label>`:''}<p class="notice warning"><strong>模型调用与费用：</strong>开始生成或修订可能调用外部模型，并产生多轮模型请求及相应费用。Token 用量与金额上限目前未知，请以模型服务的实际计费为准。</p><div id="script-plan" role="status" aria-live="polite">正在检查准备条件…</div><details class="script-advanced"><summary>高级设置</summary><p id="script-environment-info" class="muted"></p><div id="script-plan-details"></div><p>此操作调用 Coding Agent；不修改原动作与预期。软件版本在运行时另填。每次执行使用独立测试浏览器。</p><label class="backend-check"><input type="checkbox" id="script-skill-profile">使用测试编写规范（实验）</label><label class="field"><span>生成方式</span><select id="script-review-mode"><option value="self-test-v1">自测通过即可运行（默认）</option><option value="static-v1">A：无工具审查</option><option value="dsh-tools-v1">B：受控工具审查（实验）</option></select></label><p class="muted">默认自测通过即可运行；可按需启用独立审查。</p>${mode==='revise'?'<p>修订脚本来源请在主视图明确选择；其他旧候选不会自动代入。</p>':`<div class="table-wrap"><table><thead><tr><th>用例</th><th>版本</th><th>已有脚本（始终保留）</th></tr></thead><tbody>${rows.map((r,i)=>`<tr><td>${esc(r.external_id||r.case_id)}</td><td>v${r.case_version}</td><td data-script-history="${i}">正在检查…</td></tr>`).join('')}</tbody></table></div>`}${rows.length===1?'<label class="field" id="script-demonstration-field" hidden>人工示范（可选）<select id="script-demonstration"><option value="">不使用示范</option></select><small>仅传入已确认的脱敏示范，原用例预期仍是唯一断言来源。</small><details><summary>示范记录身份</summary><code id="script-demonstration-identity"></code></details></label>':''}<p class="notice">失败、取消或超时保留旧脚本、历史结果与媒体；自测通过的脚本可直接运行；正在执行的批次仍使用原脚本。</p></details><p role="alert" id="script-error"></p></div><footer><button class="button" id="script-cancel">取消</button><button class="button" id="script-check">重查</button><button class="button primary" id="script-confirm" disabled>${mode==='regenerate'?'重新生成':mode==='revise'?'修订脚本':'生成脚本'}</button></footer></section></div>`;
     const dialog=root.firstElementChild,$=selector=>dialog.querySelector(selector);
     const updateDemonstrations=()=>{
       const select=$('#script-demonstration');if(!select)return;
@@ -216,7 +235,7 @@ export async function openScriptOperation({project,items,mode,go,onError,initial
         const blocked=plan.items.filter(i=>i.reason);
         const reviewIds=blocked.filter(item=>item.reason==='CASE_CONTENT_NOT_CONFIRMED').map(item=>item.case_id);
         const reviewQuery=new URLSearchParams({status:'PENDING_CONFIRMATION',type:'UI',review:'all',selected:reviewIds.join(','),return:`#/projects/${project.project_id}?prepare=ui&selected=${encodeURIComponent(rows.map(item=>item.case_id).join(','))}`});
-        $('#script-plan').innerHTML=blocked.length?`<p class="notice warning">${blocked.length} 条用例需先处理</p><ul>${blocked.map(i=>`<li>${esc(i.external_id || '用例')}：${esc(reasons[i.reason] || batchReasons[i.reason] || i.reason)}${i.reason==='CASE_CONTENT_NOT_CONFIRMED'?` · <a data-nav href="#/projects/${encodeURIComponent(project.project_id)}/cases/${encodeURIComponent(i.case_id)}?tab=content">核对用例正文</a>`:/ENVIRONMENT|TARGET|AUTH_SESSION|NOT_AUTHORIZED/.test(i.reason)?` · <a data-nav href="#/projects/${encodeURIComponent(project.project_id)}/auth">检查项目环境</a>`:''}</li>`).join('')}</ul>${reviewIds.length?`<p><a class="button" data-nav href="#/projects/${encodeURIComponent(project.project_id)}/cases?${esc(reviewQuery.toString())}">批量核对所选待确认用例</a></p>`:''}`:`<p class="notice">准备就绪，可以开始生成 ${plan.items.length} 条脚本。</p>`;
+        $('#script-plan').innerHTML=blocked.length?`<p class="notice warning">${blocked.length} 条用例需先处理</p><ul>${blocked.map(i=>`<li>${esc(i.external_id || '用例')}：${esc(reasons[i.reason] || batchReasons[i.reason] || i.reason)}${i.reason==='CASE_CONTENT_NOT_CONFIRMED'?` · <a data-nav href="#/projects/${encodeURIComponent(project.project_id)}/cases/${encodeURIComponent(i.case_id)}?tab=content">核对用例正文</a>`:/ENVIRONMENT|TARGET|AUTH_SESSION/.test(i.reason)?` · <a data-nav href="#/projects/${encodeURIComponent(project.project_id)}/auth">检查项目环境</a>`:''}</li>`).join('')}</ul>${reviewIds.length?`<p><a class="button" data-nav href="#/projects/${encodeURIComponent(project.project_id)}/cases?${esc(reviewQuery.toString())}">批量核对所选待确认用例</a></p>`:''}${blocked.some(item=>item.reason==='GENERATION_NOT_AUTHORIZED')?`<p>此处是普通脚本生成入口，与前端测试入口分别检查服务条件。前端用例可前往 <a data-nav href="#/projects/${encodeURIComponent(project.project_id)}/native-dsh">开始前端测试</a>，重新选择用例并检查该入口的条件；能否启动以该入口检查结果为准。</p>`:''}`:`<p class="notice">准备就绪，可以开始生成 ${plan.items.length} 条脚本。</p>`;
         $('#script-plan-details').innerHTML=`<ul>${plan.items.map(i=>`<li>${esc(i.external_id || '用例')} · 用例 v${esc(i.case_version)}${i.limits?` · 最长 ${i.limits.wall_ms/60000} 分钟`:''}</li>`).join('')}</ul>`;
       }catch(e){if(!closed&&dialog.isConnected&&token===sequence){$('#script-error').textContent=reasons[e.message]||e.message;$('#script-plan').textContent='准备检查未完成，修正条件后可重试。';}}
       finally{if(!closed&&dialog.isConnected&&token===sequence){$('#script-check').disabled=false;updateConfirm();}}
@@ -235,9 +254,11 @@ export async function openScriptOperation({project,items,mode,go,onError,initial
       $('#script-environment').value=lockedEnvironments[0];$('#script-environment').disabled=true;
     }else if(envs.environments.length===1)$('#script-environment').value=envs.environments[0].id;
     updateDemonstrations();
-    const close=()=>{if(sending||closed)return;closed=true;controller.abort();sequence++;clearTimeout(timer);document.removeEventListener('keydown',onKey);window.removeEventListener('hashchange',close);dialog.remove();};
-    const onKey=e=>{if(e.key==='Escape')close();};
-    document.addEventListener('keydown',onKey);window.addEventListener('hashchange',close);
+    const dispose=(restoreFocus=true,force=false)=>{if(closed||(sending&&!force))return;closed=true;controller.abort();sequence++;clearTimeout(timer);window.removeEventListener('hashchange',navigated);focus.dispose({restoreFocus});dialog.remove();};
+    const close=()=>dispose();
+    const navigated=()=>dispose(false,true);
+    const focus=bindModalFocus(dialog,{onEscape:close,isBusy:()=>sending,returnFocus:opener});
+    window.addEventListener('hashchange',navigated);
     dialog.querySelectorAll('#script-close,#script-cancel').forEach(el=>el.onclick=close);
     $('#script-check').onclick=()=>schedule();
     $('#script-confirm').onclick=async()=>{
@@ -245,19 +266,20 @@ export async function openScriptOperation({project,items,mode,go,onError,initial
       const input={...payload(),confirm_model_use:true};
       sending=true;const controls=[...dialog.querySelectorAll('button,input,select,textarea')];
       const disabled=controls.map(el=>el.disabled);controls.forEach(el=>{el.disabled=true;});
+      focus.ensureFocus();
       const confirmLabel=$('#script-confirm').textContent;
       $('#script-confirm').textContent='正在启动…';
       $('#script-plan').textContent=`正在提交 ${rows.length} 条用例，等待工作台确认任务已启动…`;
       $('#script-error').textContent='';
       try{
         const v=await api(`/api/case-library/projects/${project.project_id}/script-operations`,post(input));
-        sending=false;close();if(!live())return;
-        if(onStarted)onStarted(v);else openGenerationProgress({project,record:v,isCurrent:live});
+        sending=false;dispose(Boolean(onStarted));if(!live())return;
+        if(onStarted)onStarted(v);else openGenerationProgress({project,record:v,isCurrent:live,returnFocus:opener});
       }catch(error){
-        $('#script-error').textContent=error.message==='BUILD_TASK_ALREADY_ACTIVE'?'工作台正在执行其他任务，本次未启动。任务结束后可直接重试。':reasons[error.message]||error.message;
-        $('#script-plan').textContent='尚未确认本次启动结果，请检查生成记录后再重试。';
+        if(!closed){$('#script-error').textContent=error.message==='BUILD_TASK_ALREADY_ACTIVE'?'工作台正在执行其他任务，本次未启动。任务结束后可直接重试。':reasons[error.message]||error.message;
+        $('#script-plan').textContent='尚未确认本次启动结果，请检查生成记录后再重试。';}
       }finally{
-        sending=false;controls.forEach((el,i)=>{if(el.isConnected)el.disabled=disabled[i];});if(!closed){$('#script-confirm').textContent=confirmLabel;updateConfirm();}
+        sending=false;controls.forEach((el,i)=>{if(el.isConnected)el.disabled=disabled[i];});if(!closed){$('#script-confirm').textContent=confirmLabel;updateConfirm();focus.ensureFocus();}
       }
     };
     schedule();

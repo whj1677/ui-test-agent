@@ -68,16 +68,24 @@ test('loading a zero-event stopped draft keeps Confirm disabled after request cl
   const recording = { demonstration_id: id, case_id: 'case-fixture', case_version: 1,
     environment_id: 'env-fixture', status: 'STOPPED', current_step_index: 0,
     recording_sha256: 'recording-hash', steps, events: [] };
-  let confirmRequests = 0;
+  let confirmRequests = 0, stopRequests = 0, holdRead = false, releaseRead;
   const server = http.createServer(async (request, response) => {
     const pathname = new URL(request.url, 'http://127.0.0.1').pathname;
     const json = value => { response.writeHead(200, { 'content-type': 'application/json' }); response.end(JSON.stringify(value)); };
     if (pathname === '/api/case-library/projects/project-fixture/environment') return json({ revision: 1, ui_environment_id: 'env-fixture', backend_environment_id: null });
     if (pathname === '/api/script-environments') return json({ environments: [{ id: 'env-fixture', name: '本机目标', user_registered_target: true, ready: true, demonstration_ready: true }] });
     if (pathname === base) return json({ recordings: [recording] });
-    if (pathname === `${base}/${id}`) return json(recording);
+    if (pathname === `${base}/${id}`) {
+      if (holdRead) await new Promise(resolve => { releaseRead = resolve; });
+      return json(recording);
+    }
+    if (pathname === `${base}/${id}/control`) {
+      let body = ''; for await (const chunk of request) body += chunk;
+      if (JSON.parse(body).action === 'stop') stopRequests++;
+      return json({ ...recording, status: 'STOPPED' });
+    }
     if (pathname === `${base}/${id}/confirm`) { confirmRequests++; return json(recording); }
-    if (pathname === '/') { response.writeHead(200, { 'content-type': 'text/html' }); response.end('<!doctype html><html><body><div id="modal-root"></div></body></html>'); return; }
+    if (pathname === '/') { response.writeHead(200, { 'content-type': 'text/html' }); response.end('<!doctype html><html><body><button id="opener">人工示范</button><button id="background">更多</button><div id="modal-root"></div></body></html>'); return; }
     const script = { '/web-v2/demonstrations.js': 'demonstrations.js', '/web-v2/api.js': 'api.js', '/web-v2/workflow.js': 'workflow.js' }[pathname];
     if (script) { response.writeHead(200, { 'content-type': 'text/javascript' }); response.end(await fs.readFile(path.join(webRoot, script))); return; }
     response.writeHead(404); response.end();
@@ -87,25 +95,61 @@ test('loading a zero-event stopped draft keeps Confirm disabled after request cl
   try {
     browser = await chromium.launch({ executablePath: process.env.DSH_PROBE_BROWSER_EXECUTABLE || 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe', headless: true });
     const page = await browser.newPage();
-    const openHistory = async () => {
+    const openDialog = async () => {
       await page.goto(`http://127.0.0.1:${server.address().port}/`);
       await page.evaluate(async ({ steps }) => {
         const { openDemonstrationDialog } = await import('/web-v2/demonstrations.js');
+        document.querySelector('#opener').focus();
         await openDemonstrationDialog({ project: { project_id: 'project-fixture' },
           item: { case_id: 'case-fixture', current_version: 1, versions: [{ version: 1, content: { case_type: 'UI', status: 'CONFIRMED', steps } }] } });
       }, { steps });
+      assert.equal(await page.evaluate(() => document.activeElement.id), 'demonstration-close');
+      await page.keyboard.press('Shift+Tab');
+      assert.equal(await page.evaluate(() => document.activeElement.id), 'demonstration-close-footer');
+      await page.keyboard.press('Tab');
+      assert.equal(await page.evaluate(() => document.activeElement.id), 'demonstration-close');
+      await page.evaluate(() => { window.originalDemoDialog = document.querySelector('[role=dialog]'); });
+    };
+    const openHistory = async () => {
+      await openDialog();
       await page.locator('#demonstration-existing').selectOption(id);
       await page.getByRole('button', { name: '查看已有示范' }).click();
+      assert.equal(await page.evaluate(() => document.querySelector('[role=dialog]') === window.originalDemoDialog), true,
+        'redraw retains the focus trap owner');
+      assert.equal(await page.evaluate(() => document.querySelector('[role=dialog]').contains(document.activeElement)), true,
+        'redraw keeps focus in the dialog even when the previous control disappears');
     };
     await openHistory();
     await page.getByText('未记录任何操作，请关闭后重新录制。').waitFor();
     assert.equal(await page.getByRole('button', { name: '确认示范' }).isDisabled(), true);
+    await page.keyboard.press('Escape');
+    assert.equal(await page.locator('[role=dialog]').count(), 0);
+    assert.equal(await page.evaluate(() => document.activeElement.id), 'opener');
     recording.events = [{ event_id: 'event-1', step_index: 0, kind: 'click', locator_hint: { tag: 'button' } }];
     await openHistory();
     assert.equal(await page.getByRole('button', { name: '确认示范' }).isDisabled(), false);
     await page.getByRole('button', { name: '确认示范' }).click();
     await page.getByText('请逐步核对全部原预期；缺少原预期时先修改用例。').waitFor();
     assert.equal(confirmRequests, 0, 'unreviewed expected must not be submitted');
+
+    recording.status = 'PAUSED';
+    await openDialog();
+    holdRead = true;
+    await page.locator('#demonstration-existing').selectOption(id);
+    await page.getByRole('button', { name: '查看已有示范' }).click();
+    for (let i = 0; i < 100 && !releaseRead; i++) await new Promise(resolve => setTimeout(resolve, 10));
+    assert.equal(typeof releaseRead, 'function', 'read is still pending');
+    await page.keyboard.press('Escape');
+    assert.equal(await page.locator('[role=dialog]').count(), 1, 'busy request must finish before close');
+    holdRead = false; releaseRead();
+    await page.locator('[role=dialog]').waitFor({ state: 'detached' });
+    assert.equal(stopRequests, 1, 'queued close stops the active recording using the existing path');
+    assert.equal(await page.evaluate(() => document.activeElement.id), 'opener');
+
+    await openDialog();
+    await page.evaluate(() => { location.hash = '#/destination'; document.querySelector('#background').focus(); });
+    await page.locator('[role=dialog]').waitFor({ state: 'detached' });
+    assert.equal(await page.evaluate(() => document.activeElement.id), 'background', 'route change does not restore focus to old opener');
   } finally {
     await browser?.close();
     await new Promise(resolve => server.close(resolve));

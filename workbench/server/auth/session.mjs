@@ -11,7 +11,12 @@ function scopeKey(scope) {
       !/^[\w-]+$/.test(scope.environment_id || '') || !/^[\w-]+$/.test(scope.role || '')) {
     throw new Error('AUTH_SCOPE_INVALID');
   }
-  return JSON.stringify([scope.project_id, scope.environment_id, scope.role]);
+  const parts = [scope.project_id, scope.environment_id, scope.role];
+  if (scope.account !== undefined) {
+    if (typeof scope.account !== 'string' || !/^[\p{L}\p{N}_.@-]{1,80}$/u.test(scope.account)) throw Error('AUTH_ACCOUNT_INVALID');
+    parts.push(scope.account);
+  }
+  return JSON.stringify(parts);
 }
 
 async function freeLoopbackPort() {
@@ -25,8 +30,9 @@ async function freeLoopbackPort() {
 function publicState(item) {
   return {
     project_id: item.scope.project_id, environment_id: item.scope.environment_id, role: item.scope.role,
+    ...(item.scope.account ? { account: item.scope.account, identity_confirmation: item.status === 'VALID' ? (item.verificationMode === 'browser-page' ? 'MANUAL' : 'VERIFIED') : null } : {}),
     session_version: item.version, status: item.status, account_id: item.identity?.account_id || null,
-    expires_at: item.identity?.expires_at || null, reason: item.reason || null,
+    expires_at: item.identity?.expires_at || null, reason: item.reason || null, checked_at: item.checkedAt || null,
     ...(item.verificationMode === 'browser-page' ? { verification_mode: 'browser-page', account_verified: false, role_verified: false } : {}),
   };
 }
@@ -90,9 +96,15 @@ export class TargetAuthSessions {
       ...(verification_mode === 'browser-page' ? { verification_mode } : {}) }));
   }
 
+  accounts(scope) {
+    this.environment(scope);
+    return [...this.sessions.values()].filter(({ scope: s }) => s.project_id === scope.project_id &&
+      s.environment_id === scope.environment_id && s.role === scope.role && s.account).map(publicState);
+  }
+
   status(scope) {
     const item = this.sessions.get(scopeKey(scope));
-    return item ? publicState(item) : { ...scope, session_version: null, status: 'NOT_LOGGED_IN', account_id: null, expires_at: null, reason: null,
+    return item ? publicState(item) : { ...scope, session_version: null, status: 'NOT_LOGGED_IN', account_id: null, expires_at: null, reason: null, checked_at: null,
       ...(this.environments.get(scope.environment_id)?.verification_mode === 'browser-page' ? { verification_mode: 'browser-page', account_verified: false, role_verified: false } : {}) };
   }
 
@@ -199,7 +211,9 @@ export class TargetAuthSessions {
     const item = this.sessions.get(key);
     if (!item) return this.status(scope);
     const wasValid = item.status === 'VALID';
+    let checked = false;
     const finish = () => {
+      if (checked) item.checkedAt = new Date(this.now()).toISOString();
       if (wasValid && item.status !== 'VALID') this.#notifyInvalid(item, 'identity_check');
       return publicState(item);
     };
@@ -209,6 +223,9 @@ export class TargetAuthSessions {
     }
     if (environment.verification_mode === 'browser-page') {
       if (!confirmLogin && item.status !== 'VALID') return finish();
+      // Passive inspection only examines already-open pages; it does not probe
+      // the protected entry and must not advance its last checked timestamp.
+      checked = !(passive && !confirmLogin);
       const reason = passive && !confirmLogin
         ? await inspectAuthenticatedPages(item.context, environment)
         : await this.browserPageProbe(item.context, environment);
@@ -234,6 +251,7 @@ export class TargetAuthSessions {
       return finish();
     }
     let response;
+    checked = true;
     try {
       // BrowserContext.request shares this context's cookies; the endpoint is
       // explicitly configured as read-only and supplies account and role facts.
@@ -271,6 +289,10 @@ export class TargetAuthSessions {
       item.status = 'IDENTITY_UNVERIFIED'; item.identity = null; item.reason = 'IDENTITY_EVIDENCE_MISSING';
       return finish();
     }
+    if (scope.account && body.account_id !== scope.account) {
+      item.status = 'IDENTITY_CHANGED'; item.identity = null; item.reason = 'ACCOUNT_MISMATCH';
+      return finish();
+    }
     if (body.role !== scope.role) {
       item.status = 'ROLE_MISMATCH'; item.identity = null; item.reason = 'ROLE_MISMATCH';
       return finish();
@@ -294,7 +316,7 @@ export class TargetAuthSessions {
       await item.page.close();
       item.page = await item.context.newPage();
     }
-    return publicState(item);
+    return finish();
   }
 
   async stateForExecution(scope, expectedVersion) {

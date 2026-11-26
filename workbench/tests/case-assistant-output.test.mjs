@@ -17,6 +17,18 @@ const candidate = (type = 'UI', id = '001') => ({ case_id: `draft-${type}-${id}`
     { order: 2, action: '清空查询', expected: '恢复全部设备', source_refs: [{ message_id: 'message-1', quote: '清空查询后恢复全部设备' }] }] });
 const response = (...cases) => ({ reply: '已整理用例，请核对。', questions: [], cases, image_observations: [] });
 
+test('Excel provenance distinguishes the selected original and the readable snapshot identity', async () => {
+  const conversation = context();
+  Object.assign(conversation.sources[0], { reading_method: 'python-local-path', reading: {
+    original_snapshot: { bytes: 1024, sha256: 'b'.repeat(64) }, readable_snapshot: { bytes: 2048, sha256: source.sha256 }, primary_snapshot: 'readable_snapshot' } });
+  const checked = checkAssistantOutput(response(candidate()), conversation);
+  const book = new ExcelJS.Workbook();
+  await book.xlsx.load(await exportAssistantWorkbook({ conversation, turn: checked, caseType: 'UI' }));
+  const notes = JSON.stringify(book.getWorksheet('资料与说明').getSheetValues());
+  assert.match(notes, /引用 SHA256（可读快照）/); assert.match(notes, /原始选中文件快照/); assert.match(notes, /实际解析可读快照/);
+  assert.ok(notes.includes('b'.repeat(64))); assert.ok(notes.includes(source.sha256));
+});
+
 async function importer(t) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'case-assistant-output-'));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
@@ -31,7 +43,8 @@ test('typed Excel roundtrip preserves literal IDs, aligned steps, pending confir
   const conversation = context(), input = response(candidate()), before = JSON.stringify(input);
   const checked = checkAssistantOutput(input, conversation);
   assert.equal(checked.checks.ready_count, 1);
-  assert.equal(checked.checks.status, 'READY_FOR_REVIEW');
+  assert.equal(checked.checks.status, 'NEEDS_CLARIFICATION');
+  assert.equal(checked.checks.semantic_status, 'NOT_REVIEWED');
   assert.equal(JSON.stringify(input), before);
   const bytes = await exportAssistantWorkbook({ conversation, turn: checked, caseType: 'UI' });
   const { manager, project, upload } = await importer(t);
@@ -59,13 +72,13 @@ test('business questions export as editable pending drafts in UI and backend wor
   const turn = checkAssistantOutput(response(candidate(), missing, candidate('BACKEND', 'API-1')), context());
   assert.equal(turn.checks.ready_count, 3);
   assert.equal(turn.checks.pending_count, 0);
-  assert.equal(turn.checks.content_warning_count, 1);
+  assert.equal(turn.checks.content_warning_count, 3);
   assert.deepEqual(turn.checks.by_type.UI, { ready_count: 2, pending_count: 0 });
   const bytes = await exportAssistantWorkbook({ conversation: context(), turn, caseType: 'UI' });
   const workbook = new ExcelJS.Workbook(); await workbook.xlsx.load(bytes);
   assert.equal(workbook.worksheets.length, 2);
   assert.equal(workbook.worksheets[0].rowCount, 3);
-  assert.equal(workbook.worksheets[0].getCell('K3').value, '编号大小写是否敏感？');
+  assert.match(workbook.worksheets[0].getCell('K3').value, /编号大小写是否敏感？/);
   assert.equal(workbook.worksheets[0].getCell('H3').value, '待确认');
   assert.equal(workbook.worksheets[0].getCell('L3').value, '未执行');
   assert.match(JSON.stringify(workbook.worksheets[1].getSheetValues()), /编号大小写是否敏感/);

@@ -94,9 +94,11 @@ test('diagnostic success never establishes or replaces a case result, and formal
   status = 'PASSED'; await invoke('_diag2.spec.mjs', 'diagnostic');
   assert.equal((await f.manager.get(f.p1, task.id)).items[0].status, 'FAILED');
   await invoke('specs\\TC-one.spec.mjs');
-  for (status of ['FAILED', 'CANCELLED']) await invoke('_diag3.spec.mjs', 'diagnostic');
+  status = 'FAILED'; await invoke('_diag3.spec.mjs', 'diagnostic');
+  status = 'CANCELLED'; await assert.rejects(invoke('_diag3.spec.mjs','diagnostic'),/ATTEMPT_LIMIT/);
+  await assert.rejects(invoke('specs/TC-one.spec.mjs'),/ALREADY_PASSED/);
   const current = await f.manager.get(f.p1, task.id);
-  assert.equal(current.items[0].status, 'PASSED'); assert.equal(current.runs.length, 6);
+  assert.equal(current.items[0].status, 'PASSED'); assert.equal(current.runs.length, 5);
   assert.equal(current.runs.filter(run => run.counts_for_case).length, 2);
   control.finish(); await f.manager.completion;
   assert.equal((await f.manager.get(f.p1, task.id)).status, 'COMPLETED');
@@ -146,6 +148,9 @@ test('legacy manifest classification excludes diagnostics and unknown records wi
 });
 
 async function fixture(t, options = {}) {
+  // The manager fixture uses a reserved domain. Keep its reachability probe local and deterministic.
+  const originalFetch = globalThis.fetch;
+  t.mock.method(globalThis, 'fetch', (url, options) => String(url) === 'http://sut.invalid/' ? Promise.resolve(new Response('fixture')) : originalFetch(url, options));
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'native-dsh-manager-'));
   const p1 = `project-${randomUUID()}`, p2 = `project-${randomUUID()}`;
   const projects = new Map([p1, p2].map(project_id => [project_id, { project_id, cases: [caseRow('one'), caseRow('two'), caseRow('backend', 'BACKEND'), caseRow('pending', 'UI', 'PENDING_CONFIRMATION'), caseRow('unknown', 'UNCLASSIFIED')] }]));
@@ -203,14 +208,59 @@ function preparationWithoutNetwork(f) {
   f.manager.browserType = { connectOverCDP: async () => ({ contexts: () => [{ pages: () => [{ url: () => 'about:blank' }] }], close: async () => {} }) };
 }
 
+test('task creation persists frozen environment display facts without changing identity gates', async t => {
+  const f = await fixture(t);
+  f.manager.process = async () => {};
+  f.manager.buildManager.developmentEnvironments[0].name = '创建时环境';
+  const task = await f.manager.create(f.p1, taskInput());
+  await f.manager.completion;
+  f.manager.buildManager.developmentEnvironments[0].name = '配置后续改名';
+  const saved = await f.manager.get(f.p1, task.id);
+  assert.equal(saved.environment_snapshot.name, '创建时环境');
+  assert.equal(saved.environment_snapshot.base_url, 'http://sut.invalid/');
+  assert.equal(saved.environment_snapshot.project_id, f.p1);
+  assert.deepEqual(Object.keys(saved.environment_identity).sort(), ['configuration_sha256', 'environment_id']);
+});
+
+test('environment snapshot stays bound to the original configuration while login check is pending', async t => {
+  const f = await fixture(t);
+  f.manager.process = async () => {};
+  const original = f.manager.buildManager.developmentEnvironments[0];
+  original.name = '原绑定环境';
+  let releaseCheck, reportCheckStarted;
+  const pendingCheck = new Promise(resolve => { releaseCheck = resolve; });
+  const checkStarted = new Promise(resolve => { reportCheckStarted = resolve; });
+  f.manager.buildManager.authSessions.check = async () => {
+    reportCheckStarted();
+    await pendingCheck;
+    return { status: 'VALID', session_version: 'auth-v1' };
+  };
+  const creating = f.manager.create(f.p1, taskInput());
+  await checkStarted;
+  // Simulate both an in-place edit and replacement while the check is awaiting I/O.
+  original.name = '旧对象被修改';
+  original.normal_url = 'http://changed.invalid/';
+  f.manager.buildManager.developmentEnvironments[0] = { ...original, name: '新环境对象' };
+  releaseCheck();
+  const task = await creating;
+  await f.manager.completion;
+  const saved = await f.manager.get(f.p1, task.id);
+  assert.equal(saved.environment_snapshot.name, '原绑定环境');
+  assert.equal(saved.environment_snapshot.base_url, 'http://sut.invalid/');
+  assert.equal(saved.environment_identity.environment_id, 'test-env');
+  assert.equal(saved.environment_identity.configuration_sha256, 'd'.repeat(64));
+});
+
 test('an authorized model task can finish with a blocked registered draft and no execution', async t => {
   const f = await fixture(t); preparationWithoutNetwork(f);
   const task = await f.manager.create(f.p1, taskInput()), control = await f.ready(1);
   await fs.mkdir(path.join(control.workspace, 'specs'), { recursive: true });
   await fs.writeFile(path.join(control.workspace, 'specs/TC-one.spec.mjs'), "throw Error('MUST_NOT_EXECUTE');\n");
   assert.match(control.prompt, /register-draft/);
+  await assert.rejects(f.manager.registerDraft(f.p1, task.id, { request_id: randomUUID(), ...selection('one'), entry: 'specs/TC-one.spec.mjs',
+    draft_status: 'BLOCKED_PRECONDITION', blocker: { code: 'MISSING_AUTHORIZED_TEST_DATA', summary: '缺少授权园区' } }, f.bearer()), /NATIVE_DSH_MISSING_DATA_REQUIRES_FORMAL_ASSERTION/);
   await f.manager.registerDraft(f.p1, task.id, { request_id: randomUUID(), ...selection('one'), entry: 'specs/TC-one.spec.mjs',
-    draft_status: 'BLOCKED_PRECONDITION', blocker: { code: 'MISSING_AUTHORIZED_TEST_DATA', summary: '缺少授权园区' } }, f.bearer());
+    draft_status: 'BLOCKED_PRECONDITION', blocker: { code: 'TARGET_UNAVAILABLE', summary: '被测环境当前不可访问' } }, f.bearer());
   control.finish(); await f.manager.completion;
   const finished = await f.manager.get(f.p1, task.id);
   assert.equal(finished.status, 'BLOCKED'); assert.equal(finished.error, null); assert.equal(finished.runs.length, 0);
@@ -582,4 +632,40 @@ test('public progress, approval lifecycle and observed model metadata persist wi
   assert.deepEqual(persisted.pending_approvals, []); assert.equal(persisted.events.length, 2); assert.equal(persisted.usage.total_tokens, 123);
   assert.equal(persisted.reply, '本轮已记录工具问题，尚未执行用例。'); assert.equal(persisted.status, 'FAILED'); assert.equal(persisted.error, 'NATIVE_DSH_NO_EXECUTION');
   assert.doesNotMatch(JSON.stringify(persisted), /DO_NOT_PERSIST/); assert.equal(f.executions.length, 0);
+});
+
+
+test('finish receipt closes mixed results without cancelling the task and validates batch scope and facts', async t => {
+  const f = await fixture(t,{execute:async()=>({status:'FAILED',error:'EXPECTED_BUSINESS_DIFFERENCE',artifacts:[]})});
+  preparationWithoutNetwork(f);
+  const task = await f.manager.create(f.p1,taskInput()),control=await f.ready(1);
+  assert.equal(task.timeout_minutes,undefined);
+  await assert.rejects(f.manager.finishBatch(f.p1,task.id,{batch_number:1},'Bearer bad'),/NOT_AUTHORIZED/);
+  await assert.rejects(f.manager.finishBatch(f.p1,task.id,{batch_number:2},f.bearer()),/BATCH_CHANGED/);
+  await assert.rejects(f.manager.finishBatch(f.p1,task.id,{batch_number:1},f.bearer()),/BATCH_INCOMPLETE/);
+  await f.manager.executeRequest(f.p1,task.id,{request_id:'finish-failed-run',case_id:'one',entry:'specs/TC-one.spec.mjs'},f.bearer());
+  await assert.rejects(f.manager.finishBatch(f.p1,task.id,{batch_number:1},f.bearer()),/PAGE_FACTS_REQUIRED/);
+  await fs.writeFile(path.join(task.workspace,'page-facts.md'),'Verified location; business failure retained.');
+  const receipt=await f.manager.finishBatch(f.p1,task.id,{batch_number:1},f.bearer());
+  assert.equal(receipt.operation,'BATCH_FINISHED');assert.equal(receipt.items[0].status,'FAILED');
+  assert.equal(control.completionSignal.aborted,true);assert.equal(control.signal.aborted,false);
+  assert.deepEqual(await f.manager.finishBatch(f.p1,task.id,{batch_number:1},f.bearer()),receipt);
+  await assert.rejects(f.manager.executeRequest(f.p1,task.id,{request_id:'run-after-finish',case_id:'one',entry:'specs/TC-one.spec.mjs'},f.bearer()),/BATCH_CLOSED/);
+  assert.ok(f.manager.active,'receipt alone does not release lock');
+  control.finish({stop_confirmed:true});await f.manager.completion;
+  const saved=await f.manager.get(f.p1,task.id);assert.equal(saved.status,'PARTIAL');assert.equal(saved.items[0].status,'FAILED');
+  assert.equal(saved.completion_receipts.length,1);assert.equal(f.manager.active,null);
+  const artifact=await f.manager.artifact(f.p1,task.id,receipt.artifact.id);
+  assert.equal(await fs.readFile(path.join(artifact.root,artifact.media.relative_path),'utf8'),'Verified location; business failure retained.');
+});
+
+test('repair attempts are bounded and idempotent retries do not consume another attempt',async t=>{
+  const f=await fixture(t,{execute:async()=>({status:'FAILED',artifacts:[]})});preparationWithoutNetwork(f);
+  const task=await f.manager.create(f.p1,taskInput()),control=await f.ready(1);
+  const input={request_id:'idempotent-repair-run',case_id:'one',entry:'specs/TC-one.spec.mjs'};
+  const run=await f.manager.executeRequest(f.p1,task.id,input,f.bearer());
+  assert.equal((await f.manager.executeRequest(f.p1,task.id,input,f.bearer())).id,run.id);
+  for(let i=0;i<2;i++)await f.manager.executeRequest(f.p1,task.id,{...input,request_id:'bounded-repair-'+i},f.bearer());
+  await assert.rejects(f.manager.executeRequest(f.p1,task.id,{...input,request_id:'bounded-repair-over'},f.bearer()),/ATTEMPT_LIMIT/);
+  assert.equal(f.executions.length,3);control.finish();await f.manager.completion;
 });

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { nativeDshRoute } from '../server/native-dsh/routes.mjs';
-import { nativeDshCaseItems, nativeDshTaskInput, nativeDshTaskHtml, nativeDshArtifactUrl, renderNativeDsh,
+import { nativeDshCaseItems, nativeDshTaskInput, nativeDshTaskHtml, nativeDshArtifactUrl, renderNativeDsh, nativeDshResultSummary,
   nativeDshPublicEvents, nativeDshProcessHtml, nativeDshRevisionCount, nativeDshHistoryFingerprint, updateNativeDshProcess } from '../web-v2/native-dsh.js';
 
 const row = (id, type = 'UI', status = 'CONFIRMED') => ({ case_id: id, current_version: 2, versions: [
@@ -17,14 +17,56 @@ test('one full submission accepts more than 20 cases and keeps the total time li
   assert.throws(() => nativeDshTaskInput({ items: extra, selected: new Set(extra.map(i => i.case_id)), environmentId: 'env' }), /200/);
 });
 
-test('login preparation blocks start, offers direct recovery, and all-start submits a single full scope', async () => {
+test('delayed initial preparation shows loading, reports failures, and recovers after retry',async()=>{
+  const previous={document:globalThis.document,fetch:globalThis.fetch};
+  try {for(const outcome of ['success','failure']){
+    const dom=fakeDom(),testProject={...project,project_id:`loading-${outcome}`},posts=[];let release,hold=true,fail=outcome==='failure',dispose;
+    const gate=new Promise(resolve=>{release=resolve;});globalThis.document=dom.document;
+    globalThis.fetch=async(url,options={})=>{
+      if(options.method==='POST')posts.push(url);
+      if(hold)await gate;
+      if(fail&&url.endsWith('/environment'))throw Error('offline');
+      return {ok:true,status:200,json:async()=>url.endsWith('/environment')?{ui_environment_id:'env',ui:{id:'env',name:'合成环境'}}:{available:true,tasks:[]}};
+    };
+    const opening=renderNativeDsh({project:testProject,query:new URLSearchParams('selected=one'),showPage(){}});
+    try{
+      await new Promise(resolve=>setImmediate(resolve));
+      assert.match(dom.node('#native-ready').textContent,/正在读取.*检查/);assert.match(dom.node('#native-environment').textContent,/正在读取/);assert.match(dom.node('#native-session').textContent,/正在读取/);assert.match(dom.node('#native-submit-review').textContent,/测试环境：正在读取/);assert.equal(dom.node('#native-start').disabled,true);
+      hold=false;release();dispose=await opening;
+      if(fail){
+        assert.match(dom.node('#native-ready').textContent,/读取失败/);assert.match(dom.node('#native-environment').textContent,/未取得/);assert.match(dom.node('#native-session').textContent,/读取失败/);assert.match(dom.node('#native-submit-review').textContent,/测试环境：状态未取得/);confirmSelection(dom);assert.equal(dom.node('#native-start').disabled,true);
+        fail=false;dom.node('#native-refresh').onclick();await new Promise(resolve=>setImmediate(resolve));
+      }
+      assert.match(dom.node('#native-ready').textContent,/准备就绪/);assert.match(dom.node('#native-environment').textContent,/合成环境/);confirmSelection(dom);assert.equal(dom.node('#native-start').disabled,false);assert.deepEqual(posts,[]);
+    }finally{hold=false;release();dispose?.();}
+  }}finally{Object.assign(globalThis,previous);}
+});
+
+test('readiness distinguishes an invalid selected case from available execution conditions',async()=>{
+  const previous={document:globalThis.document,fetch:globalThis.fetch},dom=fakeDom(),posts=[];let dispose;
+  globalThis.document=dom.document;
+  globalThis.fetch=async(url,options={})=>{if(options.method==='POST')posts.push(url);return {ok:true,status:200,json:async()=>url.endsWith('/environment')?{ui_environment_id:'env',ui:{id:'env'}}:{available:true,tasks:[]}};};
+  try{
+    dispose=await renderNativeDsh({project,query:new URLSearchParams('selected=one,unknown'),showPage(){}});
+    assert.match(dom.node('#native-ready').textContent,/环境和执行器已就绪.*所选 2 条中有 1 条不符合条件.*暂不能提交/);
+    assert.equal(dom.node('#native-start').disabled,true);assert.equal(dom.node('#native-submit-confirm').disabled,true);
+    await dom.node('#native-start').onclick();assert.deepEqual(posts,[]);
+    dom.node('#native-select-all').onclick();assert.match(dom.node('#native-ready').textContent,/准备就绪.*当前勾选 2 条/);
+    dom.node('#native-select-none').onclick();
+    assert.match(dom.node('#native-ready').textContent,/环境和执行器已就绪.*候选 2 条用例.*当前勾选 0 条.*请先选择本次测试范围/);
+    assert.equal(dom.node('#native-start').disabled,true);
+    assert.equal(dom.node('#native-submit-confirm').disabled,true);
+  }finally{dispose?.();Object.assign(globalThis,previous);}
+});
+
+test('login preparation blocks start, offers direct recovery, and confirmed all selection submits a single full scope', async () => {
   const previous = { document: globalThis.document, fetch: globalThis.fetch }, dom = fakeDom(), posts = [];
   const full = { ...project, cases: Array.from({ length: 41 }, (_, i) => row(`all-${i}`)) };
   let loggedIn = false, html, dispose;
   globalThis.document = dom.document;
   globalThis.fetch = async (url, options = {}) => {
     let value = url.endsWith('/environment') ? { ui_environment_id: 'env', ui: { id: 'env', auth_required: true, auth_role: 'tester' } }
-      : url.includes('/auth?') ? { session: { status: loggedIn ? 'VALID' : 'NOT_LOGGED_IN' } } : { available: true, tasks: [] };
+      : url.includes('/auth?') ? { session: { project_id:full.project_id,environment_id:'env',role:'tester',status: loggedIn ? 'VALID' : 'NOT_LOGGED_IN' } } : { available: true, tasks: [] };
     if (options.method === 'POST') {
       posts.push({ url, input: JSON.parse(options.body) });
       if (url.endsWith('/auth/check')) loggedIn = true;
@@ -37,20 +79,164 @@ test('login preparation blocks start, offers direct recovery, and all-start subm
     assert.equal(dom.node('#native-start-all').disabled, true); assert.equal(dom.node('#native-login-open').hidden, false);
     await dom.node('#native-start-all').onclick(); assert.equal(posts.length, 0);
     await dom.node('#native-login-check').onclick(); assert.equal(dom.node('#native-start-all').disabled, false);
-    await dom.node('#native-start-all').onclick();
+    dom.node('#native-select-all').onclick();confirmSelection(dom);
+    await dom.node('#native-start').onclick();
     const tasks = posts.filter(p => p.url.endsWith('/tasks')); assert.equal(tasks.length, 1); assert.equal(tasks[0].input.items.length, 41);
-    assert.ok(html.indexOf('id="native-start"') < html.indexOf('data-native-case='));
+    assert.ok(html.indexOf('id="native-start"') > html.indexOf('data-native-case='), '主操作应在范围和执行设置之后');
+    assert.match(html, /id="native-start-all" disabled hidden/, '全部开始只保留兼容逻辑，不再显示重复主按钮');
     assert.match(html, /<details class="panel"><summary>历史任务与故障诊断/); assert.doesNotMatch(html, /本项目任务与证据/);
   } finally { dispose?.(); Object.assign(globalThis, previous); }
+});
+
+test('a valid login result from another project, environment or role cannot unlock this project', async () => {
+  const previous = { document: globalThis.document, fetch: globalThis.fetch };
+  try { for (const field of ['project_id', 'environment_id', 'role']) {
+    const dom = fakeDom(), session = { project_id: project.project_id, environment_id: 'env', role: 'tester', status: 'VALID' };
+    session[field] = 'different';
+    globalThis.document = dom.document;
+    globalThis.fetch = async url => ({ ok: true, status: 200, json: async () =>
+      url.endsWith('/environment') ? { ui_environment_id: 'env', ui: { id: 'env', auth_required: true, auth_role: 'tester' } }
+        : url.includes('/auth?') ? { session } : { available: true, tasks: [] } });
+    let dispose;
+    try {
+      dispose = await renderNativeDsh({ project, query: new URLSearchParams('selected=one'), showPage() {} });
+      assert.equal(dom.node('#native-start').disabled, true, `mismatched ${field} must not permit generation`);
+      assert.equal(dom.node('#native-login-open').hidden, false);
+    } finally { dispose?.(); }
+  } } finally { Object.assign(globalThis, previous); }
+});
+
+test('expired and malformed login expiry cannot unlock a confirmed submission', async () => {
+  const previous = { document:globalThis.document, fetch:globalThis.fetch };
+  try { for(const expires_at of ['2020-01-01T00:00:00Z','not-a-time','2099-01-01T00:00:00','2099-02-31T00:00:00Z']) {
+    const dom=fakeDom();let posts=0,dispose;
+    globalThis.document=dom.document;
+    globalThis.fetch=async(url,options={})=>{if(options.method==='POST')posts++;return {ok:true,status:200,json:async()=>url.endsWith('/environment')
+      ? {ui_environment_id:'env',ui:{id:'env',auth_required:true,auth_role:'tester'}}
+      : url.includes('/auth?')?{session:{project_id:project.project_id,environment_id:'env',role:'tester',status:'VALID',expires_at}}
+      : {available:true,tasks:[]}};};
+    try {dispose=await renderNativeDsh({project,query:new URLSearchParams('selected=one'),showPage(){}});
+      confirmSelection(dom);assert.equal(dom.node('#native-start').disabled,true);await dom.node('#native-start').onclick();assert.equal(posts,0);
+    } finally {dispose?.();}
+  }} finally {Object.assign(globalThis,previous);}
+});
+
+test('old login response cannot unlock a newly selected saved environment', async () => {
+  const previous={document:globalThis.document,fetch:globalThis.fetch},dom=fakeDom();let current='env-a',hold=false,release,started,dispose;
+  const waiting=new Promise(resolve=>{started=resolve;});globalThis.document=dom.document;
+  globalThis.fetch=async(url,options={})=>{
+    if(options.method==='POST')assert.fail('refresh must never submit a task');
+    if(url.endsWith('/environment'))return {ok:true,status:200,json:async()=>({ui_environment_id:current,ui:{id:current,name:current,auth_required:true,auth_role:'tester'}})};
+    if(url.includes('/auth?')){
+      const id=new URL(url,'http://localhost').searchParams.get('environment_id');
+      if(hold&&id==='env-a'){hold=false;started();await new Promise(resolve=>{release=resolve;});}
+      return {ok:true,status:200,json:async()=>({session:{project_id:project.project_id,environment_id:id,role:'tester',status:id==='env-a'?'VALID':'NOT_LOGGED_IN'}})};
+    }
+    return {ok:true,status:200,json:async()=>({available:true,tasks:[]})};
+  };
+  try {
+    dispose=await renderNativeDsh({project,query:new URLSearchParams('selected=one'),showPage(){}});confirmSelection(dom);
+    assert.equal(dom.node('#native-start').disabled,false);
+    hold=true;dom.node('#native-refresh').onclick();await waiting;
+    current='env-b';dom.node('#native-refresh').onclick();release();
+    for(let i=0;i<30&&!dom.node('#native-environment').textContent.includes('env-b');i++)await new Promise(resolve=>setImmediate(resolve));
+    assert.match(dom.node('#native-environment').textContent,/env-b/);
+    assert.equal(dom.node('#native-start').disabled,true);
+    assert.equal(dom.node('#native-submit-confirm').checked,false);
+  } finally {release?.();dispose?.();Object.assign(globalThis,previous);}
+});
+
+test('changing review scope or mode clears consent; cancelling or double clicking never creates an extra task', async () => {
+  const previous={document:globalThis.document,fetch:globalThis.fetch},dom=fakeDom(),posts=[];
+  let release,dispose;
+  const pending=new Promise(resolve=>{release=resolve;});globalThis.document=dom.document;
+  globalThis.fetch=async(url,options={})=>{
+    if(options.method==='POST'&&url.endsWith('/tasks')){posts.push(JSON.parse(options.body));await pending;return {ok:true,status:202,json:async()=>({id:'task',status:'RUNNING',items:posts[0].items,runs:[]})};}
+    return {ok:true,status:200,json:async()=>url.endsWith('/environment')?{ui_environment_id:'env',ui:{id:'env',name:'合成'}}:{available:true,tasks:[]}};
+  };
+  try {
+    let html='';dispose=await renderNativeDsh({project,query:new URLSearchParams('selected=one'),showPage:value=>{html=value;}});
+    assert.match(html,/外部模型.*多轮.*费用.*(?:未知|上限)/);assert.equal(posts.length,0);
+    confirmSelection(dom);dom.cases[1].checked=true;dom.cases[1].onchange();
+    assert.equal(dom.node('#native-submit-confirm').checked,false);await dom.node('#native-start').onclick();assert.equal(posts.length,0);
+    confirmSelection(dom);dom.node('#native-execution-mode').value='FOREGROUND';dom.node('#native-execution-mode').onchange();
+    assert.equal(dom.node('#native-submit-confirm').checked,false);confirmSelection(dom);
+    dom.node('#native-submit-confirm').checked=false;dom.node('#native-submit-confirm').onchange();await dom.node('#native-start').onclick();assert.equal(posts.length,0);
+    confirmSelection(dom);const first=dom.node('#native-start').onclick();await dom.node('#native-start').onclick();assert.equal(posts.length,1);
+    assert.deepEqual(posts[0].items.map(item=>item.case_id),['one','two']);assert.equal(posts[0].execution_mode,'FOREGROUND');
+    release();await first;
+  } finally {release();dispose?.();Object.assign(globalThis,previous);}
+});
+
+test('task summary reports recorded formal results and evidence with unknowns instead of claiming verified success',()=>{
+  const summary=nativeDshResultSummary({items:[{case_id:'a'},{case_id:'b'},{case_id:'c'}],runs:[
+    {case_id:'a',purpose:'case',counts_for_case:true,status:'PASSED',evidence_status:'INCOMPLETE'},
+    {case_id:'b',purpose:'diagnostic',counts_for_case:false,status:'PASSED',evidence_status:'COMPLETE'},
+    {case_id:'c',purpose:'case',counts_for_case:true,status:'FAILED'},
+  ]});
+  assert.match(summary,/记录的执行结果/);assert.match(summary,/通过 1 条/);assert.match(summary,/失败 1 条/);assert.match(summary,/结果未取得 1 条/);
+  assert.match(summary,/记录的证据状态/);assert.match(summary,/不完整 1 条/);assert.match(summary,/未取得 2 条/);assert.match(summary,/查看测试记录/);
+});
+
+test('a later unclassified attempt blocks an older pass without treating known diagnostics as case failures',()=>{
+  const base={case_id:'a',purpose:'case',counts_for_case:true,status:'PASSED',evidence_status:'COMPLETE'};
+  const unknown={case_id:'a',purpose:'unclassified',counts_for_case:false,status:'ERROR',evidence_status:'INCOMPLETE'};
+  const summary=runs=>nativeDshResultSummary({items:[{case_id:'a'}],runs});
+  const blocked=summary([base,unknown]);
+  assert.doesNotMatch(blocked,/通过\s*1\s*条/);
+  assert.match(blocked,/未核验|未分类|不完整|待核实|未取得/);
+  assert.match(summary([unknown,base]),/通过\s*1\s*条/);
+  assert.match(summary([base,{...unknown,purpose:'diagnostic'}]),/通过\s*1\s*条/);
+  assert.doesNotMatch(summary([base,unknown]),/失败\s*1\s*条/, 'unknown intent cannot be asserted as a business failure');
+  assert.match(summary([{...base,finished_at:'2026-10-31T10:00:00Z'},{...unknown,finished_at:'2026-10-31T09:00:00Z'}]),/通过\s*1\s*条/,'complete timestamps determine order even if append order differs');
+  assert.doesNotMatch(summary([{...base,finished_at:'2026-10-31T10:00:00Z'},unknown]),/通过\s*1\s*条/,'missing timestamps keep append order rather than inventing one');
+  const unverifiedComplete=summary([base,{...unknown,evidence_status:'COMPLETE'}]);
+  assert.doesNotMatch(unverifiedComplete,/证据状态：完整\s*1\s*条/,'an unclassified record cannot establish verified complete evidence');
+  assert.match(unverifiedComplete,/待核验|未核验|待核实/);
+  assert.match(summary([{...unknown,started_at:'2026-10-31T11:00:00Z',finished_at:'2026-10-31T09:00:00Z'},{...base,started_at:'2026-10-31T08:00:00Z',finished_at:'2026-10-31T10:00:00Z'}]),/通过\s*1\s*条/,'finished time takes priority over started time');
+});
+
+test('registration mode rejects multiple cases before consent and cannot submit',async()=>{
+  const previous={document:globalThis.document,fetch:globalThis.fetch},dom=fakeDom(),posts=[];let dispose;
+  globalThis.document=dom.document;
+  globalThis.fetch=async(url,options={})=>{if(options.method==='POST')posts.push(url);return {ok:true,status:200,json:async()=>url.endsWith('/environment')?{}:{available:true,tasks:[]}};};
+  try{
+    dispose=await renderNativeDsh({project,query:new URLSearchParams('selected=one,two'),showPage(){}});
+    dom.node('#native-task-kind').value='REGISTER_EXISTING_DRAFT';dom.node('#native-task-kind').onchange();
+    assert.equal(dom.node('#native-start').disabled,true);
+    assert.match([dom.node('#native-submit-review').textContent,dom.node('#native-mode-description').textContent,dom.node('#native-error').textContent].join(' '),/每次.*一条|只能.*一条|只.*1\s*条/);
+    confirmSelection(dom);
+    assert.equal(dom.node('#native-start').disabled,true,'consent must not enable invalid scope');
+    await dom.node('#native-start').onclick();assert.deepEqual(posts,[]);
+  }finally{dispose?.();Object.assign(globalThis,previous);}
+});
+
+test('process timestamps in a different local timezone identify their timezone',()=>{
+  const old=process.env.TZ;process.env.TZ='America/Los_Angeles';
+  try{
+    const html=nativeDshProcessHtml({status:'COMPLETED',events:[{type:'progress',at:'2026-10-31T02:10:00Z',summary:'真实过程'}]});
+    const displayed=html.match(/<time[^>]*>([^<]+)<\/time>/)?.[1]||'';
+    assert.match(displayed,/北京时间|UTC|GMT|本地时间|时区/i);
+    if(/北京时间/.test(displayed))assert.match(displayed,/10:10/);
+    const unzoned=nativeDshProcessHtml({status:'COMPLETED',events:[{type:'progress',at:'2026-10-31T10:10:00',summary:'无时区'}]});
+    assert.match(unzoned,/时区未记录|时间未提供|时间无效/);
+  }finally{if(old===undefined)delete process.env.TZ;else process.env.TZ=old;}
+});
+
+test('task time preserves unzoned values and rejects impossible dates instead of normalizing them',()=>{
+  const render=created_at=>nativeDshTaskHtml({id:'task',created_at,status:'COMPLETED',items:[],runs:[]},'p');
+  assert.match(render('2026-10-31T10:00:00'),/2026-10-31T10:00:00（时区未记录）/);
+  const invalid=render('2026-02-31T00:00:00Z');assert.match(invalid,/2026-02-31T00:00:00Z（时间无效）/);assert.doesNotMatch(invalid,/2026\/03/);
 });
 
 test('native selection freezes only selected confirmed UI versions, not older or unclassified cases', () => {
   const items = nativeDshCaseItems(project);
   assert.deepEqual(items.map(item => item.case_id), ['one', 'two']);
-  const input = nativeDshTaskInput({ items, selected: new Set(['two', 'backend']), environmentId: 'env', requestId: 'request' });
-  assert.deepEqual(input, { request_id: 'request', environment_id: 'env', allow_model: true, allow_execution: true, timeout_minutes: 30,
+  const input = nativeDshTaskInput({ items, selected: new Set(['two']), environmentId: 'env', requestId: 'request' });
+  assert.deepEqual(input, { request_id: 'request', environment_id: 'env', allow_model: true, allow_execution: true, execution_mode:'BACKGROUND',
     items: [{ case_id: 'two', case_version: 2, content_sha256: 'b'.repeat(64) }] });
-  for (const timeoutMinutes of [0, 121, NaN, 1.5]) assert.throws(() => nativeDshTaskInput({ items, selected: new Set(['one']), environmentId: 'env', requestId: 'r', timeoutMinutes }), /时间上限/);
+  assert.throws(() => nativeDshTaskInput({items,selected:new Set(['two','backend']),environmentId:'env'}), /不是已确认/);
+  assert.equal('timeout_minutes' in input,false);
   assert.throws(() => nativeDshTaskInput({ items, selected: new Set(), environmentId: 'env', requestId: 'r' }), /至少选择/);
 });
 
@@ -106,7 +292,8 @@ test('native page can explicitly submit registration only without environment or
     dispose = await renderNativeDsh({ project, query: new URLSearchParams('selected=one'), showPage() {} });
     assert.equal(dom.node('#native-start').disabled, true); assert.equal(submitted.length, 0);
     dom.node('#native-task-kind').value = 'REGISTER_EXISTING_DRAFT'; dom.node('#native-task-kind').onchange();
-    assert.equal(dom.node('#native-start').disabled, false); assert.match(dom.node('#native-mode-description').textContent, /不登录、不访问测试目标/);
+    assert.equal(dom.node('#native-start').disabled, true); assert.match(dom.node('#native-mode-description').textContent, /不登录、不访问测试目标/);
+    assert.match(dom.node('#native-start-note').textContent,/调用外部模型.*多轮.*费用/);confirmSelection(dom);
     await dom.node('#native-start').onclick();
     assert.equal(submitted.length, 1); assert.equal(submitted[0].kind, 'REGISTER_EXISTING_DRAFT'); assert.equal(submitted[0].allow_execution, false);
     assert.match(dom.node('#native-history').innerHTML, /登记完成 · 未运行/);
@@ -400,6 +587,9 @@ function fakeDom() {
   };
   return { node, cases, document: { querySelector: node, querySelectorAll: selector => selector === '[data-native-case]' ? cases : selector === '[data-native-stop]' ? [...node('#native-history').querySelectorAll(selector), ...node('#native-current').querySelectorAll(selector)] : [] } };
 }
+function confirmSelection(dom) {
+  const checkbox=dom.node('#native-submit-confirm');checkbox.checked=true;checkbox.onchange();
+}
 
 test('session button opens only a stored session and remains available without target login or selected cases', async () => {
   const previous = { document: globalThis.document, fetch: globalThis.fetch, window: globalThis.window, URL: globalThis.URL };
@@ -484,13 +674,14 @@ test('separate selections preserve retry identity, active progress, failure evid
   };
   let dispose, pageHtml;
   try {
-    dispose = await renderNativeDsh({ project, query: new URLSearchParams('selected=one,backend'), showPage(value) { pageHtml = value; } });
+    dispose = await renderNativeDsh({ project, query: new URLSearchParams('selected=one'), showPage(value) { pageHtml = value; } });
     assert.equal(submitted.length, 0, 'opening the page must never start a model');
-    assert.equal(dom.node('#native-start').disabled, false);
+    assert.equal(dom.node('#native-start').disabled, true);
     assert.match(pageHtml, /<textarea id="native-revision-notes"[^>]*maxlength="8000"/);
     dom.node('#native-revision-notes').value = '补齐原测试数据\n保留失败证据';
+    dom.node('#native-revision-notes').oninput();confirmSelection(dom);
     await dom.node('#native-start').onclick();
-    assert.match(dom.node('#native-error').textContent, /暂时无法连接/);
+    assert.match(dom.node('#native-error').textContent, /提交结果尚未确认/);
     assert.equal(dom.node('#native-revision-notes').value, '补齐原测试数据\n保留失败证据', 'failed submission must preserve the revision draft');
     assert.equal(dom.node('#native-revision-notes').disabled, false);
     assert.equal(submitted[0].revision_notes, '补齐原测试数据\n保留失败证据');
@@ -501,14 +692,16 @@ test('separate selections preserve retry identity, active progress, failure evid
     assert.equal(dom.node('#native-revision-notes').disabled, true);
     resolveCreate(); await pending; deferCreate = null;
     assert.equal(submitted[1].request_id, firstRequest, 'an ambiguous network retry must retain request identity');
-    assert.equal(dom.node('#native-start').disabled, true); assert.equal(dom.cases[0].checked, false);
+    assert.equal(dom.node('#native-start').disabled, true); assert.equal(dom.cases[0].checked, true);
     assert.equal(dom.node('#native-revision-notes').value, '', 'accepted task clears the revision draft');
     assert.equal(dom.node('#native-revision-notes').disabled, false);
     assert.match(dom.node('#native-current').innerHTML, /补齐原测试数据\n保留失败证据/);
     await dom.node('stop:task-1').onclick();
     assert.match(dom.node('#native-history').innerHTML, /locator failed/); assert.match(dom.node('#native-history').innerHTML, /files\/failed-image/);
     assert.equal(submitted.length, 2, 'stopping must never start another batch');
+    dom.node('#native-select-none').onclick();
     dom.cases[1].checked = true; dom.cases[1].onchange();
+    confirmSelection(dom);
     await dom.node('#native-start').onclick();
     assert.notEqual(submitted[2].request_id, firstRequest); assert.deepEqual(submitted[2].items.map(item => item.case_id), ['two']);
     assert.equal(Object.hasOwn(submitted[2], 'revision_notes'), false, 'a new blank batch must not inherit the previous notes');
@@ -518,12 +711,16 @@ test('separate selections preserve retry identity, active progress, failure evid
   } finally { dispose?.(); Object.assign(globalThis, previous); }
 });
 
-test('changing only revision notes creates a new request identity after a failed submission', async () => {
+test('an unknown submission blocks changed notes until the same request identity is resolved', async () => {
   const previous = { document: globalThis.document, fetch: globalThis.fetch };
   const dom = fakeDom(), submitted = [];
   globalThis.document = dom.document;
   globalThis.fetch = async (url, options = {}) => {
-    if (options.method === 'POST') { submitted.push(JSON.parse(options.body)); throw Error('connection interrupted'); }
+    if (options.method === 'POST') {
+      submitted.push(JSON.parse(options.body));
+      if(submitted.length===2)return {ok:false,status:409,json:async()=>({error:'NATIVE_DSH_BUSY'})};
+      throw Error('connection interrupted');
+    }
     return { ok: true, status: 200, json: async () => url.endsWith('/environment')
       ? { ui_environment_id: 'env', ui: { id: 'env' } }
       : { available: true, tasks: [] } };
@@ -532,14 +729,16 @@ test('changing only revision notes creates a new request identity after a failed
   try {
     dispose = await renderNativeDsh({ project, query: new URLSearchParams('selected=one'), showPage() {} });
     dom.node('#native-revision-notes').value = '先核对月份';
+    dom.node('#native-revision-notes').oninput();confirmSelection(dom);
     await dom.node('#native-start').onclick();
     await dom.node('#native-start').onclick();
     assert.equal(submitted[1].request_id, submitted[0].request_id);
     dom.node('#native-revision-notes').value = '先核对月份\n再补齐电价';
+    dom.node('#native-revision-notes').oninput();assert.equal(dom.node('#native-submit-confirm').checked,false);confirmSelection(dom);
     await dom.node('#native-start').onclick();
-    assert.notEqual(submitted[2].request_id, submitted[1].request_id);
-    assert.deepEqual(submitted[2].items, submitted[1].items);
-    assert.equal(submitted[2].revision_notes, '先核对月份\n再补齐电价');
+    assert.equal(submitted.length,2);assert.match(dom.node('#native-error').textContent,/上次提交结果尚未确认/);
+    dom.node('#native-revision-notes').value = '先核对月份';dom.node('#native-revision-notes').oninput();confirmSelection(dom);
+    await dom.node('#native-start').onclick();assert.equal(submitted[2].request_id,submitted[1].request_id);
     assert.equal(submitted[0].revision_notes, '先核对月份');
     assert.equal(dom.node('#native-revision-notes').value, submitted[2].revision_notes);
     assert.equal(dom.node('#native-revision-notes').disabled, false);
@@ -574,4 +773,25 @@ test('frozen reruns never masquerade as model generation or missing DSH tool tel
   const process=nativeDshProcessHtml(task),html=nativeDshTaskHtml(task,'p');
   assert.match(process,/模型调用 0/);assert.doesNotMatch(process,/旧记录未完整采集|脚本修订后自测|尚未收到过程记录/);
   assert.match(html,/原脚本复跑（无模型）/);assert.doesNotMatch(html,/生成期自测/);
+});
+
+test('recent task opens its exact native task and launch copy separates counts, model use and text limits',async()=>{
+ const previous={document:globalThis.document,fetch:globalThis.fetch},dom=fakeDom();let pageHtml='',dispose;
+ globalThis.document=dom.document;
+ globalThis.fetch=async url=>({ok:true,status:200,json:async()=>url.endsWith('/environment')?{ui_environment_id:'env',ui:{id:'env'}}:{available:true,tasks:[
+   {id:'recent-task',created_at:'2026-10-31T10:00:00Z',status:'COMPLETED',items:[{case_id:'one'}],runs:[{case_id:'one',purpose:'diagnostic',counts_for_case:false,status:'PASSED',evidence_status:'COMPLETE'}]},
+   {id:'old-task',created_at:'2026-10-30T10:00:00Z',status:'COMPLETED',items:[{case_id:'one'}],runs:[{case_id:'one',purpose:'case',counts_for_case:true,status:'PASSED',evidence_status:'COMPLETE'}]},
+ ]}});
+ try{
+  dispose=await renderNativeDsh({project,query:new URLSearchParams('selected=one'),showPage:value=>{pageHtml=value;}});
+  assert.match(dom.node('#native-current').innerHTML,/batches\?native_task=recent-task/);
+  assert.match(dom.node('#native-current').innerHTML,/记录的执行结果：结果未取得 1 条/);
+  assert.match(dom.node('#native-current').innerHTML,/记录的证据状态：未取得 1 条/);
+  assert.doesNotMatch(dom.node('#native-current').innerHTML,/通过 1 条|完整 1 条/);
+  assert.match(dom.node('#native-selection-count').textContent,/符合条件 2 条 · 本次所选 1 条/);
+  assert.match(dom.node('#native-start-note').textContent,/调用外部模型.*多轮.*费用.*已配置的测试环境/);
+  assert.match(pageHtml,/修订说明最多 8000 字符/);assert.match(pageHtml,/任务运行上限由实际任务配置与执行状态决定/);assert.doesNotMatch(pageHtml,/达到上限会停止/);
+  dom.node('#native-task-kind').value='REGISTER_EXISTING_DRAFT';dom.node('#native-task-kind').onchange();
+  assert.match(dom.node('#native-start-note').textContent,/不登录、不访问测试目标/);assert.doesNotMatch(dom.node('#native-start-note').textContent,/执行自测/);
+ }finally{dispose?.();Object.assign(globalThis,previous);}
 });

@@ -7,8 +7,8 @@ export async function nativeDshRoute({ request, response, url, manager, sendJson
   const method = request.method;
   // The owned local runner has no browser Origin. Its short-lived task bearer
   // is checked by the manager; only execution and non-executing draft registration qualify.
-  if (method === 'POST' && parts.length === 3 && parts[0] === 'tasks' && ['execute', 'drafts'].includes(parts[2])) {
-    const value = await manager[parts[2] === 'drafts' ? 'registerDraft' : 'executeRequest'](projectId, parts[1], await readJsonBody(request), request.headers.authorization);
+  if (method === 'POST' && parts.length === 3 && parts[0] === 'tasks' && ['execute', 'drafts', 'finish'].includes(parts[2])) {
+    const value = await manager[parts[2] === 'finish' ? 'finishBatch' : parts[2] === 'drafts' ? 'registerDraft' : 'executeRequest'](projectId, parts[1], await readJsonBody(request), request.headers.authorization);
     sendJson(response, 200, value);
     return true;
   }
@@ -41,6 +41,9 @@ export async function nativeDshRoute({ request, response, url, manager, sendJson
     // 它同样会换取一次启动地址，不应允许跨站触发。
     if (request.headers['transfer-encoding'] || Number(request.headers['content-length'] || 0) !== 0) throw Error('NATIVE_DSH_INVALID_OPEN_REQUEST');
     value = await manager.resolveSessionUrl(projectId);
+  }
+  else if (parts.length === 4 && parts[0] === 'tasks' && parts[2] === 'manual-checks' && method === 'POST') {
+    value = await manager.manualChecks.answer(projectId,parts[1],parts[3],await readJsonBody(request,22*1024*1024));
   }
   else if (parts.length === 1 && parts[0] === 'tasks' && method === 'POST') {
     value = await manager.create(projectId, await readJsonBody(request)); status = 202;

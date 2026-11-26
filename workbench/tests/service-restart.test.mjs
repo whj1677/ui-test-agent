@@ -46,6 +46,19 @@ test('unmanaged, stale, busy and foreign-origin restart requests leave admission
   assert.equal(f.messages.filter(message=>message.type==='restart-request').length,0);
 });
 
+test('an open native requirements picker blocks restart after its browser disconnects',async()=>{
+  const requirements={documentReads:1};
+  const f=fixture({managers:{requirements}});
+  f.restart.markReady();f.parent.emit('message',{type:'supervisor-hello'});
+  assert.equal(f.state.inFlightMutations,0);
+  assert.equal(f.restart.available(),false);
+  const options={serviceState:f.state,serviceIdentity:f.identity,serviceRestart:f.restart};
+  assert.equal((await request(options,{service_instance_id:'service-current'})).body.error,'WORKBENCH_BUSY');
+  assert.equal(f.state.accepting,true);
+  requirements.documentReads=0;
+  assert.equal(f.restart.available(),true);
+});
+
 test('accepted restart closes admission before response and drains after response finishes',async()=>{
   const f=fixture();f.restart.markReady();f.parent.emit('message',{type:'supervisor-hello'});
   const result=await request({serviceState:f.state,serviceIdentity:f.identity,serviceRestart:f.restart},{service_instance_id:'service-current'});

@@ -24,11 +24,31 @@ test('formal 4322 workspace is the only UI and old entry redirects', async () =>
   const base = 'http://127.0.0.1:4322';
   const old=await fetch(base+'/',{redirect:'manual'});assert.equal(old.status,308);assert.equal(old.headers.get('location'),'/workspace/');
   for(const oldAsset of ['/app.js','/styles.css'])assert.equal((await fetch(base+oldAsset)).status,410);
-  for (const [pathname, type] of [['/','text/html'], ['/workspace/','text/html'], ['/workspace/app.js','text/javascript'], ['/workspace/api.js','text/javascript'], ['/workspace/styles.css','text/css']]) {
+  for (const [pathname, type] of [['/','text/html'], ['/workspace/','text/html'], ['/workspace/app.js','text/javascript'], ['/workspace/api.js','text/javascript'], ['/workspace/local-document.js','text/javascript'], ['/workspace/styles.css','text/css'], ['/workspace/case-assistant.css','text/css'], ['/workspace/premium-workbench.css','text/css']]) {
     const response = await fetch(`${base}${pathname}`); assert.equal(response.status, 200); assert.match(response.headers.get('content-type'), new RegExp(type)); assert.match(response.headers.get('content-security-policy'), /connect-src 'self'/);
   }
   assert.equal((await fetch(`${base}/workspace/../../server/app.mjs`)).status, 404);
   assert.equal((await fetch(`${base}/workspace/demo-data.js`)).status, 404);
+});
+
+test('formal 4322 serves the static import graph for native-document entry views', async () => {
+  const pending = ['/workspace/case-assistant.js', '/workspace/requirements.js', '/workspace/project-workflow.js'];
+  const visited = new Set();
+  while (pending.length) {
+    const pathname = pending.pop();
+    if (visited.has(pathname)) continue;
+    visited.add(pathname);
+    const response = await fetch(`http://127.0.0.1:4322${pathname}`);
+    assert.equal(response.status, 200, pathname);
+    assert.match(response.headers.get('content-type'), /text\/javascript/, pathname);
+    const source = await response.text();
+    for (const match of source.matchAll(/^\s*import\s+(?:[^'";]*?\s+from\s+)?['"](\.[^'"]+)['"]/gm)) {
+      const dependency = new URL(match[1], `http://127.0.0.1:4322${pathname}`);
+      assert.equal(dependency.origin, 'http://127.0.0.1:4322');
+      pending.push(dependency.pathname);
+    }
+  }
+  assert.ok(visited.has('/workspace/local-document.js'));
 });
 
 test('UI-D2A xlsx samples preserve exact source text and classifications through real parser', async (t) => {

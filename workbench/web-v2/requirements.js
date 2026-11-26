@@ -1,3 +1,7 @@
+import {manualCheckFields} from './manual-check-plan.js';
+import { xlsxCoverageMessages, xlsxErrorMessage } from './xlsx-coverage.js';
+import { localDocumentErrorMessage } from './local-document.js';
+
 // Project-scoped requirements design and protocol binding views. All mutations
 // go through the injected facade; rendering never manufactures a saved state.
 const pageState = new Map();
@@ -36,7 +40,7 @@ const rowsOf = (value, key) => Array.isArray(value) ? value : Array.isArray(valu
 const issueText = issue => `${issue?.partition === 'UI' ? '前端分区：' : issue?.partition === 'BACKEND' ? '后端分区：' : ''}${issue?.message || issue?.code || String(issue || '待核对')}`;
 const normalizedKind = source => String(source?.kind || source?.source_kind || '').toUpperCase();
 const sourceId = source => source?.snapshot_id || source?.source_id || '';
-const sourceLabel = source => source?.file_name || source?.fileName || sourceId(source);
+const sourceLabel = source => (source?.file_name || source?.fileName || sourceId(source)) + (source?.reading_method === 'python-local-path' ? ' · 本机 Python 读取' : '');
 const statusLabel = status => ({
   DRAFT: '草稿', RUNNING: '分析中', QUEUED: '排队中', COMPLETED: '分析结束',
   FAILED: '失败', CANCELLED: '已取消', CANCEL_REQUESTED: '已请求取消', INTERRUPTED: '已中断',
@@ -220,9 +224,15 @@ function stateFor(project) {
   return pageState.get(key);
 }
 
-function errorMessage(error) {
+export function errorMessage(error) {
   const code = error?.code || error?.message || 'UNKNOWN';
   const labels = {
+    REQUIREMENT_PYTHON_RUNTIME_MISSING: '本机文档读取组件缺失或无法启动，资料未导入。请联系工作台管理员修复安装后重试。',
+    REQUIREMENT_PYTHON_READ_FAILED: '文档读取失败，资料未导入。请重试；仍失败时联系工作台管理员排查。',
+    REQUIREMENT_PYTHON_READ_TIMEOUT: '文档读取超时，资料未导入。请重试，或拆分文档后再次上传。',
+    REQUIREMENT_PYTHON_READ_CANCELLED: '已取消文档读取，资料未导入。',
+    REQUIREMENT_PYTHON_OUTPUT_LIMIT: '文档读取结果超过处理上限，资料未导入。请拆分文档后再次上传。',
+    REQUIREMENT_PYTHON_SEMANTIC_MISMATCH: '文档读取结果未通过一致性检查，资料未导入。请联系工作台管理员排查。',
     REQUIREMENT_CONFIRM_SINK_UNAVAILABLE: '用例确认尚未接入现有用例库，未保存确认结果。',
     REQUIREMENT_MODEL_AUTH_REQUIRED: '本次模型处理尚未获得明确授权。',
     REQUIREMENT_MODEL_IMAGE_AUTH_REQUIRED: '请勾选“同时分析所选图片”后重新提交。',
@@ -236,7 +246,7 @@ function errorMessage(error) {
     BINDING_CONFIRM_BLOCKED: '技术映射仍缺少必需字段或协议原文引用，不能确认完整绑定。',
     BINDING_CONFLICT_UNRESOLVED: '此用例版本与协议快照已有业务冲突；请先完成待审业务修订，不能用空冲突说明覆盖。',
   };
-  return labels[code] || `操作未完成：${code}`;
+  return localDocumentErrorMessage(code) || xlsxErrorMessage(code) || labels[code] || `操作未完成：${code}`;
 }
 
 function notice(text, warning = false) {
@@ -266,10 +276,11 @@ function sourceCard(source, selected, showCheck = true, allowRemove = false) {
   const id = sourceId(source), kind = normalizedKind(source);
   const read = source.read_status || source.status;
   const sections = source.sections || {};
+  const spreadsheetGaps = xlsxCoverageMessages(source);
   return `<div class="req-source-row">
     ${showCheck ? `<label class="req-source-select"><input type="checkbox" data-req-source="${escapeHtml(id)}" ${selected ? 'checked' : ''}><span class="sr-only">本次采用 ${escapeHtml(sourceLabel(source))}</span></label>` : ''}
     <div class="req-source-body"><strong>${escapeHtml(sourceLabel(source))}</strong><small>已上传${selected ? ' · 本轮采用' : ''}</small><details class="req-source-reading"><summary>资料读取详情</summary><small>${escapeHtml(kind || '资料')} · ${escapeHtml(source.document_version || source.version || '版本待核对')} · ${escapeHtml(sourceReadLabel(read))}${source.supersedes_source_id ? ` · 新快照替代 ${escapeHtml(source.supersedes_source_id)}` : ''}</small>
-      <small>正文 ${escapeHtml(sectionStatus(sections.body))} · 表格 ${escapeHtml(sectionStatus(sections.tables))} · 图片 ${escapeHtml(sectionStatus(sections.images))}${source.embedded_images?.length ? ` · 已识别正文嵌入图 ${source.embedded_images.length} 张（待选择分析）` : ''}</small></details></div>
+      <small>正文 ${escapeHtml(sectionStatus(sections.body))} · 表格 ${escapeHtml(sectionStatus(sections.tables))} · 图片 ${escapeHtml(sectionStatus(sections.images))}${source.embedded_images?.length ? ` · 已识别正文嵌入图 ${source.embedded_images.length} 张（待选择分析）` : ''}</small>${spreadsheetGaps.length ? `<ul>${spreadsheetGaps.map(text => `<li>${escapeHtml(text)}</li>`).join('')}</ul>` : ''}</details></div>
     <span class="req-pill">${escapeHtml(statusLabel(source.document_status || 'UNKNOWN'))}</span>${selected && allowRemove ? `<button type="button" class="button req-source-remove" data-req-remove-source="${escapeHtml(id)}" aria-label="从本轮移除 ${escapeHtml(sourceLabel(source))}">移除</button>` : ''}
   </div>`;
 }
@@ -303,6 +314,10 @@ export function formatSourceLocation(location, kind = '') {
   if (typeof location === 'string' && location.trim()) return location.trim();
   if (!location || typeof location !== 'object' || Array.isArray(location)) return '位置待核对';
   const number = value => Number.isInteger(Number(value)) && Number(value) > 0 ? Number(value) : null;
+  const sheet = typeof location.sheet === 'string' ? location.sheet.trim() : '';
+  const address = typeof location.cell === 'string' && /^[A-Z]{1,3}[1-9][0-9]*$/i.test(location.cell) ? location.cell.toUpperCase() : '';
+  if (sheet && address) return `工作表 ${sheet} · ${address}`;
+  if (sheet && number(location.row) && number(location.column)) return `工作表 ${sheet} · 第 ${number(location.row)} 行第 ${number(location.column)} 列`;
   const table = number(location.table), row = number(location.row), cell = number(location.cell);
   const paragraph = number(location.paragraph), line = number(location.line);
   if (table && row && cell) return `表 ${table} 第 ${row} 行第 ${cell} 列`;
@@ -359,7 +374,7 @@ function correctionStepEditor(step, sources, design) {
     && normalizedKind(source) !== 'IMAGE');
   const refs = eligible.flatMap(source => rowsOf(source.segments, 'segments').filter(segment => segment.segment_id && segment.quote_sha256)
     .map(segment => ({ source, segment })));
-  return `<div class="req-step" data-correction-step><div class="req-step-index" data-correction-index>${escapeHtml(step.order)}</div><div><button type="button" class="button" data-req-remove-step>删除此步骤</button><strong>操作</strong><textarea data-correction-action aria-label="步骤操作" rows="2">${escapeHtml(step.action || '')}</textarea><strong>预期</strong><textarea data-correction-expected aria-label="步骤预期" rows="2">${escapeHtml(step.expected || '')}</textarea><details open><summary>本步事实来源（至少选一项；人工决定须另行填写）</summary>${refs.length ? refs.map(({ source, segment }) => `<label class="req-check"><input type="checkbox" data-correction-ref data-snapshot="${escapeHtml(sourceId(source))}" data-segment="${escapeHtml(segment.segment_id)}" data-quote="${escapeHtml(segment.quote_sha256)}" ${selected.has(`${sourceId(source)}:${segment.segment_id}:${segment.quote_sha256}`) ? 'checked' : ''}><span>${escapeHtml(sourceLabel(source))} · ${escapeHtml(formatSourceLocation(segment.location, segment.kind))} · ${escapeHtml(String(segment.text || '').slice(0, 140))}</span></label>`).join('') : '<small>所选需求资料没有可引用片段；请先核对资料读取结果。</small>'}</details></div></div>`;
+  return `<div class="req-step" data-correction-step><div class="req-step-index" data-correction-index>${escapeHtml(step.order)}</div><div><button type="button" class="button" data-req-remove-step>删除此步骤</button><strong>操作</strong><textarea data-correction-action aria-label="步骤操作" rows="2">${escapeHtml(step.action || '')}</textarea><strong>预期</strong><textarea data-correction-expected aria-label="步骤预期" rows="2">${escapeHtml(step.expected || '')}</textarea>${manualCheckFields(step,escapeHtml)}<details open><summary>本步事实来源（至少选一项；人工决定须另行填写）</summary>${refs.length ? refs.map(({ source, segment }) => `<label class="req-check"><input type="checkbox" data-correction-ref data-snapshot="${escapeHtml(sourceId(source))}" data-segment="${escapeHtml(segment.segment_id)}" data-quote="${escapeHtml(segment.quote_sha256)}" ${selected.has(`${sourceId(source)}:${segment.segment_id}:${segment.quote_sha256}`) ? 'checked' : ''}><span>${escapeHtml(sourceLabel(source))} · ${escapeHtml(formatSourceLocation(segment.location, segment.kind))} · ${escapeHtml(String(segment.text || '').slice(0, 140))}</span></label>`).join('') : '<small>所选需求资料没有可引用片段；请先核对资料读取结果。</small>'}</details></div></div>`;
 }
 
 export function candidateDetail(candidate, editing = false, sources = [], canReview = true, design = null) {
@@ -375,7 +390,7 @@ export function candidateDetail(candidate, editing = false, sources = [], canRev
     ${qualityCandidateDetail(candidate, sources)}
     ${editing && !revisionOnly ? `<label class="req-field">标题<input name="title" maxlength="500" value="${escapeHtml(content.title)}"></label>${correction ? `<p class="req-muted">模块：${escapeHtml(content.module || '未标注')}（保持原值）</p>` : `<label class="req-field">模块<input name="module" maxlength="500" value="${escapeHtml(content.module)}"></label>`}` : `<p class="req-muted">模块：${escapeHtml(content.module || '未标注')}</p>`}
     <details class="req-optional-case" open><summary>前置条件与测试数据</summary><div class="req-two"><div><strong>前置条件</strong>${editing && !revisionOnly ? `<textarea name="preconditions" aria-label="前置条件" rows="3">${escapeHtml(content.preconditions)}</textarea>` : `<p>${escapeHtml(content.preconditions || '未提供')}</p>`}</div><div><strong>测试数据</strong>${editing && !revisionOnly ? `<textarea name="test_data" aria-label="测试数据" rows="3">${escapeHtml(content.test_data)}</textarea>` : `<p>${escapeHtml(content.test_data || '未提供')}</p>`}</div></div></details>
-    <div class="req-steps">${editing && correction ? steps.map(step => correctionStepEditor(step, sources, design)).join('') : steps.map(step => `<div class="req-step" data-step="${escapeHtml(step.order)}"><div class="req-step-index">${escapeHtml(step.order)}</div><div><strong>操作</strong>${editing && !revisionOnly ? `<textarea data-step-action="${escapeHtml(step.order)}" aria-label="步骤 ${escapeHtml(step.order)} 操作" rows="2">${escapeHtml(step.action)}</textarea>` : `<p>${escapeHtml(step.action || '未提供')}</p>`}<strong>预期</strong>${editing ? `<textarea data-step-expected="${escapeHtml(step.order)}" aria-label="步骤 ${escapeHtml(step.order)} 预期" rows="2">${escapeHtml(step.expected)}</textarea>` : `<p>${escapeHtml(step.expected || '未提供')}</p>`}<details><summary>来源引用（${(step.source_refs || []).length}）</summary><ul>${sourceRefs(step, sources)}</ul></details></div></div>`).join('') || '<p>尚无步骤，不能确认。</p>'}</div>${editing && correction ? '<button type="button" class="button" data-req-add-step>新增步骤</button><small>先保存正文，再对每条新增的待核对问题记录决定；不会自动确认。</small>' : ''}
+    <div class="req-steps">${editing && correction ? steps.map(step => correctionStepEditor(step, sources, design)).join('') : steps.map(step => `<div class="req-step" data-step="${escapeHtml(step.order)}"><div class="req-step-index">${escapeHtml(step.order)}</div><div><strong>操作</strong>${editing && !revisionOnly ? `<textarea data-step-action="${escapeHtml(step.order)}" aria-label="步骤 ${escapeHtml(step.order)} 操作" rows="2">${escapeHtml(step.action)}</textarea>` : `<p>${escapeHtml(step.action || '未提供')}</p>`}<strong>预期</strong>${editing ? `<textarea data-step-expected="${escapeHtml(step.order)}" aria-label="步骤 ${escapeHtml(step.order)} 预期" rows="2">${escapeHtml(step.expected)}</textarea>` : `<p>${escapeHtml(step.expected || '未提供')}</p>`}${editing?manualCheckFields(step,escapeHtml):''}<details><summary>来源引用（${(step.source_refs || []).length}）</summary><ul>${sourceRefs(step, sources)}</ul></details></div></div>`).join('') || '<p>尚无步骤，不能确认。</p>'}</div>${editing && correction ? '<button type="button" class="button" data-req-add-step>新增步骤</button><small>先保存正文，再对每条新增的待核对问题记录决定；不会自动确认。</small>' : ''}
     ${(candidate.issues || []).length ? `<div class="req-issues"><strong>候选问题</strong><ul>${candidate.issues.map(issue => `<li>${escapeHtml(issueText(issue))} · ${issue.resolved_at ? '已记录决定' : statusLabel(issue.severity)}</li>`).join('')}</ul></div>` : ''}
     ${candidate.confirmation_status !== 'CONFIRMED' && (blockers.length || partialCoverage) ? `<div class="req-review"><h3>人工核对决定</h3><p class="req-muted">决定将作为来源事实保留；不得凭空补业务规则。每条待核对问题要指定受影响步骤。</p><label class="req-field">核对人<input data-req-reviewer maxlength="120" placeholder="姓名或团队内可追溯标识"></label>${blockers.map(issue => `<div class="req-review-issue" data-req-issue="${escapeHtml(issue.issue_id)}"><strong>${escapeHtml(issueText(issue))}</strong><label class="req-field">关联步骤<select data-req-review-step><option value="">请选择</option>${steps.map(step => `<option value="${escapeHtml(step.order)}" ${step.order === issue.step_order ? 'selected' : ''}>步骤 ${escapeHtml(step.order)}</option>`).join('')}</select></label><label class="req-field">决定与依据<textarea data-req-review-text rows="2" placeholder="说明采纳、待定或排除的业务依据"></textarea></label></div>`).join('')}${partialCoverage ? `<div class="req-review-issue"><strong>来源存在部分读取</strong><label class="req-field">本轮采用的已读范围<textarea data-req-coverage-scope rows="2" placeholder="明确被采用的资料章节或范围"></textarea></label><label class="req-field">覆盖决定说明<textarea data-req-coverage-note rows="2" placeholder="说明未读内容如何处理"></textarea></label></div>` : ''}<button type="button" class="button" data-req-review-candidate ${canReview ? '' : 'disabled'}>保存人工核对决定</button>${canReview ? '' : '<small>候选核对接口尚未接入。</small>'}</div>` : ''}
     <div class="req-actions">${editing ? '<button type="button" class="button primary" data-req-save-candidate>保存候选修改</button><button type="button" class="button" data-req-cancel-edit>取消</button>' : `<button type="button" class="button" data-req-edit-candidate ${candidate.confirmation_status === 'CONFIRMED' || !canReview ? 'disabled' : ''}>修改候选</button>`}</div>`;
@@ -395,6 +410,7 @@ export function candidateEditContent(candidate, input) {
   const steps = (old.steps || []).map(step => ({ ...step,
     action: revisionOnly ? step.action : input.actions?.[step.order] ?? step.action,
     expected: input.expecteds?.[step.order] ?? step.expected,
+    ...(input.verifications?.[step.order]||{}),
   }));
   if (revisionOnly) return { ...old, steps };
   return { ...old, title: input.title, module: input.module,
@@ -406,6 +422,7 @@ export function caseCorrectionContent(candidate, input) {
   return { ...old, title: input.title, preconditions: input.preconditions,
     test_data: input.test_data, steps: input.steps.map((step, index) => ({
       order: index + 1, action: step.action, expected: step.expected,
+      ...(step.verification_mode?{verification_mode:step.verification_mode,manual_expected:step.manual_expected||''}:{}),
       source_refs: step.source_refs.map(ref => ({ ...ref })),
     })) };
 }
@@ -420,6 +437,7 @@ export function candidateContentFromPanel(candidate, panel, design = null) {
       test_data: panel.querySelector('[name="test_data"]')?.value,
       steps: rows.map(row => ({ action: row.querySelector('[data-correction-action]').value,
         expected: row.querySelector('[data-correction-expected]').value,
+        verification_mode:row.querySelector('[data-verification-mode]')?.value,manual_expected:row.querySelector('[data-manual-expected]')?.value,
         source_refs: [...row.querySelectorAll('[data-correction-ref]:checked')].map(input => ({
           snapshot_id: input.dataset.snapshot, segment_id: input.dataset.segment,
           quote_sha256: input.dataset.quote,
@@ -434,6 +452,7 @@ export function candidateContentFromPanel(candidate, panel, design = null) {
     preconditions: panel.querySelector('[name="preconditions"]')?.value,
     test_data: panel.querySelector('[name="test_data"]')?.value,
     actions: Object.fromEntries((old.steps || []).map(step => [step.order, panel.querySelector(`[data-step-action="${step.order}"]`)?.value])),
+    verifications:Object.fromEntries((old.steps||[]).map(step=>{const row=panel.querySelector(`[data-step="${step.order}"]`);return [step.order,row?.querySelector('[data-verification-mode]')?{verification_mode:row.querySelector('[data-verification-mode]').value,manual_expected:row.querySelector('[data-manual-expected]').value}:{}];})),
     expecteds: Object.fromEntries((old.steps || []).map(step => [step.order, panel.querySelector(`[data-step-expected="${step.order}"]`)?.value])),
   });
 }
@@ -532,7 +551,7 @@ export async function renderRequirements({ project, query, showPage, go, toast, 
     <nav class="req-stage-nav" aria-label="测试用例准备步骤"><button type="button" data-req-stage="sources">准备资料</button><button type="button" data-req-stage="generation">生成进度与记录</button><button type="button" data-req-stage="review">核对用例</button></nav>
     ${errors.map(error => notice(error, true)).join('')}${sourceError}
     <div class="req-entry-grid" data-req-stage-panel="sources"><section class="panel req-design-entry"><div class="panel-body"><div class="req-entry-icon" aria-hidden="true">▤</div><h2>根据需求设计用例</h2><p class="req-muted">导入需求说明，生成待核对的前端和后端用例。</p>
-      <div class="req-upload"><label class="req-field req-file-picker">选择需求文件<input type="file" data-req-file accept=".docx,.md,.markdown,.png,.jpg,.jpeg"></label><small>支持 Word、Markdown 和 PNG/JPEG 图片。先上传资料，再生成用例。</small>
+      <div class="req-upload"><button type="button" class="button" data-req-local>添加本机 Word/Excel</button><label class="req-field req-file-picker">选择 Markdown 或截图<input type="file" data-req-file accept=".md,.markdown,.png,.jpg,.jpeg"></label><small>Word/Excel 原件通过本机文件选择器交给 Python 读取，支持企业加密文档。Markdown 和 PNG/JPEG 可直接上传。旧版 .xls 请另存为 .xlsx。</small>
       <details class="req-upload-metadata"><summary>资料类型、版本与状态</summary><label class="req-field">资料角色<select data-req-kind>${[['PRD','需求说明'],['MRD','市场/业务需求'],['PROTOCOL','通讯协议'],['IMAGE','原型/截图']].map(([value,label]) => `<option value="${value}" ${state.uploadDraft.kind === value ? 'selected' : ''}>${label}</option>`).join('')}</select></label><div class="req-two"><label class="req-field">采用版本<input data-req-version value="${escapeHtml(state.uploadDraft.version)}" placeholder="如 v1.2"></label><label class="req-field">文档状态<select data-req-doc-status>${[['TO_CHECK','待核对'],['DRAFT','评审稿'],['CONFIRMED','已确认']].map(([value,label]) => `<option value="${value}" ${state.uploadDraft.status === value ? 'selected' : ''}>${label}</option>`).join('')}</select></label></div><label class="req-field">明确替代原资料（可选）<select data-req-replaces><option value="">新增独立快照</option>${sources.map(source => `<option value="${escapeHtml(sourceId(source))}" ${state.uploadDraft.replacesSourceId === sourceId(source) ? 'selected' : ''}>${escapeHtml(sourceLabel(source))}</option>`).join('')}</select></label><small>替代须为同一文件内容；旧快照与历史引用保留。</small></details><button type="button" class="button" data-req-upload ${available(requirementsApi, 'upload') ? '' : 'disabled'}>上传资料</button>${!available(requirementsApi, 'upload') ? '<small>资料上传服务尚未接通。</small>' : ''}</div>
       <div class="req-selected-sources"><h3>本轮采用的资料 · ${selectedSources.length}</h3><div class="req-source-list">${selectedSources.map(source => sourceCard(source, true, false, !generationActive)).join('') || '<div class="req-empty">尚未选择资料。上传需求文件或从已存资料中选择。</div>'}</div><small>移除仅取消本轮选择，已上传资料和历史记录保留。</small></div>
       ${sources.length ? `<details class="req-source-history"${state.sourceHistoryOpen ? ' open' : ''}><summary>从已存资料中选择（${sources.length}）</summary><div class="req-source-list">${sources.map(source => sourceCard(source, state.selectedSources.has(sourceId(source)))).join('')}</div></details>` : ''}
@@ -670,7 +689,7 @@ export async function renderRequirements({ project, query, showPage, go, toast, 
     if (el.dataset.reqKind != null) {
       state.uploadDraft.kind = el.value;
       const file = root.querySelector('[data-req-file]');
-      file.accept = '.docx,.md,.markdown,.png,.jpg,.jpeg';
+      file.accept = '.md,.markdown,.png,.jpg,.jpeg';
     }
     if (el.dataset.reqFile != null) {
       state.uploadDraft.file = el.files?.[0] || null;
@@ -805,13 +824,30 @@ export async function renderRequirements({ project, query, showPage, go, toast, 
       if (!live()) return;
       toast(content ? '当前编辑内容与人工决定已一并保存；请复查新预期及剩余问题。' : '候选核对决定已保存；请复查剩余问题与业务预期。'); await refresh();
     }, false);
+    if (button.dataset.reqLocal != null) return void act(button, async () => {
+      const kind = root.querySelector('[data-req-kind]').value;
+      if (kind === 'IMAGE') throw new Error('请将资料角色改为需求说明、市场/业务需求或通讯协议后选择 Word/Excel。');
+      button.textContent = '请选择原件，正在通过 Python 读取…';
+      try {
+        const result = await requirementsApi.uploadLocal(projectId, { kind,
+          documentVersion: root.querySelector('[data-req-version]').value.trim(), documentStatus: root.querySelector('[data-req-doc-status]').value,
+          replacesSourceId: root.querySelector('[data-req-replaces]').value });
+        if (!live()) return;
+        if (result.supersedes_source_id) state.selectedSources.delete(result.supersedes_source_id);
+        state.selectedSources.add(sourceId(result));
+        Object.assign(state.uploadDraft, { file: null, version: '', replacesSourceId: '' });
+        toast('已通过本机 Python 读取并保存原件及可读快照。'); await refresh();
+      } finally { if (live()) button.textContent = '添加本机 Word/Excel'; }
+    });
     if (button.dataset.reqUpload != null) return void act(button, async () => {
       const file = root.querySelector('[data-req-file]').files?.[0] || state.uploadDraft.file;
       if (!file) throw new Error('请先选择文件');
+      if (/\.(docx|xlsx)$/i.test(file.name)) throw new Error('REQUIREMENT_LOCAL_SELECTION_REQUIRED');
       const kind = root.querySelector('[data-req-kind]').value;
       const imageFile = /\.(png|jpe?g)$/i.test(file.name);
-      const documentFile = /\.(docx|md|markdown)$/i.test(file.name);
-      if ((kind === 'IMAGE' && !imageFile) || (kind !== 'IMAGE' && !documentFile)) throw new Error(kind === 'IMAGE' ? '原型/截图只接受 PNG/JPEG 文件，请调整资料角色或重新选择兼容文件。' : 'PRD、MRD 和协议只接受 DOCX/Markdown 文件，请调整资料角色或重新选择兼容文件。');
+      const documentFile = /\.(docx|xlsx|md|markdown)$/i.test(file.name);
+      if (/\.xls$/i.test(file.name)) throw new Error('暂不支持旧版 .xls 文件，请另存为 .xlsx 后重新上传。');
+      if ((kind === 'IMAGE' && !imageFile) || (kind !== 'IMAGE' && !documentFile)) throw new Error(kind === 'IMAGE' ? '原型/截图只接受 PNG/JPEG 文件，请调整资料角色或重新选择兼容文件。' : 'PRD、MRD 和协议只接受 DOCX、XLSX 或 Markdown 文件，请调整资料角色或重新选择兼容文件。');
       const result = await requirementsApi.upload(projectId, { kind, fileName: file.name, body: file,
         documentVersion: root.querySelector('[data-req-version]').value.trim(), documentStatus: root.querySelector('[data-req-doc-status]').value,
         replacesSourceId: root.querySelector('[data-req-replaces]').value });
@@ -1023,7 +1059,7 @@ export async function renderBindings({ project, query, showPage, go, toast, requ
     <section class="panel"><div class="panel-header"><h2>1. 选择业务用例版本与协议快照</h2></div><div class="panel-body"><div class="req-two"><label class="req-field">已确认后端用例<select data-bind-case><option value="">请选择</option>${backendCases.map(item => `<option value="${escapeHtml(item.case_id)}" ${item.case_id === state.selectedCaseId ? 'selected' : ''}>${escapeHtml(item.external_id)} · ${escapeHtml(item.title)}</option>`).join('')}</select></label><label class="req-field">已确认业务版本<select data-bind-case-version>${eligibleVersions.map(item => `<option value="${escapeHtml(item.version)}" ${item.version === version?.version ? 'selected' : ''}>v${escapeHtml(item.version)}${item.version === selectedCase?.current_version ? ' · 当前' : ' · 历史'}</option>`).join('')}</select></label></div><label class="req-field">协议快照<select data-bind-protocol><option value="">请选择</option>${protocolSources.map(source => `<option value="${escapeHtml(sourceId(source))}" ${sourceId(source) === state.protocolId ? 'selected' : ''}>${escapeHtml(sourceLabel(source))} · ${escapeHtml(source.document_version || '版本待核对')}</option>`).join('')}</select></label>
       ${!backendCases.length ? notice('当前项目暂无已确认且明确分类的后端用例。已有用例可先到用例库核对类型与版本。', true) : ''}
       ${!protocolSources.length ? notice('当前项目还没有协议快照。可在下方单独补充；上传后仍需逐步骤映射与人工确认。', true) : ''}
-      <div class="req-upload req-upload-inline"><label class="req-field">补充协议文件<input type="file" data-bind-file accept=".docx,.md,.markdown"></label><label class="req-field">协议版本<input data-bind-version placeholder="如 v1.0"></label><button type="button" class="button" data-bind-upload ${available(requirementsApi, 'upload') ? '' : 'disabled'}>保存协议快照</button></div>
+      <div class="req-upload req-upload-inline"><label class="req-field">补充 Markdown 协议<input type="file" data-bind-file accept=".md,.markdown"></label><label class="req-field">协议版本<input data-bind-version placeholder="如 v1.0"></label><button type="button" class="button" data-bind-local>添加本机 Word/Excel</button><button type="button" class="button" data-bind-upload ${available(requirementsApi, 'upload') ? '' : 'disabled'}>保存协议快照</button></div>
       ${!available(requirementsApi, 'upload') ? '<small>协议上传接口尚未接入。</small>' : ''}
       ${selectedCase ? `<p class="req-muted">当前选择：${escapeHtml(selectedCase.external_id)} · 用例 v${escapeHtml(version.version)} · 内容摘要 ${escapeHtml((version.content_sha256 || '').slice(0, 16))}。绑定版本不会改写此用例或旧导出。</p>` : ''}
     </div></section>
@@ -1138,8 +1174,21 @@ export async function renderBindings({ project, query, showPage, go, toast, requ
       toast('已创建待审业务修订候选；请核对原预期与冲突依据。');
       go(`${projectPath(project)}/requirements?design=${encodeURIComponent(designId)}`);
     });
+    if (button.dataset.bindLocal != null) return void run(button, async () => {
+      button.textContent = '请选择原件，正在通过 Python 读取…';
+      try {
+        const result = await requirementsApi.uploadLocal(projectId, { kind: 'PROTOCOL',
+          documentVersion: root.querySelector('[data-bind-version]').value.trim(), documentStatus: 'TO_CHECK' });
+        if (!live()) return;
+        state.protocolId = sourceId(result);
+        toast('已通过本机 Python 保存协议原件及可读快照。'); await refresh();
+      } finally { if (live()) button.textContent = '添加本机 Word/Excel'; }
+    });
     if (button.dataset.bindUpload != null) return void run(button, async () => {
       const file = root.querySelector('[data-bind-file]').files?.[0]; if (!file) throw new Error('请先选择协议文件');
+      if (/\.(docx|xlsx)$/i.test(file.name)) throw new Error('REQUIREMENT_LOCAL_SELECTION_REQUIRED');
+      if (/\.xls$/i.test(file.name)) throw new Error('暂不支持旧版 .xls 文件，请另存为 .xlsx 后重新上传。');
+      if (!/\.(docx|xlsx|md|markdown)$/i.test(file.name)) throw new Error('协议资料只接受 DOCX、XLSX 或 Markdown 文件。');
       const result = await requirementsApi.upload(projectId, { kind: 'PROTOCOL', fileName: file.name, body: file,
         documentVersion: root.querySelector('[data-bind-version]').value.trim(), documentStatus: 'TO_CHECK' });
       if (!live()) return;

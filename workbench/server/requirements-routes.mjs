@@ -22,9 +22,10 @@ export async function requirementsRoute({ request, response, url, manager, sendJ
   } else {
     if (method !== 'GET' && !trustedMutation(request)) { sendJson(response, 403, { error: 'UNTRUSTED_LOCAL_ORIGIN' }); return true; }
     const body = method === 'GET' ? null : await readJsonBody(request, 1024 * 1024);
-    if (parts[0] === 'sources' && parts.length === 2 && parts[1] === 'office' && method === 'POST') {
-      if (!body || Object.keys(body).some(key => !['provider','originalPath'].includes(key))) throw Error('REQUIREMENT_OFFICE_OPEN_FAILED');
-      value = await manager.uploadOffice(projectId,body); status = 201;
+    if (parts[0] === 'sources' && parts.length === 2 && ['local', 'office'].includes(parts[1]) && method === 'POST') {
+      // A web request may open the native picker, never supply a filesystem path.
+      if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).some(key => !['kind', 'documentVersion', 'documentStatus', 'replacesSourceId'].includes(key))) throw Error('REQUIREMENT_LOCAL_REQUEST_INVALID');
+      value = await manager.uploadLocal(projectId, body); status = 201;
     }
     else if (parts[0] === 'sources' && parts.length === 1 && method === 'GET') value = { ...await manager.listSources(projectId), capabilities: manager.diagnostics() };
     else if (parts[0] === 'sources' && parts.length === 2 && method === 'GET') value = await manager.getSource(projectId, parts[1]);

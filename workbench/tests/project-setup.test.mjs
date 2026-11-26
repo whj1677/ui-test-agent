@@ -85,7 +85,7 @@ test('first-use settings distinguish unsaved configuration from login verificati
   const html=projectSetupHtml({...project,project_id:'p'},empty,setupValues(project,empty));
   assert.ok(html.includes('配置测试环境'));
   assert.ok(html.includes('aria-current="step"'));
-  for(const text of ['配置环境','准备测试用例','生成脚本','运行与结果','账号由你登录','尚未保存','未配置前端','保存环境并不代表已经登录','我已登录，检查页面'])assert.ok(html.includes(text),text);
+  for(const text of ['配置环境','准备测试用例','生成脚本','运行与结果','账号由你登录','尚未保存','未配置前端','保存环境并不代表已经登录','我已登录，检查状态'])assert.ok(html.includes(text),text);
   assert.ok(!html.includes('name="identity_url"'));
   assert.ok(!html.includes('登录状态校验地址'));
   assert.ok(html.indexOf('name="name"')<html.indexOf('name="base_url"'));
@@ -101,9 +101,75 @@ test('reopened settings expose saved fixed addresses while keeping login unverif
   const values=setupValues(project,saved);
   const html=projectSetupHtml({...project,project_id:'<p>'},saved,{...values,name:'<script>alert(1)</script>'});
   assert.ok(html.includes('当前项目环境'));assert.ok(html.includes('已保存 · 下方修改仅在保存后生效'));
-  assert.ok(html.includes(values.base_url));assert.ok(html.includes(values.backend_url));assert.ok(html.includes('待检查'));
+  assert.ok(html.includes(values.base_url));assert.ok(html.includes(values.backend_url));assert.ok(html.includes('正在读取状态'));
   assert.ok(!html.includes('登录有效'));assert.ok(html.includes('&lt;script&gt;'));assert.ok(!html.includes('<script>'));
   assert.ok(html.includes('#/projects/%3Cp%3E/cases'));
+  assert.ok(html.includes('#/projects/%3Cp%3E/native-dsh'));
+});
+
+test('saved environment displays its real login check without claiming account or role verification',async t=>{
+  // Component UI with intercepted requests only: no workbench or target server.
+  const browser=await chromium.launch({headless:true,executablePath:process.env.WORKBENCH_TEST_BROWSER || 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe'});
+  t.after(()=>browser.close());
+  const page=await browser.newPage();
+  await page.route('**/*',route=>route.abort());
+  const apiSource=await fs.readFile(new URL('../web-v2/api.js',import.meta.url),'utf8');
+  const apiUrl='data:text/javascript;base64,'+Buffer.from(apiSource).toString('base64');
+  const handoffSource=(await fs.readFile(new URL('../web-v2/frontend-handoffs.js',import.meta.url),'utf8')).replace("'./api.js'",JSON.stringify(apiUrl));
+  const handoffUrl='data:text/javascript;base64,'+Buffer.from(handoffSource).toString('base64');
+  const source=(await fs.readFile(new URL('../web-v2/project-setup.js',import.meta.url),'utf8')).replace("'./api.js'",JSON.stringify(apiUrl)).replace("'./frontend-handoffs.js'",JSON.stringify(handoffUrl));
+  const moduleUrl='data:text/javascript;base64,'+Buffer.from(source).toString('base64');
+  const saved={...environment,ui:{...environment.ui,auth_required:true,auth_role:'tester'}};
+  await page.setContent('<main id="host"></main>');
+  await page.evaluate(async({moduleUrl,saved,project})=>{
+    window.calls=[];
+    window.fetch=async url=>{
+      window.calls.push(url);
+      const data=url.includes('/frontend-handoffs') ? {handoffs:[]} : url.includes('/auth?')
+        ? {session:{project_id:'project-a',environment_id:'ui-old',role:'tester',status:'VALID',verification_mode:'browser-page',account_verified:false,role_verified:false,checked_at:'2026-10-31T02:30:00Z'}}
+        : url.endsWith('/environment')?saved:{targets:[]};
+      return {ok:true,status:200,json:async()=>data};
+    };
+    const module=await import(moduleUrl);
+    await module.renderProjectSetup({project:{...project,project_id:'project-a'},showPage:html=>document.querySelector('#host').innerHTML=html,go() {}});
+  },{moduleUrl,saved,project});
+  const handoffSummary=page.locator('.setup-handoffs > summary');
+  assert.match(await handoffSummary.innerText(),/展开高级设置/);
+  await handoffSummary.click();
+  await page.waitForFunction(()=>document.querySelector('.setup-handoff-action')?.textContent==='收起高级设置');
+  assert.equal(await page.locator('.setup-handoffs').evaluate(node=>node.open),true);
+  await handoffSummary.click();
+  await page.waitForFunction(()=>document.querySelector('.setup-handoff-action')?.textContent==='展开高级设置');
+  assert.equal(await page.locator('.setup-handoffs').evaluate(node=>node.open),false);
+  await page.waitForFunction(()=>window.calls.some(url=>url.includes('/auth?')),undefined,{timeout:5000});
+  const url=await page.evaluate(()=>window.calls.find(value=>value.includes('/auth?')));
+  assert.match(url,/projects\/project-a\/auth\?/);assert.match(url,/environment_id=ui-old/);assert.match(url,/role=tester/);
+  const card=await page.locator('.setup-account').innerText();
+  assert.match(card,/可访问|检查通过|检查有效/);
+  assert.match(card,/未(?:单独)?(?:验证|核验|确认).*(?:账号|身份|角色)|(?:账号|身份|角色).*(?:未(?:单独)?(?:验证|核验|确认))/);
+  assert.doesNotMatch(card,/账号(?:已)?(?:验证|核验|确认)通过|角色(?:已)?(?:验证|核验|确认)通过/);
+  assert.match(await page.locator('#host').innerText(),/打开登录|前往.*登录|去.*登录/);
+  for(const candidate of [
+    {project_id:'other',environment_id:'ui-old',role:'tester',status:'VALID'},
+    {project_id:'project-a',environment_id:'other',role:'tester',status:'VALID'},
+    {project_id:'project-a',environment_id:'ui-old',role:'other',status:'VALID'},
+    {project_id:'project-a',environment_id:'ui-old',role:'tester',status:'VALID',expires_at:'2099-02-31T00:00:00Z'},
+  ]) {
+    await page.evaluate(async({moduleUrl,saved,project,candidate})=>{
+      window.fetch=async url=>({ok:true,status:200,json:async()=>url.includes('/auth?')?{session:candidate}:url.endsWith('/environment')?saved:{targets:[]}});
+      const module=await import(moduleUrl);
+      await module.renderProjectSetup({project:{...project,project_id:'project-a'},showPage:html=>document.querySelector('#host').innerHTML=html,go() {}});
+    },{moduleUrl,saved,project,candidate});
+    await page.waitForFunction(()=>document.querySelector('#setup-auth-status')?.textContent!=='正在读取状态…');
+    assert.doesNotMatch(await page.locator('#setup-auth-status').innerText(),/页面可访问|会话有效/);
+  }
+  await page.evaluate(async({moduleUrl,saved,project})=>{
+    window.fetch=async url=>{if(url.includes('/auth?'))throw Error('offline');return {ok:true,status:200,json:async()=>url.endsWith('/environment')?saved:{targets:[]}};};
+    const module=await import(moduleUrl);
+    await module.renderProjectSetup({project:{...project,project_id:'project-a'},showPage:html=>document.querySelector('#host').innerHTML=html,go() {}});
+  },{moduleUrl,saved,project});
+  await page.waitForFunction(()=>document.querySelector('#setup-auth-status')?.textContent.includes('读取失败'));
+  assert.doesNotMatch(await page.locator('#setup-auth-detail').innerText(),/检查失败/);
 });
 
 test('save conflict preserves dirty draft and retries registered target without duplicating it',async()=>{

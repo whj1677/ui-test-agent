@@ -6,7 +6,10 @@ import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 
 const MANIFEST = 'portable-manifest.json';
-const REQUIRED = ['runtime/node/node.exe', 'runtime/node/LICENSE', 'workbench/server/index.mjs', 'workbench/server/licensing/deployment-policy.mjs'];
+const REQUIRED = ['runtime/node/node.exe', 'runtime/node/LICENSE', 'workbench/server/index.mjs', 'workbench/server/licensing/deployment-policy.mjs', 'runtime/python/python.exe', 'runtime/python/python314.dll', 'runtime/python/python3.dll', 'runtime/python/python314.zip', 'runtime/python/python314._pth', 'runtime/python/LICENSE.txt', 'runtime/python/pyexpat.pyd', 'runtime/python/_elementtree.pyd', 'runtime/python/vcruntime140.dll', 'runtime/python/vcruntime140_1.dll', 'workbench/server/requirements/python-docx-reader.py', 'workbench/server/requirements/python-docx-reader.mjs'];
+REQUIRED.push('runtime/python/wheels/openpyxl-3.1.5-py2.py3-none-any.whl', 'runtime/python/wheels/et_xmlfile-2.0.0-py3-none-any.whl', 'runtime/python/wheels/defusedxml-0.7.1-py2.py3-none-any.whl', 'workbench/server/requirements/python-xlsx-reader.py', 'workbench/server/requirements/python-xlsx-reader.mjs');
+REQUIRED.push('workbench/server/requirements/local-python-reader.mjs', 'workbench/server/requirements/local-python-reader.exe', 'workbench/server/requirements/local-python-reader.build.json', 'workbench/server/requirements/python-local-snapshot.py');
+REQUIRED.push('workbench/server/workbench-window.mjs', 'workbench/web-v2/premium-workbench.css', 'workbench/web-v2/local-document.js');
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 function safeName(name) {
   return typeof name === 'string' && name.length > 0 && !/[\\:\x00]/.test(name)

@@ -43,12 +43,16 @@ test('missing, incomplete and legacy window evidence stays separate from the bus
     const html = windowRecordingNoticeHtml(input);
     assert.match(html, /notice warning/);
     assert.match(html, /&lt;source&gt;&amp;fault/);
-    assert.match(html, /录制完整性与业务用例结果分别核对/);
+    assert.match(html, /整窗录像状态与断言证据、业务用例结果分别核对/);
+    assert.match(html, /<details class="window-recording-technical">/);
     assert.equal(executionDisplayStatus(input), 'PASSED');
   }
   assert.match(windowRecordingNoticeHtml({ ...run, files: [] }), /录像文件缺失/);
-  assert.match(windowRecordingNoticeHtml({ ...run, window_recording: undefined, files: run.files.slice(1) }), /此记录未采集浏览器整窗录像/);
+  assert.match(windowRecordingNoticeHtml({ ...run, window_recording: undefined, files: run.files.slice(1) }), /整窗录像状态未记录/);
   assert.match(windowRecordingNoticeHtml({ ...run, window_recording: undefined }), /完整性尚未核验/);
+  const background=windowRecordingNoticeHtml({...run,execution_mode:'BACKGROUND',window_recording:{status:'UNAVAILABLE',reason:'BACKGROUND_MODE_PAGE_VIDEO'},files:run.files.slice(1)});
+  assert.match(background,/后台执行模式没有采集浏览器整窗录像/);assert.match(background,/不表示断言证据不完整/);assert.match(background,/技术原因码/);
+  assert.doesNotMatch(background.split('<details')[0],/BACKGROUND_MODE_PAGE_VIDEO/);
 });
 
 test('real window timeline requires matching identity, finite decoded duration and ordered recorded steps', () => {
@@ -98,8 +102,12 @@ test('offline player switches window, webpage, replay and screenshots without ov
   const source = await fs.readFile(new URL('../web-v2/execution-media.js', import.meta.url), 'utf8');
   const styles = (await Promise.all(['styles.css','workspace-v2.css'].map(file=>fs.readFile(new URL('../web-v2/'+file,import.meta.url),'utf8')))).join('\n');
   const moduleUrl = 'data:text/javascript;base64,' + Buffer.from(source).toString('base64');
-  async function mount(run, { caption = false, replay = true } = {}) {
+  async function mount(run, { caption = false, replay = true, continuous = false } = {}) {
     await page.setContent(`<base href="http://media-fixture.invalid/"><main id="host">${windowRecordingNoticeHtml(run)}<div class="execution-media">${replay ? `<video data-testid="execution-video" src="/api/runs/${run.run_id}/media/${caption ? 'caption' : 'replay'}"></video>` : ''}${!caption && run.files.some(file => file.file_id === 'webpage') ? `<video data-testid="original-video" src="/api/runs/${run.run_id}/media/webpage"></video>` : ''}</div><p id="execution-playing-step"></p><ol><li class="execution-step" data-step-id="STEP_1"><button data-step-seek="STEP_1">第一步</button></li><li class="execution-step" data-step-id="STEP_2"><button data-step-seek="STEP_2">第二步</button></li></ol></main>`);
+    if (continuous) await page.locator('.execution-media').evaluate(area => {
+      area.className = 'continuous-player';
+      area.innerHTML = '<video data-testid="continuous-video"></video><button data-continuous-play>播放完整过程</button><input type="range" data-continuous-seek><span data-continuous-time></span><button data-continuous-fullscreen>全屏观看</button><p data-continuous-notice></p>';
+    });
     await page.addStyleTag({ content: styles });
     await page.evaluate(async ({ moduleUrl, run }) => {
       // These tests intentionally have no media server. Ignore native loading
@@ -111,6 +119,7 @@ test('offline player switches window, webpage, replay and screenshots without ov
         duration: { configurable: true, get() { return this._duration ?? 20; } },
         currentTime: { configurable: true, get() { return this._time || 0; }, set(value) { this._time = value; } },
         paused: { configurable: true, get() { return this._paused !== false; } },
+        readyState: { configurable: true, get() { return 4; } },
       });
       HTMLMediaElement.prototype.pause = function () { this._paused = true; this.dispatchEvent(new Event('pause')); };
       HTMLMediaElement.prototype.play = function () { this._paused = false; this.dispatchEvent(new Event('play')); return Promise.resolve(); };
@@ -122,6 +131,90 @@ test('offline player switches window, webpage, replay and screenshots without ov
       });
     }, { moduleUrl, run });
   }
+  await t.test('Space toggles both players once, preserves input keys and works in fullscreen', async () => {
+    for (const continuous of [true, false]) {
+      await mount(fixture(), { continuous });
+      const area = page.locator(continuous ? '.continuous-player' : '.execution-media');
+      const video = page.getByTestId(continuous ? 'continuous-video' : 'browser-window-video');
+      const play = page.locator(continuous ? '[data-continuous-play]' : '[data-player-toggle]');
+      await play.click();
+      assert.equal(await video.evaluate(v => v.paused), false);
+      await page.keyboard.press('Space');
+      assert.equal(await video.evaluate(v => v.paused), true, 'focused play button toggles only once');
+      await video.click({ position: { x: 10, y: 10 } });
+      assert.equal(await area.evaluate(node => document.activeElement === node), true);
+      const scroll = await page.evaluate(() => scrollY);
+      await page.keyboard.down('Space');
+      await page.keyboard.down('Space');
+      await page.keyboard.up('Space');
+      assert.equal(await video.evaluate(v => v.paused), false, 'holding Space does not toggle repeatedly');
+      assert.equal(await page.evaluate(() => scrollY), scroll, 'Space does not scroll the page');
+      await page.keyboard.press('Space');
+      assert.equal(await video.evaluate(v => v.paused), true);
+      await area.evaluate(node => node.insertAdjacentHTML('beforeend', '<input aria-label="搜索"><div contenteditable="true" aria-label="编辑备注"></div>'));
+      for (const label of ['搜索', '编辑备注']) {
+        await page.getByLabel(label).fill('a');
+        await page.keyboard.press('End');
+        await page.keyboard.press('Space');
+        assert.equal(await page.getByLabel(label).evaluate(node => node.value ?? node.textContent.replaceAll('\u00a0', ' ')), 'a ');
+        assert.equal(await video.evaluate(v => v.paused), true, 'typing cannot start playback');
+      }
+      await page.locator(continuous ? '[data-continuous-fullscreen]' : '[data-player-fullscreen]').click();
+      assert.equal(await area.evaluate(node => document.fullscreenElement === node), true);
+      await page.keyboard.press('Space');
+      assert.equal(await video.evaluate(v => v.paused), false, 'fullscreen is ready for Space immediately');
+      await page.keyboard.press('Space');
+      assert.equal(await video.evaluate(v => v.paused), true);
+      await page.evaluate(() => document.exitFullscreen());
+    }
+  });
+  await t.test('arrow shortcuts seek 1 second within the active recording and preserve playback and editing', async () => {
+    for (const continuous of [true, false]) {
+      await mount(fixture(), { continuous });
+      const area = page.locator(continuous ? '.continuous-player' : '.execution-media');
+      const video = page.getByTestId(continuous ? 'continuous-video' : 'browser-window-video');
+      const play = page.locator(continuous ? '[data-continuous-play]' : '[data-player-toggle]');
+      await video.click({ position: { x: 10, y: 10 } });
+      await page.keyboard.press('ArrowRight');
+      assert.equal(await video.evaluate(v => v.currentTime), 1);
+      assert.equal(await video.evaluate(v => v.paused), true, 'seeking a paused assertion keeps it paused');
+      await page.keyboard.press('ArrowLeft');
+      await page.keyboard.press('ArrowLeft');
+      assert.equal(await video.evaluate(v => v.currentTime), 0, 'cannot seek before the beginning');
+      await play.click();
+      await page.keyboard.press('ArrowRight');
+      assert.equal(await video.evaluate(v => v.currentTime), 1);
+      assert.equal(await video.evaluate(v => v.paused), false, 'seeking during playback keeps playing');
+      await page.keyboard.press('Space');
+      await video.evaluate(v => { v.currentTime = 19.5; });
+      await page.keyboard.press('ArrowRight');
+      assert.equal(await video.evaluate(v => v.currentTime), 20, 'cannot seek past the end');
+      await video.evaluate(v => { v._duration = NaN; });
+      await page.keyboard.press('ArrowLeft');
+      assert.equal(await video.evaluate(v => v.currentTime), 20, 'wait for a known duration before seeking');
+      await video.evaluate(v => { v._duration = 20; v.currentTime = 10; });
+      await area.evaluate(node => node.insertAdjacentHTML('beforeend', '<input aria-label="定位搜索" value="abc">'));
+      await page.getByLabel('定位搜索').click();
+      await page.keyboard.press('End');
+      await page.keyboard.press('ArrowLeft');
+      assert.equal(await page.getByLabel('定位搜索').evaluate(node => node.selectionStart), 2);
+      assert.equal(await video.evaluate(v => v.currentTime), 10, 'editing arrow keys cannot seek');
+      await page.locator(continuous ? '[data-continuous-fullscreen]' : '[data-player-fullscreen]').click();
+      await page.keyboard.press('ArrowRight');
+      assert.equal(await video.evaluate(v => v.currentTime), 11, 'fullscreen seeks immediately');
+      await page.keyboard.press('ArrowLeft');
+      assert.equal(await video.evaluate(v => v.currentTime), 10);
+      assert.equal(await video.evaluate(v => v.paused), true);
+      await page.evaluate(() => document.exitFullscreen());
+      if (!continuous) {
+        await page.locator('[data-media-view="original"]').click();
+        await page.getByTestId('original-video').click({ position: { x: 10, y: 10 } });
+        await page.keyboard.press('ArrowRight');
+        assert.equal(await page.getByTestId('original-video').evaluate(v => v.currentTime), 1);
+        assert.equal(await video.evaluate(v => v.currentTime), 10, 'hidden recording keeps its position');
+      }
+    }
+  });
   await t.test('window is default; changing tabs pauses other players; chapters switch to replay', async () => {
     await mount(fixture());
     assert.equal(await page.locator('[data-media-view="window"]').getAttribute('aria-pressed'), 'true');

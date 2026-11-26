@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
+import {diagnostics,browserDiagnosticLines} from '../diagnostics.mjs';
+import { redactUrls, safeToolName } from './transcript.mjs';
 
 const fail = (code, extra = {}) => Object.assign(new Error(code), { code, ...extra });
 const validSession = value => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9_-]{0,199}$/.test(value);
@@ -11,15 +13,10 @@ const selectedModel = value => object(value) && safeLabel(value.provider) && saf
   ? { provider: value.provider, model: value.model,
     ...(safeLabel(String(value.reasoningEffort || '')) ? { reasoningEffort: String(value.reasoningEffort) } : {}) } : null;
 function safeProgress(value) {
-  return String(value || '').replace(/```[\s\S]*?(?:```|$)/g, '').replace(/`[^`]*`/g, '')
+  return redactUrls(value || '').replace(/```[\s\S]*?(?:```|$)/g, '[代码内容已隐藏]').replace(/`[^`]*(?:`|$)/g, '[代码或标识已隐藏]')
     .replace(/\bBearer\s+[^\s"'<>\\]+/gi, 'Bearer [已隐藏]')
     .replace(/\b(?:sk|sk-ant|ds)[-_][A-Za-z0-9_-]{8,}/g, '[密钥已隐藏]')
     .replace(/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)?/g, '[凭据已隐藏]')
-    .replace(/wss?:\/\/[^\s"'<>]+/gi, '[浏览器连接地址已隐藏]')
-    .replace(/https?:\/\/[^\s"'<>]+/gi, value => {
-      try { const url = new URL(value); return /\/devtools\//i.test(url.pathname) ? '[浏览器连接地址已隐藏]' : `${url.origin}${url.pathname}`; }
-      catch { return '[地址已隐藏]'; }
-    })
     .replace(/\b(?:api[_-]?key|access[_-]?token|refresh[_-]?token|token|secret|password|authorization|cookie|set-cookie)\b["']?\s*[:=]\s*[^\r\n]*/gi, '[凭据字段已隐藏]')
     .replace(/[A-Za-z0-9_+/=-]{24,}/g, '[长标识已隐藏]')
     .replace(/[\r\n\t ]+/g, ' ').trim().slice(0, 180);
@@ -41,13 +38,8 @@ function toolResultProgress(message, toolName) {
     [/TimeoutError|timed? ?out|timeout/i, 'TIMEOUT', '工具操作超时'],
   ].find(([pattern]) => pattern.test(content));
   if (known) return { is_error: true, ...exitInfo, error_code: known[1], summary: known[2] };
-  const firstLine = content.split(/\r?\n/).find(line => line.trim()) || '';
-  // Error wrappers sometimes echo a complete command. Such text stays in the
-  // native session; the workbench receives only a generic failure summary.
-  const summary = /command|arguments|\b(?:curl|pwsh|powershell|cmd|node|npm|python)\b|<content>|[{};]/i.test(firstLine)
-    ? '工具执行失败，详情保留于原生会话' : safeProgress(firstLine);
   return { is_error: true, ...exitInfo, error_code: exitCode ? 'PROCESS_EXIT_NONZERO' : 'TOOL_ERROR',
-    summary: exitCode ? `终端命令执行失败，退出码 ${exitCode}` : summary || '工具执行失败' };
+    summary: exitCode ? `终端命令执行失败，退出码 ${exitCode}` : '工具执行失败，详细输出已隐藏' };
 }
 function approvalSummary(data) {
   const tool = safeLabel(data?.toolName) || 'tool';
@@ -112,7 +104,7 @@ export function createNativeDshClient({ baseUrl, resolveBaseUrl, fetchImpl = glo
   async function request(url, init = {}) {
     try {
       return await fetchImpl(url, { ...init, redirect: 'manual', signal: AbortSignal.timeout(requestTimeoutMs) });
-    } catch { throw fail('NATIVE_DSH_CONNECTION_FAILED'); }
+    } catch(error) {await diagnostics.record('dsh','request.failed',{error},'error');throw fail('NATIVE_DSH_CONNECTION_FAILED'); }
   }
 
   async function authenticate() {
@@ -123,7 +115,7 @@ export function createNativeDshClient({ baseUrl, resolveBaseUrl, fetchImpl = glo
         browserLaunchUrl = next?.launchUrl || null;
         return next;
       });
-      try { address = await resolving; } catch { resolving = null; throw fail('NATIVE_DSH_RUNTIME_UNAVAILABLE'); }
+      try { address = await resolving; } catch(error) {await diagnostics.record('dsh','host.start.failed',{error},'error');resolving = null;throw fail('NATIVE_DSH_RUNTIME_UNAVAILABLE'); }
     }
     if (!address) throw fail('NATIVE_DSH_NOT_CONFIGURED');
     if (!address.launchUrl || cookie) return;
@@ -207,7 +199,7 @@ export function createNativeDshClient({ baseUrl, resolveBaseUrl, fetchImpl = glo
       url.hash = `workbench-session=${encodeURIComponent(sessionId)}`;
       return { session_id: sessionId, url: url.href };
     },
-    async run({ workspace, prompt, sessionId, signal, onEvent = async () => {} }) {
+    async run({ workspace, prompt, sessionId, signal, completionSignal, closeoutCheck, onEvent = async () => {} }) {
       if (closed) throw fail('NATIVE_DSH_CLIENT_CLOSED');
       if (!address && typeof resolveBaseUrl !== 'function') throw fail('NATIVE_DSH_NOT_CONFIGURED');
       if (typeof workspace !== 'string' || !path.isAbsolute(workspace) || typeof prompt !== 'string' || !prompt.trim() ||
@@ -272,18 +264,30 @@ export function createNativeDshClient({ baseUrl, resolveBaseUrl, fetchImpl = glo
             }
             if (event.type === 'turn/end' && ownTurn !== undefined && event.data?.turn === ownTurn) terminal = event;
             if (['request/header', 'permission/preset', 'sandbox/mode', 'approval/policy'].includes(event.type)) {
+              void diagnostics.record('dsh','session.metadata',{session_id:id,selected_model:model,permissions,seq:event.seq});
               await emit({ type: 'session_metadata', selected_model: model, permissions, seq: event.seq, at: eventTime(event.time) });
             }
-            if (event.type === 'tool/call' && safeLabel(event.data?.name)) toolNames.set(event.data.callId, event.data.name);
+            if (event.type === 'tool/call' && safeToolName(event.data?.name)) toolNames.set(event.data.callId, safeToolName(event.data.name));
             if (['turn/start', 'turn/end', 'tool/call', 'tool/result', 'assistant/message'].includes(event.type)) {
-              const tool = event.type === 'tool/call' ? safeLabel(event.data?.name)
+              const tool = event.type === 'tool/call' ? safeToolName(event.data?.name)
                 : event.type === 'tool/result' ? toolNames.get(event.data?.message?.toolCallId) : null;
               const progress = event.type === 'tool/result' ? toolResultProgress(event.data?.message, tool)
                 : event.type === 'tool/call' ? { summary: '正在执行工具操作' }
                   : event.type === 'assistant/message' ? { summary: safeProgress(textContent(event.data?.message)) }
                     : { summary: event.type === 'turn/start' ? '原生 dsh 开始编写与自测' : '原生 dsh 本轮执行结束' };
               if (event.type === 'assistant/message' && !progress.summary) continue;
-              await emit({ type: 'event', event_type: event.type, seq: event.seq, turn: event.data?.turn,
+              if(event.type==='assistant/message'){
+                const claim=browserDiagnosticLines(textContent(event.data?.message));
+                if(claim)void diagnostics.record('dsh','browser.model-statement',{session_id:id,seq:event.seq,verification:'MODEL_STATEMENT_ONLY',excerpt:'浏览器相关说明已隐藏'});
+              }
+              if(event.type==='tool/call'||event.type==='tool/result'){
+                const browser=event.type==='tool/result'&&tool==='pwsh'?browserDiagnosticLines(textContent(event.data?.message)):'';
+                const browserSummary=browser ? (/\bEPERM\b/.test(browser) ? '浏览器相关信息：EPERM' : /\bEACCES\b/.test(browser) ? '浏览器相关信息：EACCES' : '浏览器相关信息已隐藏') : '';
+                void diagnostics.record('dsh',event.type,{session_id:id,tool_name:tool,seq:event.seq,native_at:eventTime(event.time),...progress,
+                  ...(browserSummary?{browser_diagnostic:browserSummary}:{})},progress.is_error?'error':browser&&/error|failed|cannot|unable|denied|EPERM|EACCES|not found|does not exist|timeout|无法|失败|拒绝/i.test(browser)?'warn':'info');
+              }
+              if(['turn/start','turn/end'].includes(event.type))void diagnostics.record('dsh',event.type,{session_id:id,seq:event.seq,reason:['completed','failed','cancelled','interrupted'].includes(event.data?.reason?.kind) ? event.data.reason.kind : null});
+              await emit({ type: 'event', event_type: event.type, seq: event.seq, turn: Number.isSafeInteger(event.data?.turn) && event.data.turn >= 0 ? event.data.turn : null,
                 at: eventTime(event.time), ...(tool ? { tool_name: tool } : {}), ...progress,
                 ...(event.type === 'turn/start' ? { stage: '原生 dsh 正在编写与自测' } : {}) });
             }
@@ -291,8 +295,8 @@ export function createNativeDshClient({ baseUrl, resolveBaseUrl, fetchImpl = glo
           return state;
         };
         const isIdle = state => (!lastEvent || lastEvent.type === 'turn/end') && state.queued.length === 0;
-        const cancel = async () => {
-          await emit({ type: 'status', stage: '正在等待原生 dsh 停止确认' }).catch(() => {});
+        const cancel = async (outcome = 'NATIVE_DSH_CANCELLED') => {
+          await emit({ type: 'status', stage: outcome === null ? '本批结果已保存，正在确认 DSH 结束' : '正在等待原生 dsh 停止确认' }).catch(() => {});
           let accepted = false;
           try { accepted = (await rpc('session/cancel', { sessionId: id }))?.accepted === true; } catch { /* Confirm from the log even if the receipt was lost. */ }
           const until = Date.now() + cancelTimeoutMs;
@@ -300,7 +304,7 @@ export function createNativeDshClient({ baseUrl, resolveBaseUrl, fetchImpl = glo
             try {
               const state = await consume(await snapshot(id, cursor));
               // Acknowledgement is insufficient: cancel retains queued inbox entries.
-              if (isIdle(state) && (((seenPrompt || queuedPrompt) && terminal) || (accepted && !submitted))) return result('NATIVE_DSH_CANCELLED');
+              if (isIdle(state) && (((seenPrompt || queuedPrompt) && terminal) || (accepted && !submitted))) return result(outcome);
             } catch { /* Keep waiting within the stop-confirmation window. */ }
             await delay(pollIntervalMs);
           } while (Date.now() < until);
@@ -337,6 +341,9 @@ export function createNativeDshClient({ baseUrl, resolveBaseUrl, fetchImpl = glo
           const admittedAt = Date.now();
           while (true) {
             if (controller.signal.aborted) return await cancel();
+            if (completionSignal?.aborted) return await cancel(null);
+            const closeoutError = closeoutCheck?.();
+            if (closeoutError) return await cancel(closeoutError);
             const state = await consume(await snapshot(id, cursor));
             if (terminal && (seenPrompt || queuedPrompt) && terminal.seq > baseline && isIdle(state)) {
               const kind = terminal.data?.reason?.kind;
@@ -350,6 +357,7 @@ export function createNativeDshClient({ baseUrl, resolveBaseUrl, fetchImpl = glo
             await delay(pollIntervalMs, controller.signal);
           }
         } catch (error) {
+          await diagnostics.record('dsh','transport.failed',{session_id:id,error},'error');
           if (submitted && controller.signal.aborted) return await cancel();
           const busy = submitted || error.code === 'NATIVE_DSH_SESSION_BUSY';
           if (busy) uncertain.add(key);

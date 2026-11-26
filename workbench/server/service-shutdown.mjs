@@ -1,4 +1,4 @@
-export function createServiceShutdown({nativeDshManager,caseAssistantManager,demonstrations,backendManager,state,server,runManager,buildManager,batchManager,scriptOperations,authSessions,requirementsManager,requirementsModel,onError=()=>{},drainMs=10000}) {
+export function createServiceShutdown({workbenchWindow,nativeDshManager,caseAssistantManager,caseManager,demonstrations,backendManager,state,server,runManager,buildManager,batchManager,scriptOperations,authSessions,requirementsManager,requirementsModel,onError=()=>{},drainMs=10000}) {
   let pending;
   return function shutdown() {
     if (pending) return pending;
@@ -22,7 +22,9 @@ export function createServiceShutdown({nativeDshManager,caseAssistantManager,dem
       await stop('native_dsh_stop',()=>nativeDshManager?.shutdown());
       await stop('demonstrations_close',()=>demonstrations?.closeAll());
       await stop('requirements_stop',()=>requirementsManager?.shutdown());
+      await stop('case_document_stop',()=>caseManager?.shutdown());
       await stop('case_assistant_stop',()=>caseAssistantManager?.shutdown());
+      await stop('workbench_window_close',()=>workbenchWindow?.shutdown());
       if (scriptOperations?.active) await stop('script_stop',()=>scriptOperations.stop(scriptOperations.active.operation.operation_id,scriptOperations.active.operation.project_id));
       if (batchManager?.active) await stop('batch_stop',()=>batchManager.stop(batchManager.active.id));
       const stopExecutors = async () => {

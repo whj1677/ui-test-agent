@@ -1,7 +1,7 @@
-import ExcelJS from 'exceljs';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import {openPythonWorkbook} from './python-xlsx-workbook.mjs';
 
 export const CASE_FIELDS = ['external_id', 'title', 'module', 'preconditions', 'test_data', 'steps', 'expected', 'status', 'case_type'];
 
@@ -74,8 +74,8 @@ function csvRecords(text) {
   return records;
 }
 
-async function csvWorkbook(file, fileName) {
-  const bytes = await fs.readFile(file);
+async function csvWorkbook(file, fileName, sourceBytes) {
+  const bytes = sourceBytes === undefined ? await fs.readFile(file) : sourceBytes;
   let text;
   try { text = new TextDecoder('utf-8', { fatal: true }).decode(bytes); }
   catch {
@@ -100,20 +100,19 @@ async function csvWorkbook(file, fileName) {
   return { worksheets: [sheet], getWorksheet: (selected) => selected === sheetName ? sheet : undefined };
 }
 
-async function openWorkbook(file, fileName) {
-  if (path.extname(file).toLowerCase() === '.csv') return csvWorkbook(file, fileName);
-  const workbook = new ExcelJS.Workbook();
-  await workbook.xlsx.readFile(file);
-  return workbook;
+async function openWorkbook(file, fileName, sourceBytes) {
+  if (path.extname(file).toLowerCase() === '.csv') return csvWorkbook(file, fileName, sourceBytes);
+  return openPythonWorkbook(file, {sourceBytes});
 }
 
 function textValue(cell) {
   const value = cell.value;
   if (value == null) return { text: '', formula: false, numeric: false };
   if (typeof value === 'object' && ('formula' in value || 'sharedFormula' in value)) return { text: '', formula: true, numeric: false };
+  if (typeof value === 'object' && 'error' in value) return { text: '', sourceText: String(value.error), cellError: true, formula: false, numeric: false };
   if (typeof value === 'object' && Array.isArray(value.richText)) return { text: value.richText.map((part) => part.text || '').join(''), formula: false, numeric: false };
   if (typeof value === 'object' && value.text) return { text: String(value.text), formula: false, numeric: false };
-  if (value instanceof Date) return { text: value.toISOString(), formula: false, numeric: false };
+  if (value instanceof Date) return { text: value.toISOString(), formula: false, numeric: false, timezoneUnspecified: value.xlsxTimezoneUnspecified === true };
   return { text: String(value), formula: false, numeric: typeof value === 'number' };
 }
 
@@ -131,6 +130,7 @@ function readHeaderLayout(sheet) {
   sheet.getRow(1).eachCell({ includeEmpty: false }, (cell, columnNumber) => {
     const read = textValue(cell);
     if (read.formula) throw new Error('CASE_EXCEL_HEADER_FORMULA_UNSUPPORTED');
+    if (read.cellError) throw new Error('CASE_EXCEL_HEADER_ERROR_UNSUPPORTED');
     const header = read.text.trim();
     if (!header) return;
     if (columnByHeader.has(header)) throw new Error('CASE_EXCEL_HEADER_DUPLICATE');
@@ -144,7 +144,7 @@ function rowHasData(row) {
   let hasData = false;
   row.eachCell({ includeEmpty: false }, (cell) => {
     const read = textValue(cell);
-    if (read.formula || read.text.trim()) hasData = true;
+    if (read.formula || read.cellError || read.text.trim()) hasData = true;
   });
   return hasData;
 }
@@ -153,8 +153,8 @@ export function contentHash(content) {
   return createHash('sha256').update(JSON.stringify(content)).digest('hex').toUpperCase();
 }
 
-export async function inspectWorkbook(file, { file_name } = {}) {
-  const workbook = await openWorkbook(file, file_name);
+export async function inspectWorkbook(file, { file_name, sourceBytes } = {}) {
+  const workbook = await openWorkbook(file, file_name, sourceBytes);
   return {
     sheets: workbook.worksheets.map((sheet) => {
       let rowCount = 0;
@@ -167,8 +167,8 @@ export async function inspectWorkbook(file, { file_name } = {}) {
   };
 }
 
-export async function parseWorksheet(file, { sheet_name, mapping, upload_sha256, file_name }) {
-  const workbook = await openWorkbook(file, file_name);
+export async function parseWorksheet(file, { sheet_name, mapping, upload_sha256, file_name, sourceBytes }) {
+  const workbook = await openWorkbook(file, file_name, sourceBytes);
   const sheet = workbook.getWorksheet(sheet_name);
   if (!sheet) throw new Error('CASE_EXCEL_SHEET_NOT_FOUND');
   const { headers, columnByHeader } = readHeaderLayout(sheet);
@@ -184,18 +184,31 @@ export async function parseWorksheet(file, { sheet_name, mapping, upload_sha256,
     const row = sheet.getRow(rowNumber);
     const values = {};
     const issues = [];
-    const sourceFields = Object.fromEntries(headers.map((header) => [header, textValue(row.getCell(columnByHeader.get(header))).text]));
+    const sourceFields = Object.fromEntries(headers.map((header) => {
+      const read = textValue(row.getCell(columnByHeader.get(header)));
+      return [header, read.sourceText ?? read.text];
+    }));
+    if (sheet.state && sheet.state !== 'visible') issues.push({severity: 'WARNING', code: 'XLSX_HIDDEN_SHEET', row: rowNumber, message: '此用例来自隐藏工作表，请核对原表内容。'});
+    if (row.hidden) issues.push({severity: 'WARNING', code: 'XLSX_HIDDEN_ROW', row: rowNumber, message: `第${rowNumber}行为隐藏行，请核对原表内容。`});
+    if (sheet.issues?.some(issue => issue.code === 'XLSX_IMAGES_UNREAD')) issues.push({severity: 'WARNING', code: 'XLSX_IMAGES_UNREAD', row: rowNumber, message: '工作簿中的图片未读取；如图片包含用例信息，请另行补充。'});
+    if (sheet.issues?.some(issue => issue.code === 'XLSX_CHARTS_UNREAD')) issues.push({severity: 'WARNING', code: 'XLSX_CHARTS_UNREAD', row: rowNumber, message: '工作簿中的图表未读取；如图表包含用例信息，请另行补充。'});
     for (const field of CASE_FIELDS) {
       const header = mapping[field];
       if (!header) { values[field] = ''; continue; }
       const columnNumber = columnByHeader.get(header);
       if (!columnNumber) throw new Error('CASE_EXCEL_MAPPING_HEADER_NOT_FOUND');
-      const read = textValue(row.getCell(columnNumber));
+      const cell = row.getCell(columnNumber);
+      const read = textValue(cell);
       if (read.formula) issues.push({ severity: 'ERROR', code: 'FORMULA_UNSUPPORTED', field, row: rowNumber, message: `第${rowNumber}行“${header}”为公式，首版不读取或计算公式。` });
+      if (read.cellError) issues.push({severity: 'ERROR', code: 'XLSX_CELL_ERROR', field, row: rowNumber, message: `第${rowNumber}行“${header}”是 Excel 错误值（${read.sourceText}），请修正后重新导入。`});
+      const formattedNumber = cell.issues?.includes('XLSX_NUMBER_DISPLAY_FORMAT_UNREAD');
+      if (formattedNumber) issues.push({severity: 'WARNING', code: 'XLSX_NUMBER_DISPLAY_FORMAT_UNREAD', field, row: rowNumber, message: `第${rowNumber}行“${header}”使用数字显示格式；这里读取的是存储值，可能与 Excel 显示内容不同，请核对。`});
+      if (cell.hidden || sheet.getRow(1).getCell(columnNumber).hidden) issues.push({severity: 'WARNING', code: 'XLSX_HIDDEN_COLUMN', field, row: rowNumber, message: `“${header}”列在原表中隐藏，请核对该字段。`});
+      if (read.timezoneUnspecified) issues.push({ severity: 'WARNING', code: 'EXCEL_DATE_TIMEZONE_UNSPECIFIED', field, row: rowNumber, message: `第${rowNumber}行“${header}”的 Excel 日期没有时区；为兼容历史数据按 UTC 格式表示，不表示原文件声明了时区。` });
       if (field === 'external_id' && read.numeric) issues.push({ severity: 'WARNING', code: 'NUMERIC_CASE_ID', field, row: rowNumber, message: `第${rowNumber}行用例编号为数值，原文件若含前导零将无法可靠恢复。` });
       values[field] = read.text;
     }
-    if (!Object.values(values).some((value) => value.trim())) continue;
+    if (!Object.values(values).some((value) => value.trim()) && !issues.some(issue => issue.severity === 'ERROR')) continue;
     if (!values.external_id.trim()) issues.push({ severity: 'ERROR', code: 'CASE_ID_REQUIRED', field: 'external_id', row: rowNumber, message: `第${rowNumber}行缺少用例编号。` });
     if (!values.title.trim()) issues.push({ severity: 'ERROR', code: 'CASE_TITLE_REQUIRED', field: 'title', row: rowNumber, message: `第${rowNumber}行缺少标题。` });
     const actions = positionedLines(values.steps);

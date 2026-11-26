@@ -1,17 +1,20 @@
 import { caseAssistantApi } from './case-assistant-api.js';
 import { requirementsApi as sourceApi } from './requirements-api.js';
+import { xlsxCoverageMessages, xlsxErrorMessage } from './xlsx-coverage.js';
+import { localDocumentErrorMessage } from './local-document.js';
+import { openWorkbenchWindow } from './api.js';
 
 const esc = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
 const rows = value => Array.isArray(value) ? value : [];
 const sourceId = source => source.snapshot_id || source.source_id;
-const sourceName = source => (source.file_name || source.fileName || sourceId(source)) + (source.reading_method === 'local-office' ? ` · ${source.reading?.provider === 'wps' ? 'WPS' : 'Word'} 部分读取` : '');
+const sourceName = source => (source.file_name || source.fileName || sourceId(source)) + (source.reading_method === 'python-local-path' ? ' · 本机 Python 读取' : source.reading_method === 'local-office' ? ` · ${source.reading?.provider === 'wps' ? 'WPS' : 'Word'} 部分读取` : '');
 const drafts = new Map();
 const activeStatus = status => ['RUNNING', 'QUEUED', 'CANCEL_REQUESTED'].includes(status);
 const pathFor = projectId => `#/projects/${encodeURIComponent(projectId)}/requirements`;
 const issueText = issue => typeof issue === 'string' ? issue : issue?.message || issue?.question || issue?.text || issue?.code || '待补充';
 export function assistantLocalWordPath(text) {
   const value=String(text || '').trim().replace(/^"([^"\r\n]+)"$/,'$1');
-  return /^[a-z]:[\\/][^\r\n\0]*\.docx$/i.test(value) && value.length<=2000 ? value : null;
+  return /^[a-z]:[\\/][^\r\n\0]*\.(docx|xlsx)$/i.test(value) && value.length<=2000 ? value : null;
 }
 
 export function activeAssistantConversation(listing, projectId) {
@@ -22,7 +25,7 @@ export function activeAssistantConversation(listing, projectId) {
 
 export function assistantErrorText(error) {
   const code = error?.code || error?.message || (typeof error === 'string' ? error : '');
-  return ({
+  return localDocumentErrorMessage(code) || xlsxErrorMessage(code) || ({
     WORKBENCH_UNREACHABLE: '暂时无法连接工作台，输入和已上传资料已保留。请恢复连接后重试。',
     CASE_ASSISTANT_UNAVAILABLE: 'AI 用例助手尚未启用。请先配置模型密钥，等任务结束后正常停止工作台，再运行“启用模型工作台.cmd”。当前可先添加资料，启用后再发送。',
     CASE_ASSISTANT_MODEL_UNAVAILABLE: 'AI 用例助手尚未启用。请先配置模型密钥，再用“启用模型工作台.cmd”启动；已运行时请先正常停止。',
@@ -42,12 +45,25 @@ export function assistantErrorText(error) {
     CASE_ASSISTANT_TOOL_JSON_INVALID: '模型返回的用例数据格式仍不正确，本轮未完成。资料、对话和之前已完成的草稿已保留，可缩小范围后继续。',
     CASE_ASSISTANT_EXPORT_EMPTY: '本轮还没有格式合格的用例草稿，请让助手修正格式后再下载。',
     CASE_ASSISTANT_EXPORT_RESPONSE_INVALID: '下载内容不是 Excel 文件，请重试或联系管理员。',
-    REQUIREMENT_FILE_TYPE_UNSUPPORTED: '请上传 Word（.docx）、Markdown 或 PNG/JPEG 截图。',
+    CASE_ASSISTANT_DRAFT_REVISION_CONFLICT: '这轮草稿已在其他页面更新。请保留当前输入，重新打开对话核对最新内容。',
+    CASE_ASSISTANT_DRAFT_TRANSFERRED_CONFLICT: '这条草稿已转入用例库。请在用例库查看和编辑。',
+    CASE_ASSISTANT_DRAFT_INVALID: '部分字段超出长度或步骤数量限制，请精简后保存。',
+    CASE_ASSISTANT_DRAFT_NOT_READY: '所选用例仍有必填内容待补充，请查看各条用例的检查提示。',
+    CASE_ASSISTANT_EXTERNAL_ID_CONFLICT: '所选用例中有编号已存在于当前项目。请修改冲突编号后重试。',
+    REQUIREMENT_FILE_TYPE_UNSUPPORTED: '请上传 Word（.docx）、Excel（.xlsx）、Markdown 或 PNG/JPEG 截图。旧版 .xls 请另存为 .xlsx。',
+    REQUIREMENT_PYTHON_RUNTIME_MISSING: '本机文档读取组件缺失或无法启动，资料未导入。请联系工作台管理员修复安装后重试。',
+    REQUIREMENT_PYTHON_READ_FAILED: '文档读取失败，资料未导入。请重试；仍失败时联系工作台管理员排查。',
+    REQUIREMENT_PYTHON_READ_TIMEOUT: '文档读取超时，资料未导入。请重试，或拆分文档后再次上传。',
+    REQUIREMENT_PYTHON_READ_CANCELLED: '已取消文档读取，资料未导入。',
+    REQUIREMENT_PYTHON_OUTPUT_LIMIT: '文档读取结果超过处理上限，资料未导入。请拆分文档后再次上传。',
+    REQUIREMENT_PYTHON_SEMANTIC_MISMATCH: '文档读取结果未通过一致性检查，资料未导入。请联系工作台管理员排查。',
     REQUIREMENT_OFFICE_REQUIRED: '未找到可用的本机 Word/WPS 文字自动化接口。请确认已安装并激活相应软件，且企业允许本机读取。',
-    REQUIREMENT_OFFICE_BUSY: '本机 Word/WPS 暂时无法提供独立读取实例。请保存文档并自行关闭该软件后重试，工作台不会关闭你的文档。',
+    REQUIREMENT_OFFICE_BUSY: '未能创建独立且空闲的 Word/WPS 读取实例，请稍后重试。可导出诊断日志协助排查。',
+    REQUIREMENT_OFFICE_SAFE_MODE_UNSUPPORTED: '本机 Word/WPS 无法确认已禁用宏或外链更新，尚未打开资料。请导出诊断日志协助排查。',
+    REQUIREMENT_OFFICE_UNSAVED: '这份原件在 WPS 中有未保存修改，请保存后重试，以确保引用内容与原件一致。',
     REQUIREMENT_OFFICE_PERMISSION_DENIED: '本机 Word/WPS 未获准读取这份文档，请确认企业文档权限。原文件未修改。',
-    REQUIREMENT_OFFICE_OPEN_FAILED: '当前方式未能读取文档。可在当前输入框单独粘贴原始 .docx 文件的完整路径，再点击发送，由本机 Word/WPS 读取。仍失败时请检查文档权限。',
-    REQUIREMENT_OFFICE_PATH_INVALID: '请在当前输入框粘贴本机原始 .docx 文件的完整路径，例如 D:\\需求资料\\需求.docx。',
+    REQUIREMENT_OFFICE_OPEN_FAILED: '旧版文档读取失败。请点击“添加本机 Word/Excel”，重新选择本机原件。',
+    REQUIREMENT_OFFICE_PATH_INVALID: '请点击“添加本机 Word/Excel”，在文件选择器中选择本机原件。',
     REQUIREMENT_OFFICE_TIMEOUT: '本机文档读取超时，请检查 Word/WPS 的登录或权限提示后重试。',
     REQUIREMENT_OFFICE_CANCELLED: '已取消本机文档读取，原文件与已有资料保留。',
     REQUIREMENT_OFFICE_EMPTY: 'Word 已打开文件，但没有提取到正文或表格；图片等对象尚未读取。',
@@ -70,17 +86,63 @@ function contentWarningCount(item) {
   return Number.isInteger(count) && count >= 0 ? count : rows(item.checks?.issues).filter(issue => issue?.severity === 'WARNING').length || rows(item.pending_questions).length;
 }
 
-function caseHtml(item) {
-  const ready = item.checks?.ready === true;
-  return `<details class="ca-case"><summary><strong>${esc(item.external_id || item.case_id)} · ${esc(item.title)}</strong><span class="badge">${item.case_type === 'BACKEND' ? '后端' : item.case_type === 'UI' ? '前端' : '未分类'}</span><span class="badge ${ready ? '' : 'warning'}">${ready ? '内容待核对' : '格式待修正'}</span></summary><div class="ca-case-content"><dl><dt>模块</dt><dd>${esc(item.module || '未提供')}</dd><dt>前置条件</dt><dd>${esc(item.preconditions || '未提供')}</dd><dt>测试数据</dt><dd>${esc(item.test_data || '未提供')}</dd></dl>${rows(item.steps).map(step => `<div class="ca-step"><strong>步骤 ${esc(step.order)}</strong><p>${esc(step.action)}</p><small>预期结果</small><p>${esc(step.expected || '待补充')}</p></div>`).join('')}${rows(item.pending_questions).length ? `<div class="ca-questions"><strong>内容待补充，可在 Excel 中修改</strong><ul>${item.pending_questions.map(q => `<li>${esc(issueText(q))}</li>`).join('')}</ul></div>` : ''}${rows(item.checks?.issues).length ? `<ul>${item.checks.issues.map(issue => `<li>${esc(issueText(issue))}</li>`).join('')}</ul>` : ''}</div></details>`;
+function transferable(item) {
+  return item.checks?.ready === true && !rows(item.checks.issues).some(issue => issue.code === 'STEP_EXPECTED_UNRESOLVED') && !item.transferred_case_id;
+}
+
+function casePreviewHtml(item) {
+  return `<dl><dt>模块</dt><dd>${esc(item.module || '未提供')}</dd><dt>前置条件</dt><dd>${esc(item.preconditions || '未提供')}</dd><dt>测试数据</dt><dd>${esc(item.test_data || '未提供')}</dd></dl>
+    ${rows(item.steps).map(step => `<div class="ca-step"><strong>步骤 ${esc(step.order)}</strong><p>${esc(step.action)}</p><small>预期结果</small><p>${esc(step.expected || '待补充')}</p></div>`).join('')}
+    ${rows(item.checks?.issues).length ? `<ul>${item.checks.issues.map(issue => `<li>${issue.step_order ? `步骤 ${esc(issue.step_order)} · ` : ''}${esc(issueText(issue))}</li>`).join('')}</ul>` : ''}`;
+}
+
+function caseStepEditor(step, index) {
+  return `<fieldset class="ca-step" data-ca-edit-step><legend>步骤 ${index + 1}</legend>
+    <label class="field"><span>操作</span><input name="action" maxlength="3000" value="${esc(step.action)}"></label>
+    <label class="field"><span>预期结果</span><input name="expected" maxlength="3000" value="${esc(step.expected)}"></label>
+    <button class="button small" type="button" data-ca-remove-step>移除步骤</button></fieldset>`;
+}
+
+function caseDraftEditor(item) {
+  return `<form data-ca-edit-form>
+    <div class="form-grid">
+      <label class="field"><span>用例编号</span><input name="external_id" maxlength="200" value="${esc(item.external_id)}"></label>
+      <label class="field"><span>标题</span><input name="title" maxlength="500" value="${esc(item.title)}"></label>
+      <label class="field"><span>类型</span><select name="case_type"><option value="">选择类型</option><option value="UI" ${item.case_type === 'UI' ? 'selected' : ''}>前端</option><option value="BACKEND" ${item.case_type === 'BACKEND' ? 'selected' : ''}>后端</option></select></label>
+      <label class="field"><span>模块</span><input name="module" maxlength="500" value="${esc(item.module)}"></label>
+      <label class="field"><span>前置条件</span><textarea name="preconditions" maxlength="5000" rows="2">${esc(item.preconditions)}</textarea></label>
+      <label class="field"><span>测试数据</span><textarea name="test_data" maxlength="5000" rows="2">${esc(item.test_data)}</textarea></label>
+    </div>
+    <div data-ca-edit-steps>${rows(item.steps).map(caseStepEditor).join('')}</div>
+    <div class="actions"><button class="button" type="button" data-ca-add-step>添加步骤</button>
+    <button class="button primary" type="submit">保存草稿</button><button class="button" type="button" data-ca-cancel-edit>取消编辑</button></div>
+    <p class="ca-result-note" data-ca-edit-status role="status"></p>
+  </form>`;
+}
+
+function caseHtml(item, index, { editable, editing, selected, open, projectId }) {
+  const ready = transferable(item);
+  const label = item.external_id || item.title || item.case_id;
+  const status = item.transferred_deleted ? '已从用例库删除' : item.transferred_case_id ? '已转入' : ready ? '内容待核对' : item.checks?.ready ? '预期待补充' : '格式待修正';
+  return `<div class="ca-case">
+    ${editable ? `<input type="checkbox" class="checkbox" data-ca-select="${index}" aria-label="选择 ${esc(label)}" ${selected ? 'checked' : ''} ${!ready || editing != null ? 'disabled' : ''}>` : ''}
+    <details data-ca-preview="${index}" ${open || editing === index ? 'open' : ''}>
+      <summary><strong>${esc(label)} · ${esc(item.title)}</strong><span class="badge">${item.case_type === 'BACKEND' ? '后端' : item.case_type === 'UI' ? '前端' : '未分类'}</span><span class="badge ${ready || item.transferred_case_id ? '' : 'warning'}">${status}</span></summary>
+      <div class="ca-case-content">
+        ${editing === index ? caseDraftEditor(item) : casePreviewHtml(item)}
+        ${editable && editing == null && !item.transferred_case_id ? `<button class="button" type="button" data-ca-edit="${index}">编辑</button>` : ''}
+        ${item.transferred_case_id && !item.transferred_deleted ? `<a class="button" data-nav href="#/projects/${encodeURIComponent(projectId)}/cases/${encodeURIComponent(item.transferred_case_id)}?tab=content">查看已转入用例</a>` : ''}
+        ${item.original && editing !== index ? `<details class="ca-checks"><summary>查看原始生成稿</summary><p>${esc(item.original.external_id)} · ${esc(item.original.title)}</p>${casePreviewHtml(item.original)}</details>` : ''}
+      </div>
+    </details></div>`;
 }
 
 export function assistantSourceFilesHtml({ selectedIds = [], files = [], sources = [], conversationSourceIds = [], disabled = false }) {
   const existing = new Map(sources.map(source => [sourceId(source), source]));
   const retained = new Set(conversationSourceIds);
   return [...new Set([...conversationSourceIds, ...selectedIds])].map(id => {
-    const name = sourceName(existing.get(id) || { source_id: id });
-    return `<span class="ca-file"><span>${esc(name)}${retained.has(id) ? ' · 已在本对话' : ''}</span>${retained.has(id) ? '' : `<button type="button" data-ca-remove-source="${esc(id)}" aria-label="移除资料 ${esc(name)}" ${disabled ? 'disabled' : ''}>×</button>`}</span>`;
+    const source = existing.get(id) || { source_id: id }, name = sourceName(source), gaps = xlsxCoverageMessages(source);
+    return `<span class="ca-file"><span>${esc(name)}${retained.has(id) ? ' · 已在本对话' : ''}${gaps.length ? `<small>部分读取：${esc(gaps.join(' '))}</small>` : ''}</span>${retained.has(id) ? '' : `<button type="button" data-ca-remove-source="${esc(id)}" aria-label="移除资料 ${esc(name)}" ${disabled ? 'disabled' : ''}>×</button>`}</span>`;
   }).join('') + files.map((file, i) => `<span class="ca-file"><span>${esc(file.name)} · 待上传</span><button type="button" data-ca-remove-file="${i}" aria-label="移除文件 ${esc(file.name)}" ${disabled ? 'disabled' : ''}>×</button></span>`).join('');
 }
 
@@ -88,7 +150,8 @@ export function assistantSourcePickerHtml({ sources = [], selectedIds = [], conv
   const selected = new Set(selectedIds), retained = new Set(conversationSourceIds);
   return sources.length ? sources.map(source => {
     const id = sourceId(source), inConversation = retained.has(id);
-    return `<label class="ca-source-option"><input type="checkbox" data-ca-source="${esc(id)}" ${selected.has(id) || inConversation ? 'checked' : ''} ${disabled || inConversation ? 'disabled' : ''}><span>${esc(sourceName(source))}${inConversation ? ' · 已在本对话' : ''}</span></label>`;
+    const gaps = xlsxCoverageMessages(source);
+    return `<label class="ca-source-option"><input type="checkbox" data-ca-source="${esc(id)}" ${selected.has(id) || inConversation ? 'checked' : ''} ${disabled || inConversation ? 'disabled' : ''}><span>${esc(sourceName(source))}${inConversation ? ' · 已在本对话' : ''}${gaps.length ? `<small>部分读取：${esc(gaps.join(' '))}</small>` : ''}</span></label>`;
   }).join('') : '<p class="muted">还没有已上传资料。</p>';
 }
 
@@ -109,7 +172,7 @@ export function assistantResultContext(conversation, selectedTurnId) {
   return { heading: `第 ${index + 1} 轮用例${suffix}`, notice: running ? `本轮正在处理，以下为第 ${index + 1} 轮已保存结果。` : '' };
 }
 
-export function assistantResultHtml(turn, { heading = '本轮用例', notice = '' } = {}) {
+export function assistantResultHtml(turn, { heading = '本轮用例', notice = '', allowEdit = true, editing = null, selected = new Set(), opened = new Set(), projectId = '' } = {}) {
   if (!turn) return '';
   const cases = rows(turn.cases);
   const ui = cases.filter(item => item.case_type === 'UI' && item.checks?.ready === true).length;
@@ -121,7 +184,19 @@ export function assistantResultHtml(turn, { heading = '本轮用例', notice = '
   const terminalNotice = failed ? `<div class="notice warning"><strong>${turn.status === 'CANCELLED' ? '本轮已停止' : turn.status === 'INTERRUPTED' ? '本轮处理已中断' : '本轮未完成'}</strong><p>${esc(turn.status === 'CANCELLED' ? '已保存的对话和资料保留，可以继续补充。' : assistantErrorText(turn.error))}</p>${turn.error ? `<details><summary>查看原因</summary><p>${esc(issueText(turn.error))}</p></details>` : ''}</div>` : '';
   if (!cases.length && !issues.length) return terminalNotice;
   const canExport = turn.status === 'COMPLETED';
-  return `${terminalNotice}<div class="ca-result-header"><div><h2>${esc(heading)}</h2>${notice ? `<p>${esc(notice)}</p>` : ''}<p>可下载草稿 ${ui + backend} 条${pending ? ` · 格式待修正 ${pending} 条` : ''}${contentWarnings ? ` · 含内容提示 ${contentWarnings} 条` : ''}</p></div></div><div class="ca-downloads"><button class="button primary" type="button" data-ca-export="UI" data-turn-id="${esc(turn.id)}" ${!ui || !canExport ? 'disabled' : ''}>下载前端 Excel 草稿（${ui}）</button><button class="button" type="button" data-ca-export="BACKEND" data-turn-id="${esc(turn.id)}" ${!backend || !canExport ? 'disabled' : ''}>下载后端 Excel 草稿（${backend}）</button></div><p class="ca-result-note">用例均为待确认、未执行。业务疑问不影响下载格式合格的草稿；请由测试工程师核对、修改后自行导入用例库。格式检查不保证业务内容正确。</p>${issues.length ? `<details class="ca-checks"><summary>检查提示（${issues.length} 项）</summary><ul>${issues.map(issue => `<li>${issue.case_id ? `${esc(issue.case_id)}：` : ''}${esc(issueText(issue))}</li>`).join('')}</ul></details>` : ''}${imageObservationsHtml(turn)}${cases.map(caseHtml).join('')}`;
+  const editable = allowEdit && canExport;
+  const eligible = cases.filter(transferable).length;
+  return `${terminalNotice}<div class="ca-result-header"><div><h2>${esc(heading)}</h2>${notice ? `<p>${esc(notice)}</p>` : ''}<p>可下载草稿 ${ui + backend} 条${pending ? ` · 格式待修正 ${pending} 条` : ''}${contentWarnings ? ` · 含内容提示 ${contentWarnings} 条` : ''}</p></div></div>
+    <div class="ca-downloads">
+      ${editable && cases.length ? `<button class="button primary" type="button" data-ca-transfer disabled>转入用例库（${selected.size}）</button>
+        <button class="button" type="button" data-ca-select-ready ${!eligible || editing != null ? 'disabled' : ''}>选择可转入（${eligible}）</button>` : ''}
+      <button class="button" type="button" data-ca-export="UI" data-turn-id="${esc(turn.id)}" ${!ui || !canExport || editing != null ? 'disabled' : ''}>下载前端 Excel 草稿（${ui}）</button>
+      <button class="button" type="button" data-ca-export="BACKEND" data-turn-id="${esc(turn.id)}" ${!backend || !canExport || editing != null ? 'disabled' : ''}>下载后端 Excel 草稿（${backend}）</button>
+    </div>
+    <p class="ca-result-note">转入后的用例为待确认、未执行。格式检查通过后，仍需在用例库核对业务内容。</p>
+    <p class="ca-result-note" data-ca-result-status role="status"></p>
+    ${issues.length ? `<details class="ca-checks"><summary>检查提示（${issues.length} 项）</summary><ul>${issues.map(issue => `<li>${issue.case_id ? `${esc(issue.case_id)}：` : ''}${esc(issueText(issue))}</li>`).join('')}</ul></details>` : ''}
+    ${imageObservationsHtml(turn)}${cases.map((item, index) => caseHtml(item, index, { editable, editing, selected: selected.has(index), open: opened.has(index), projectId })).join('')}`;
 }
 
 export function assistantMessagesHtml(conversation) {
@@ -166,7 +241,7 @@ function loadDraft(key) {
   if (drafts.has(key)) return drafts.get(key);
   let saved = {};
   try { saved = JSON.parse(sessionStorage.getItem(key) || '{}'); } catch { /* Memory still preserves the draft if storage is unavailable. */ }
-  const draft = { text: saved.text || '', sourceIds: new Set(rows(saved.sourceIds)), files: [], request: saved.request || null };
+  const draft = { text: saved.text || '', sourceIds: new Set(rows(saved.sourceIds)), files: [], localFiles: [], request: saved.request || null };
   drafts.set(key, draft);
   return draft;
 }
@@ -174,11 +249,13 @@ function saveDraft(key, draft) {
   try { sessionStorage.setItem(key, JSON.stringify({ text: draft.text, sourceIds: [...draft.sourceIds], request: draft.request })); } catch { /* A full/blocked storage must not discard the in-memory draft. */ }
 }
 
-export async function renderCaseAssistant({ project, query = new URLSearchParams(), showPage, go, isCurrent = () => true, assistantApi = caseAssistantApi, requirementsApi = sourceApi, root = globalThis.document }) {
+export async function renderCaseAssistant({ project, query = new URLSearchParams(), showPage, go, isCurrent = () => true, assistantApi = caseAssistantApi, requirementsApi = sourceApi, root = globalThis.document, localDocuments, openWorkbench = openWorkbenchWindow }) {
   const projectId = project.project_id;
   const route = pathFor(projectId);
   const activeKey = `case-assistant-active:${projectId}`;
   let alive = true, generation = 0, conversation = null, index = [], sources = [], capability = true, busy = false, selectedTurnId = '', stopPolling = null;
+  let paintedTurnId = '', editingCase = null;
+  const selectedDrafts = new Set();
   let storedId = '';
   try { storedId = sessionStorage.getItem(activeKey) || ''; } catch { /* Optional restoration only. */ }
   let conversationId = query.get('conversation') || (query.has('new') ? '' : storedId);
@@ -192,9 +269,73 @@ export async function renderCaseAssistant({ project, query = new URLSearchParams
   const activeTurn = () => rows(conversation?.turns).find(turn => turn.id === conversation?.active_turn_id) || rows(conversation?.turns).find(turn => activeStatus(turn.status));
   const materialsDisabled = () => busy || Boolean(activeTurn());
   const disabled = () => materialsDisabled() || !capability;
+  let localNotice = '';
+  const localBridge = () => localDocuments || root?.defaultView?.workbenchLocalDocuments || globalThis.workbenchLocalDocuments;
+  const hasLocalBridge = () => typeof localBridge()?.importFile === 'function';
+
+  function paintLocalFiles(message) {
+    if (!current()) return;
+    if (message !== undefined) localNotice = message;
+    const status = find('[data-ca-local-status]');
+    if (status) status.textContent = localNotice;
+    const list = find('[data-ca-local-files]');
+    if (list) list.innerHTML = draft.localFiles.map(item => `<div class="ca-local-file${item.error ? ' ca-local-file-error' : ''}"><strong>${esc(item.file.name)}</strong><span>${esc(item.state === 'READING' ? '正在读取本机原件…' : item.error ? `未读取：${assistantErrorText(item.error)}` : '等待读取本机原件…')}</span></div>`).join('') + (draft.localFiles.length ? '<p class="ca-upload-help">未读取文件仅暂存在当前页面，刷新后需重新拖入。</p>' : '');
+    const retry = find('[data-ca-retry-local]');
+    if (retry) { retry.hidden = !draft.localFiles.length; retry.disabled = materialsDisabled() || !hasLocalBridge(); }
+    const remove = find('[data-ca-remove-local]');
+    if (remove) { remove.hidden = !draft.localFiles.length; remove.disabled = materialsDisabled(); }
+    const open = find('[data-ca-open-workbench]');
+    if (open) { open.hidden = hasLocalBridge() || !draft.localFiles.length; open.disabled = materialsDisabled(); }
+  }
+
+  function attachLocalSource(saved, targetDraft = draft) {
+    const source = saved.source || saved.snapshot || saved, id = sourceId(source);
+    if (!id) throw new Error('REQUIREMENT_UPLOAD_RESPONSE_INVALID');
+    if (!sources.some(row => sourceId(row) === id)) sources.push(source);
+    targetDraft.sourceIds.add(id);
+    return source;
+  }
+
+  async function readLocalFiles() {
+    if (!current() || materialsDisabled()) {
+      paintLocalFiles('当前正在处理，请完成后再拖入或重试资料。'); return;
+    }
+    if (!hasLocalBridge()) {
+      paintLocalFiles('请使用程序工作台窗口直接拖入 Word/Excel；普通浏览器不能把原件路径交给 Python。待处理文件已保留。'); return;
+    }
+    const targetDraft = draft, targetKey = draftKey, pending = [...draft.localFiles];
+    let completed = 0, failed = 0;
+    busy = true; paintControls();
+    try {
+      for (let index = 0; index < pending.length && current(); index++) {
+        const item = pending[index];
+        item.state = 'READING'; item.error = null;
+        paintLocalFiles(`正在读取 ${index + 1}/${pending.length}：${item.file.name}。原件保留，读取不会发送给模型。`);
+        try {
+          if (!Number.isSafeInteger(item.file.size) || item.file.size < 1 || item.file.size > 10 * 1024 * 1024) throw new Error('REQUIREMENT_SOURCE_SIZE_INVALID');
+          const saved = await localBridge().importFile(item.file, {projectId, kind:'PRD'});
+          attachLocalSource(saved, targetDraft);
+          targetDraft.localFiles.splice(targetDraft.localFiles.indexOf(item), 1); completed++;
+        } catch (error) {
+          item.state = 'FAILED'; item.error = error?.code || error?.message || 'REQUIREMENT_LOCAL_PYTHON_READ_FAILED'; failed++;
+        }
+        saveDraft(targetKey, targetDraft);
+        if (current()) { paintFiles(); paintLocalFiles(); }
+      }
+    } finally {
+      busy = false;
+      if (current()) {
+        paintControls(); paintFiles();
+        paintLocalFiles(completed > 0
+          ? `本次已读取 ${completed} 份${failed ? `，${failed} 份未读取，可重试或移除` : ''}。已读取的资料已加入当前对话；继续输入测试范围后再发送。`
+          : '本次尚未读取成功，请重试或移除未读取资料。已输入的测试范围和已读取资料保留。');
+      }
+    }
+  }
 
   function paintFiles() {
     if (!current()) return;
+    if (draft.files.length || draft.sourceIds.size) find('[data-ca-compose-hint]').textContent = '';
     const conversationSourceIds = rows(conversation?.source_ids);
     const retained = new Set(conversationSourceIds);
     const list = find('[data-ca-files]');
@@ -204,13 +345,15 @@ export async function renderCaseAssistant({ project, query = new URLSearchParams
     for (const node of all('[data-ca-remove-source]')) node.addEventListener('click', () => { if (retained.has(node.dataset.caRemoveSource)) return; draft.sourceIds.delete(node.dataset.caRemoveSource); saveDraft(draftKey, draft); paintFiles(); });
     for (const node of all('[data-ca-remove-file]')) node.addEventListener('click', () => { draft.files.splice(Number(node.dataset.caRemoveFile), 1); paintFiles(); });
     for (const node of all('[data-ca-source]')) node.addEventListener('change', () => { if (retained.has(node.dataset.caSource)) return; if (node.checked) draft.sourceIds.add(node.dataset.caSource); else draft.sourceIds.delete(node.dataset.caSource); saveDraft(draftKey, draft); paintFiles(); });
+    paintLocalFiles();
   }
 
   function paintControls() {
     if (!current()) return;
     const send = find('[data-ca-send]');
-    if (send) { send.disabled = materialsDisabled() || (!capability && !assistantLocalWordPath(draft.text)); send.textContent = busy ? '正在提交…' : activeTurn() ? '正在处理…' : '发送'; }
+    if (send) { send.disabled = materialsDisabled() || editingCase != null || draft.localFiles.length > 0 || (!capability && !assistantLocalWordPath(draft.text)); send.textContent = busy ? '正在提交…' : activeTurn() ? '正在处理…' : '发送'; }
     const upload = find('[data-ca-upload]'); if (upload) upload.disabled = materialsDisabled();
+    const local = find('[data-ca-local]'); if (local) local.disabled = materialsDisabled();
     const fresh = find('[data-ca-new]'); if (fresh) { fresh.disabled = busy || Boolean(activeTurn()); fresh.title = activeTurn() ? '本项目正在生成用例，请继续查看当前进度，完成后可新建对话。' : ''; }
   }
 
@@ -222,9 +365,19 @@ export async function renderCaseAssistant({ project, query = new URLSearchParams
     if (!turns.some(turn => turn.id === selectedTurnId)) selectedTurnId = turns.at(-1)?.id || '';
     const selected = turns.find(turn => turn.id === selectedTurnId);
     const resultNode = find('[data-ca-results]');
+    const opened = paintedTurnId === selectedTurnId
+      ? new Set([...all('[data-ca-preview][open]')].map(node => Number(node.dataset.caPreview))) : new Set();
+    if (paintedTurnId !== selectedTurnId) {
+      selectedDrafts.clear();
+      editingCase = null;
+      paintedTurnId = selectedTurnId;
+    }
     resultNode.hidden = !selected;
-    resultNode.innerHTML = `${turns.length > 1 ? `<label class="ca-turn-select">查看结果<select data-ca-turn>${turns.map((turn, i) => `<option value="${esc(turn.id)}" ${turn.id === selectedTurnId ? 'selected' : ''}>第 ${rows(conversation.turns).indexOf(turn) + 1} 轮${i === turns.length - 1 ? '（最新记录）' : ''}</option>`).join('')}</select></label>` : ''}${assistantResultHtml(selected, assistantResultContext(conversation, selectedTurnId))}`;
+    resultNode.innerHTML = `${turns.length > 1 ? `<label class="ca-turn-select">查看结果<select data-ca-turn ${editingCase != null ? 'disabled' : ''}>${turns.map((turn, i) => `<option value="${esc(turn.id)}" ${turn.id === selectedTurnId ? 'selected' : ''}>第 ${rows(conversation.turns).indexOf(turn) + 1} 轮${i === turns.length - 1 ? '（最新记录）' : ''}</option>`).join('')}</select></label>` : ''}${assistantResultHtml(selected, {
+      ...assistantResultContext(conversation, selectedTurnId), allowEdit: !activeTurn(), editing: editingCase, selected: selectedDrafts, opened, projectId,
+    })}`;
     find('[data-ca-turn]')?.addEventListener('change', event => { selectedTurnId = event.target.value; paintConversation(); });
+    if (selected?.status === 'COMPLETED' && !activeTurn()) bindDraftActions(selected, resultNode);
     find('[data-ca-cancel]')?.addEventListener('click', async event => {
       event.target.disabled = true;
       try { const next = await assistantApi.cancel(projectId, conversationId); if (!current()) return; conversation = next; paintConversation(); }
@@ -244,6 +397,109 @@ export async function renderCaseAssistant({ project, query = new URLSearchParams
     paintControls();
   }
 
+  function bindDraftActions(turn, resultNode) {
+    const transfer = find('[data-ca-transfer]');
+    const status = find('[data-ca-result-status]');
+    const checks = [...all('[data-ca-select]')];
+    const updateSelection = () => {
+      transfer.disabled = !selectedDrafts.size || editingCase != null;
+      transfer.textContent = `转入用例库（${selectedDrafts.size}）`;
+    };
+    for (const checkbox of checks) checkbox.addEventListener('change', () => {
+      const index = Number(checkbox.dataset.caSelect);
+      if (checkbox.checked) selectedDrafts.add(index);
+      else selectedDrafts.delete(index);
+      updateSelection();
+    });
+    find('[data-ca-select-ready]')?.addEventListener('click', () => {
+      for (const checkbox of checks.filter(node => !node.disabled)) {
+        checkbox.checked = true;
+        selectedDrafts.add(Number(checkbox.dataset.caSelect));
+      }
+      updateSelection();
+    });
+
+    async function submitDraft(node, pending, action) {
+      if (busy) return;
+      busy = true;
+      const controls = [...resultNode.querySelectorAll('button:enabled, input:enabled, select:enabled, textarea:enabled')];
+      for (const control of controls) control.disabled = true;
+      node.textContent = pending;
+      paintControls();
+      try {
+        const data = await action();
+        if (current()) return data;
+      } catch (error) {
+        if (current()) node.textContent = assistantErrorText(error);
+      } finally {
+        busy = false;
+        if (current()) {
+          for (const control of controls) control.disabled = false;
+          paintControls();
+        }
+      }
+    }
+
+    if (transfer) {
+      updateSelection();
+      transfer.addEventListener('click', async () => {
+        const receipt = await submitDraft(status, '正在转入用例，请稍候…', () =>
+          assistantApi.transferDrafts(projectId, conversationId, turn.id, { revision: turn.draft_revision, indices: [...selectedDrafts] }));
+        if (receipt?.batch_id) go(`#/projects/${encodeURIComponent(projectId)}/cases?assistant_import=${encodeURIComponent(receipt.batch_id)}`);
+      });
+    }
+    for (const button of all('[data-ca-edit]')) button.addEventListener('click', () => {
+      editingCase = Number(button.dataset.caEdit);
+      paintConversation();
+      find('[data-ca-edit-form] [name="external_id"]').focus();
+    });
+    const form = find('[data-ca-edit-form]');
+    if (!form) return;
+    const list = form.querySelector('[data-ca-edit-steps]');
+    const addStep = form.querySelector('[data-ca-add-step]');
+    const updateSteps = () => {
+      const steps = [...list.querySelectorAll('[data-ca-edit-step]')];
+      steps.forEach((step, index) => { step.querySelector('legend').textContent = `步骤 ${index + 1}`; });
+      addStep.disabled = steps.length >= 100;
+    };
+    addStep.addEventListener('click', () => {
+      list.insertAdjacentHTML('beforeend', caseStepEditor({}, list.children.length));
+      updateSteps();
+      list.lastElementChild.querySelector('[name="action"]').focus();
+    });
+    list.addEventListener('click', event => {
+      const remove = event.target.closest('[data-ca-remove-step]');
+      if (!remove) return;
+      remove.closest('[data-ca-edit-step]').remove();
+      updateSteps();
+      addStep.focus();
+    });
+    updateSteps();
+    const finish = () => {
+      const index = editingCase;
+      editingCase = null;
+      paintConversation();
+      find(`[data-ca-edit="${index}"]`)?.focus();
+    };
+    form.querySelector('[data-ca-cancel-edit]').addEventListener('click', finish);
+    form.addEventListener('submit', async event => {
+      event.preventDefault();
+      const data = new FormData(form);
+      const content = Object.fromEntries(['case_type', 'external_id', 'title', 'module', 'preconditions', 'test_data'].map(key => [key, data.get(key)]));
+      content.steps = [...list.querySelectorAll('[data-ca-edit-step]')].map(step => ({
+        action: step.querySelector('[name="action"]').value, expected: step.querySelector('[name="expected"]').value,
+      }));
+      const next = await submitDraft(form.querySelector('[data-ca-edit-status]'), '正在保存草稿…', () =>
+        assistantApi.saveDraft(projectId, conversationId, turn.id, { revision: turn.draft_revision, index: editingCase, content }));
+      if (!next) return;
+      conversation = next;
+      const saved = next.turns.find(item => item.id === turn.id).cases[editingCase];
+      if (!transferable(saved)) selectedDrafts.delete(editingCase);
+      finish();
+      find('[data-ca-result-status]').textContent = '草稿已保存。';
+    });
+  }
+
   function poll() {
     stopPolling?.(); stopPolling = null;
     if (!activeTurn() || !conversationId) return;
@@ -258,12 +514,14 @@ export async function renderCaseAssistant({ project, query = new URLSearchParams
 
   async function send(event) {
     event.preventDefault();
-    if (!current() || materialsDisabled()) return;
+    if (!current() || materialsDisabled() || editingCase != null) return;
+    if (draft.localFiles.length) { paintLocalFiles('还有未读取的 Word/Excel，请先重试或移除后再发送；已输入的测试范围和已读取资料保留。'); return; }
     draft.text = find('[data-ca-text]').value;
     const originalPath=assistantLocalWordPath(draft.text);
-    if (originalPath) { await addLocalOffice(originalPath); return; }
+    if (originalPath) { setError(new Error('REQUIREMENT_LOCAL_SELECTION_REQUIRED')); return; }
     if (!capability) { setError(new Error('CASE_ASSISTANT_UNAVAILABLE')); return; }
-    if (!draft.text.trim() && !draft.files.length && !draft.sourceIds.size) { find('[data-ca-text]').focus(); return; }
+    if (!draft.text.trim() && !draft.files.length && !draft.sourceIds.size) { find('[data-ca-compose-hint]').textContent = '请先输入测试范围或添加资料，再发送。'; find('[data-ca-text]').focus(); return; }
+    find('[data-ca-compose-hint]').textContent = '';
     busy = true; setError(null); paintControls(); paintFiles();
     try {
       while (draft.files.length) {
@@ -327,15 +585,14 @@ export async function renderCaseAssistant({ project, query = new URLSearchParams
     finally { busy = false; if (current()) { paintControls(); paintFiles(); } }
   }
 
-  async function addLocalOffice(originalPath) {
+  async function addLocalDocument() {
     if (!current() || materialsDisabled()) return;
     busy = true; setError(null); paintControls(); paintFiles();
     const progress = find('[data-ca-progress]');
-    if (progress) progress.textContent = '正在使用本机 Word/WPS 只读提取正文与表格…';
-    const submittedText=draft.text;
+    if (progress) progress.innerHTML = '请在本机文件选择器中选择 Word/Excel 原件，随后由 Python 读取并校验快照…<progress aria-label="正在选择或读取本机文档"></progress>';
     let loaded=false;
     try {
-      const saved = await requirementsApi.uploadOffice(projectId, originalPath);
+      const saved = await requirementsApi.uploadLocal(projectId, { kind: 'PRD' });
       if (!current()) return;
       const source = saved.source || saved.snapshot || saved, id = sourceId(source);
       if (!id) throw new Error('REQUIREMENT_UPLOAD_RESPONSE_INVALID');
@@ -344,36 +601,60 @@ export async function renderCaseAssistant({ project, query = new URLSearchParams
       // Replace only a pending upload proven to be this same original file.
       const remaining=[];
       for (const file of draft.files) {
-        if (file.name===source.file_name && file.size===source.bytes) {
+        const originalSnapshot = source.reading?.original_snapshot || source;
+        if (file.name===source.file_name && file.size===originalSnapshot.bytes) {
           const digest=await crypto.subtle.digest('SHA-256',await file.arrayBuffer());
           const hash=[...new Uint8Array(digest)].map(byte=>byte.toString(16).padStart(2,'0')).join('');
-          if (hash===source.sha256) continue;
+          if (hash===originalSnapshot.sha256) continue;
         }
         remaining.push(file);
       }
       draft.files=remaining;
-      if (draft.text===submittedText) { draft.text=''; find('[data-ca-text]').value=''; }
       loaded=true; saveDraft(draftKey,draft);
     } catch (error) { setError(error); }
-    finally { busy = false; if (current()) { paintConversation(); paintFiles(); if(loaded && progress) progress.textContent='文档正文与表格已读取，图片等内容尚未读取。请继续在这里输入测试范围，再发送给助手。'; } }
+    finally { busy = false; if (current()) { paintConversation(); paintFiles(); if(loaded && progress) progress.textContent='已通过本机 Python 读取并保存原件及可读快照。读取范围见资料详情；请继续输入测试范围，再发送给助手。'; } }
   }
 
-  showPage(`<div class="case-assistant"><div class="page-heading"><div><h1>AI 用例助手</h1><p>辅助测试工程师编写用例，整理为可导入的 Excel 草稿；业务内容由你核对。</p></div><div class="actions"><a class="button" data-nav href="#/projects/${encodeURIComponent(projectId)}/cases">返回用例库</a></div></div><div data-ca-error class="ca-inline-error"></div><details class="ca-history"><summary>历史对话与旧版资料</summary><div data-ca-history class="ca-history-list"></div><p class="ca-history-link"><a data-nav href="${route}?view=legacy">查看旧版资料与用例设计记录</a></p></details><div class="ca-layout"><section class="panel"><div class="panel-header"><h2>和助手一起设计用例</h2><button class="button small" type="button" data-ca-new>新对话</button></div><div class="panel-body"><div data-ca-messages></div><div data-ca-progress class="ca-progress" role="status" aria-live="polite"></div><section data-ca-results hidden></section><form class="ca-composer" data-ca-form><label class="field"><span>告诉助手测试范围，或回答问题、提出修改意见</span><textarea data-ca-text placeholder="例如：根据这份 PRD 和页面截图，设计电价管理的前后端测试用例。重点覆盖新增、修改、权限和边界情况。" maxlength="12000"></textarea></label><div data-ca-files class="ca-file-list"></div><details class="ca-materials"><summary>选择项目里已上传的资料</summary><div data-ca-source-list class="ca-source-list"></div></details><div class="ca-compose-actions"><label class="button ca-upload-button">添加资料<input data-ca-upload type="file" multiple accept=".docx,.md,.markdown,.png,.jpg,.jpeg" aria-label="添加 Word、Markdown 或截图资料"></label><div class="actions"><button class="button primary" data-ca-send type="submit" disabled>读取对话中…</button></div></div><p class="ca-upload-help">支持 Word（.docx）、Markdown、PNG/JPEG。可在输入区粘贴、拖入文件。受保护 Word 无法读取时，可在此输入框单独粘贴原件的完整路径并发送，先由本机 Word/WPS 读取；再输入测试范围继续对话。</p></form></div></section></div></div>`);
+  showPage(`<div class="case-assistant"><div class="page-heading"><div><h1>AI 用例助手</h1><p>辅助测试工程师编写用例，整理为可导入的 Excel 草稿；业务内容由你核对。</p></div><div class="actions"><a class="button" data-nav href="#/projects/${encodeURIComponent(projectId)}/cases">返回用例库</a></div></div><div data-ca-error class="ca-inline-error"></div><details class="ca-history"><summary>历史对话与旧版资料</summary><div data-ca-history class="ca-history-list"></div><p class="ca-history-link"><a data-nav href="${route}?view=legacy">查看旧版资料与用例设计记录</a></p></details><div class="ca-layout"><section class="panel"><div class="panel-header"><h2>和助手一起设计用例</h2><button class="button small" type="button" data-ca-new>新对话</button></div><div class="panel-body"><div data-ca-messages></div><div data-ca-progress class="ca-progress" role="status" aria-live="polite"></div><section data-ca-results hidden></section><form class="ca-composer" data-ca-form><label class="field"><span>告诉助手测试范围，或回答问题、提出修改意见</span><textarea data-ca-text placeholder="例如：根据这份 PRD 和页面截图，设计电价管理的前后端测试用例。重点覆盖新增、修改、权限和边界情况。" maxlength="12000"></textarea></label><p data-ca-compose-hint role="alert" class="ca-compose-hint"></p><section class="ca-local-drop" aria-label="本机文档读取"><p data-ca-local-status role="status" aria-live="polite"></p><div data-ca-local-files class="ca-local-files"></div><div class="actions"><button class="button" type="button" data-ca-open-workbench hidden>打开程序工作台窗口</button><button class="button" type="button" data-ca-retry-local hidden>重试未读取资料</button><button class="button" type="button" data-ca-remove-local hidden>移除未读取资料</button></div></section><div data-ca-files class="ca-file-list"></div><details class="ca-materials"><summary>选择项目里已上传的资料</summary><div data-ca-source-list class="ca-source-list"></div></details><div class="ca-compose-actions"><button class="button" type="button" data-ca-local>添加本机 Word/Excel</button><label class="button ca-upload-button">添加 Markdown/截图<input data-ca-upload type="file" multiple accept=".md,.markdown,.png,.jpg,.jpeg" aria-label="添加 Markdown 或截图资料"></label><div class="actions"><button class="button primary" data-ca-send type="submit" disabled>读取对话中…</button></div></div><p class="ca-upload-help">将 Word（.docx）、Excel（.xlsx）原件直接拖到对话输入区即可读取，适用于企业加密文档；每次最多 10 份，单份不超过 10 MiB。普通浏览器请先打开程序工作台窗口。Markdown、PNG/JPEG 可粘贴或拖入。旧版 .xls 请另存为 .xlsx。</p></form></div></section></div></div>`);
   find('[data-ca-text]').value = draft.text;
-  find('[data-ca-text]').addEventListener('input', event => { draft.text = event.target.value; saveDraft(draftKey, draft); paintControls(); });
+  find('[data-ca-text]').addEventListener('input', event => { draft.text = event.target.value; find('[data-ca-compose-hint]').textContent = ''; saveDraft(draftKey, draft); paintControls(); });
   find('[data-ca-form]').addEventListener('submit', send);
-  function addFiles(chosen) {
-    if (materialsDisabled()) return;
-    if (chosen.some(file => !/\.(docx|md|markdown|png|jpe?g)$/i.test(file.name))) { setError(new Error('REQUIREMENT_FILE_TYPE_UNSUPPORTED')); return; }
-    draft.files.push(...chosen); setError(capability ? null : new Error('CASE_ASSISTANT_UNAVAILABLE')); paintFiles();
+  find('[data-ca-local]').addEventListener('click', addLocalDocument);
+  async function addFiles(chosen) {
+    if (materialsDisabled()) { paintLocalFiles('当前正在处理，请完成后再拖入资料。此次拖入未加入队列，已有输入和资料保留。'); return; }
+    if (chosen.length > 10) { paintLocalFiles('一次最多拖入 10 个文件，请分批添加。此次拖入未加入队列。'); return; }
+    if (chosen.some(file => !/\.(docx|xlsx|md|markdown|png|jpe?g)$/i.test(file.name))) { paintLocalFiles(assistantErrorText(new Error('REQUIREMENT_FILE_TYPE_UNSUPPORTED'))); return; }
+    const documents = chosen.filter(file => /\.(docx|xlsx)$/i.test(file.name));
+    if (draft.localFiles.length + documents.length > 10) { paintLocalFiles('未读取的 Word/Excel 最多保留 10 份，请先重试或移除后再添加。此次拖入未加入队列。'); return; }
+    draft.files.push(...chosen.filter(file => !/\.(docx|xlsx)$/i.test(file.name)));
+    draft.localFiles.push(...documents.map(file => ({file, state:'PENDING', error:hasLocalBridge() ? null : 'WORKBENCH_WINDOW_REQUIRED'})));
+    setError(capability ? null : new Error('CASE_ASSISTANT_UNAVAILABLE')); paintFiles(); paintControls();
+    if (documents.length) await readLocalFiles();
+    else paintLocalFiles('资料已添加到当前输入区，发送时上传；测试范围保留。');
   }
-  find('[data-ca-upload]').addEventListener('change', event => {
-    addFiles([...event.target.files]);
+  find('[data-ca-upload]').addEventListener('change', async event => {
+    const reading = addFiles([...event.target.files]);
     event.target.value = '';
+    await reading;
   });
   find('[data-ca-form]').addEventListener('dragover', event => { if ([...(event.dataTransfer?.types || [])].includes('Files')) event.preventDefault(); });
-  find('[data-ca-form]').addEventListener('drop', event => { const files=[...(event.dataTransfer?.files || [])]; if(files.length){event.preventDefault();addFiles(files);} });
-  find('[data-ca-text]').addEventListener('paste', event => { const files=[...(event.clipboardData?.files || [])]; if(files.length){event.preventDefault();addFiles(files);} });
+  find('[data-ca-form]').addEventListener('drop', async event => { const files=[...(event.dataTransfer?.files || [])]; if(files.length){event.preventDefault();await addFiles(files);} });
+  find('[data-ca-text]').addEventListener('paste', async event => { const files=[...(event.clipboardData?.files || [])]; if(files.length){event.preventDefault();await addFiles(files);} });
+  find('[data-ca-retry-local]').addEventListener('click', readLocalFiles);
+  find('[data-ca-remove-local]').addEventListener('click', () => {
+    if (materialsDisabled()) return;
+    draft.localFiles = []; saveDraft(draftKey, draft); paintFiles(); paintControls();
+    paintLocalFiles('未读取的资料已移除；已输入的测试范围和已读取资料保留。');
+  });
+  find('[data-ca-open-workbench]').addEventListener('click', async () => {
+    if (materialsDisabled()) return;
+    busy = true; paintControls(); paintLocalFiles('正在打开程序工作台窗口…');
+    try {
+      await openWorkbench({route:conversationId ? `${route}?conversation=${encodeURIComponent(conversationId)}` : route});
+      paintLocalFiles('程序工作台窗口已打开，请把原件直接拖入新窗口的聊天输入区。当前文本和待处理文件仍保留在此页。');
+    } catch (error) { paintLocalFiles(assistantErrorText(error)); }
+    finally { busy = false; if (current()) {paintControls(); paintLocalFiles();} }
+  });
   find('[data-ca-new]').addEventListener('click', async () => {
     if (busy || activeTurn()) return;
     // Another tab may have started generation since this page was read.

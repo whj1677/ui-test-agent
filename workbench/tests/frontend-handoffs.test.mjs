@@ -7,6 +7,7 @@ import { FrontendHandoffs, frontendHandoffRoute } from '../server/frontend-hando
 import { FRONTEND_HANDOFF_SCHEMA, sourceSnapshotHash } from '../server/frontend-handoff-contract.mjs';
 import { CaseLibraryStore } from '../server/cases/store.mjs';
 import { frontendHandoffsHtml } from '../web-v2/frontend-handoffs.js';
+import { errorStatus } from '../server/app.mjs';
 
 function document(revision = 'v1', module = { name: '电价管理', aliases: ['电价模板'] }) {
   const files = [{ path: 'src/views/prices.vue', sha256: 'a'.repeat(64), line_count: 100 }];
@@ -78,6 +79,88 @@ test('concurrent duplicate imports remain one package and one activation', async
   assert.equal(results[0].handoff_id, results[1].handoff_id);
   assert.deepEqual(results.map(row => row.idempotent), [false, true]);
   const list = await manager.list(a); assert.equal(list.handoffs.length, 1); assert.equal(list.revision, 1);
+});
+
+test('write revision tracks disabled imports and state changes without changing legacy revision', async t => {
+  const { manager, a } = await fixture(t);
+  const empty = await manager.list(a);
+  assert.equal(empty.revision, 0); assert.equal(empty.write_revision, 0);
+  const disabled = await manager.import(a, { package: document('v1'), enabled: false, expected_write_revision: 0 });
+  assert.equal(disabled.write_revision, 1);
+  const list = await manager.list(a);
+  assert.equal(list.revision, 0, 'legacy revision still counts only activations');
+  assert.equal(list.write_revision, 1, 'disabled import changes the list');
+  const repeated = await manager.import(a, { package: document('v1'), enabled: false, expected_write_revision: 1 });
+  assert.equal(repeated.idempotent, true); assert.equal(repeated.write_revision, 1);
+  const enabled = await manager.setEnabled(a, disabled.handoff_id, true, 1);
+  assert.equal(enabled.write_revision, 2);
+  assert.equal((await manager.list(a)).revision, 1);
+  const unchanged = await manager.setEnabled(a, disabled.handoff_id, true, 2);
+  assert.equal(unchanged.write_revision, 2, 'a no-op activation leaves semantic revision unchanged');
+});
+
+test('concurrent conditional writes serialize and a stale write cannot change data or files', async t => {
+  const { root, manager, a } = await fixture(t);
+  const first = await manager.import(a, { package: document('v1') });
+  const second = await manager.import(a, { package: document('v2'), enabled: false });
+  const revision = (await manager.list(a)).write_revision;
+  const results = await Promise.allSettled([
+    manager.setEnabled(a, second.handoff_id, true, revision),
+    manager.setEnabled(a, first.handoff_id, false, revision),
+  ]);
+  assert.equal(results.filter(result => result.status === 'fulfilled').length, 1);
+  assert.equal(results.filter(result => result.status === 'rejected' && result.reason.message === 'FRONTEND_HANDOFF_REVISION_CONFLICT').length, 1);
+  const after = await manager.list(a);
+  assert.deepEqual(after.handoffs.map(row => row.enabled), [false, true]);
+  const directory = path.join(root, 'handoffs', a), index = path.join(directory, 'index.json');
+  const beforeBytes = await fs.readFile(index), beforeFiles = (await fs.readdir(directory)).sort();
+  await assert.rejects(manager.import(a, { package: document('late'), expected_write_revision: revision }), /FRONTEND_HANDOFF_REVISION_CONFLICT/);
+  assert.deepEqual(await fs.readFile(index), beforeBytes, 'conflict must not modify activation history');
+  assert.deepEqual((await fs.readdir(directory)).sort(), beforeFiles, 'conflict must not create a package file');
+  assert.equal((await manager.list(a)).write_revision, after.write_revision);
+});
+
+test('malformed conditional revisions are rejected before any change and legacy writes remain supported', async t => {
+  const { root, manager, a } = await fixture(t);
+  const first = await manager.import(a, { package: document('v1') });
+  const directory = path.join(root, 'handoffs', a), index = path.join(directory, 'index.json');
+  const beforeBytes = await fs.readFile(index), beforeFiles = (await fs.readdir(directory)).sort();
+  for (const invalid of [null, '1', -1, 0.5, Number.MAX_SAFE_INTEGER + 1, NaN, Infinity, undefined]) {
+    await assert.rejects(manager.import(a, { package: document('v2'), expected_write_revision: invalid }), /FRONTEND_HANDOFF_REQUEST_INVALID/);
+    await assert.rejects(manager.setEnabled(a, first.handoff_id, false, invalid), /FRONTEND_HANDOFF_REQUEST_INVALID/);
+  }
+  assert.deepEqual(await fs.readFile(index), beforeBytes);
+  assert.deepEqual((await fs.readdir(directory)).sort(), beforeFiles);
+  const disabled = await manager.setEnabled(a, first.handoff_id, false);
+  assert.equal(disabled.enabled, false, 'old unconditional manager call remains supported');
+  const oldImport = await manager.import(a, { package: document('v2') });
+  assert.equal(oldImport.enabled, true, 'old unconditional import remains supported');
+  assert.equal(errorStatus(Error('FRONTEND_HANDOFF_REVISION_CONFLICT')), 409);
+  assert.equal(errorStatus(Error('FRONTEND_HANDOFF_REQUEST_INVALID')), 422);
+});
+
+test('an unrelated module change conservatively invalidates a project-wide conditional write', async t => {
+  const { manager, a } = await fixture(t);
+  const old = await manager.import(a, { package: document('v1') });
+  const revision = (await manager.list(a)).write_revision;
+  await manager.import(a, { package: document('other', { name: '其他合成模块', aliases: [] }), enabled: false });
+  await assert.rejects(manager.setEnabled(a, old.handoff_id, false, revision), /FRONTEND_HANDOFF_REVISION_CONFLICT/);
+  const current = await manager.list(a);
+  assert.equal(current.handoffs.find(row => row.handoff_id === old.handoff_id).enabled, true);
+  assert.equal(current.write_revision, revision + 1);
+});
+
+test('enable route accepts conditional and legacy bodies, and rejects unrecognized fields', async () => {
+  const calls = [], sent = [];
+  const url = new URL(`http://127.0.0.1/api/case-library/projects/project-12345678/frontend-handoffs/handoff-${'a'.repeat(64)}/enabled`);
+  const options = { request: { method: 'POST' }, response: {}, url,
+    manager: { setEnabled: async (...args) => { calls.push(args); return { enabled: args[2] }; } },
+    sendJson: (_response, status, body) => sent.push({ status, body }), trustedMutation: () => true };
+  await frontendHandoffRoute({ ...options, readJsonBody: async () => ({ enabled: false }) });
+  await frontendHandoffRoute({ ...options, readJsonBody: async () => ({ expected_write_revision: 8, enabled: true }) });
+  assert.equal(calls[0].length, 3); assert.equal(calls[1].length, 4); assert.equal(calls[1][3], 8);
+  assert.deepEqual(sent.map(row => row.status), [200, 200]);
+  await assert.rejects(frontendHandoffRoute({ ...options, readJsonBody: async () => ({ enabled: true, extra: true }) }), /FRONTEND_HANDOFF_REQUEST_INVALID/);
 });
 
 test('content tampering is detected on list and generation read', async t => {

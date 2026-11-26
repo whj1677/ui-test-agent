@@ -8,6 +8,7 @@ import {promisify} from 'node:util';
 import {execFile} from 'node:child_process';
 import {verifyPortable} from './verify-portable.mjs';
 import {nativeDshPackage} from './native-dsh-package.mjs';
+import {isOfficeTrial} from './verify-runtime-dependencies.mjs';
 const execute=promisify(execFile);
 export const applicationRoot=path.resolve(fileURLToPath(new URL('../..',import.meta.url)));
 const sha=bytes=>createHash('sha256').update(bytes).digest('hex');
@@ -30,7 +31,15 @@ export async function runtimePaths(root=applicationRoot,environment=process.env)
   const node=portable?path.join(root,'runtime/node/node.exe'):process.execPath;
   if(!(await optionalStat(node))?.isFile())throw Error('RUNTIME_BUNDLED_NODE_MISSING');
   const env={...environment};
-  if(portable) {env.PLAYWRIGHT_BROWSERS_PATH=path.join(root,'runtime/browsers');env.PATH=path.dirname(node)+path.delimiter+(env.PATH||'');}
+  if(portable) {
+    env.PLAYWRIGHT_BROWSERS_PATH=path.join(root,'runtime/browsers');
+    // Windows treats PATH names case-insensitively, but Node child processes
+    // select only one spelling. Preserve every inherited entry under one key.
+    const pathKeys=Object.keys(env).filter(key=>key==='PATH' || process.platform==='win32' && key.toUpperCase()==='PATH');
+    const inheritedPath=pathKeys.map(key=>env[key]).filter(Boolean).join(path.delimiter);
+    for(const key of pathKeys)delete env[key];
+    env.PATH=path.dirname(node)+(inheritedPath?path.delimiter+inheritedPath:'');
+  }
   return {root,node,portable,env};
 }
 export async function runNode(runtime,args,{cwd=runtime.root,env=runtime.env,accepted=[0],timeout=30000}={}) {
@@ -48,6 +57,7 @@ export async function verifyCredentialBroker(root=applicationRoot) {
 export async function doctor({root=applicationRoot,environment=process.env}={}) {
   const runtime=await runtimePaths(root,environment),checks=[];
   if(runtime.portable)checks.push(await verifyPortable(runtime.root));
+  const officeTrial=runtime.portable&&isOfficeTrial(await readJson(path.join(runtime.root,'portable-manifest.json')));
   const broker=await verifyCredentialBroker(runtime.root);
   let dotnet;
   try {dotnet=JSON.parse((await execute(broker,['doctor'],{windowsHide:true,timeout:10000})).stdout);}
@@ -63,7 +73,8 @@ export async function doctor({root=applicationRoot,environment=process.env}={}) 
     || (runtime.portable && path.relative(path.join(runtime.root,'runtime/browsers'),browser).startsWith('..')))throw Error('RUNTIME_BROWSER_MISSING');
   if(!(await optionalStat(path.join(runtime.root,'harness-probe/node_modules/@deepseek-ai/dsh/lib/bin.js')))?.isFile())throw Error('RUNTIME_DSH_MISSING');
   const nativeDsh=await nativeDshPackage(runtime.root);
-  return {status:'OFFLINE_RUNTIME_READY_NOT_PRODUCT_ACCEPTANCE',node:runtime.node,browser,portable:runtime.portable,native_dsh:nativeDsh,checks};
+  return {status:officeTrial?'OFFLINE_RUNTIME_READY_WITH_LIMITATIONS_NOT_PRODUCT_ACCEPTANCE':'OFFLINE_RUNTIME_READY_NOT_PRODUCT_ACCEPTANCE',node:runtime.node,browser,portable:runtime.portable,native_dsh:nativeDsh,checks,
+    ...(officeTrial?{limitations:['此试验包不含 LibreOffice 引擎：Office 文档转 PDF、渲染预览及部分 Office 技能不可用；普通 DOCX 和 XLSX 资料由 Python 读取。']}:{})};
 }
 export async function setupRuntime({root=applicationRoot,runtimeHome=privateRuntimeHome(),environment=process.env}={}) {
   if(!path.isAbsolute(runtimeHome))throw Error('RUNTIME_HOME_ABSOLUTE_REQUIRED');

@@ -60,7 +60,9 @@ test('report list reuses metadata only and detects changed, added, removed and c
   const report={project:{project_id:'p'},entries:[{media:'large'}],groups:[{entries:[{media:'large'}]}],created_at:'old'};
   await fs.writeFile(file,JSON.stringify(report));
   const read=fs.readFile.bind(fs);let reads=0;
-  t.mock.method(fs,'readFile',async(...args)=>{reads++;return read(...args);});
+  // Sidecar metadata may be read to validate its source signature. Count only
+  // full canonical snapshots: those are the costly reads this cache avoids.
+  t.mock.method(fs,'readFile',async(...args)=>{if(/^report-[a-f0-9]{40}\.json$/.test(path.basename(String(args[0]))))reads++;return read(...args);});
   const first=await store.list('p');assert.equal(first[0].entry_count,1);assert.equal(first[0].entries,undefined);assert.equal(first[0].groups[0].entries,undefined);
   first[0].project.project_id='mutated';await store.list('p');assert.equal(reads,1);
   await fs.writeFile(file,JSON.stringify({...report,created_at:'changed-longer'}));assert.equal((await store.list('p'))[0].created_at,'changed-longer');assert.equal(reads,2);
@@ -76,9 +78,11 @@ test('batch status filtering renders locally without repeating history requests'
   t.after(()=>{for(const [key,value] of Object.entries(prior))value===undefined?delete globalThis[key]:globalThis[key]=value;});
   const rows=[{case_id:'pass',title:'Passed case',state:'FINISHED',result:'PASSED'},{case_id:'fail',title:'Failed case',state:'FINISHED',result:'FAILED'}];
   const dispose=await renderBatchPage({project:{project_id:'p',cases:[]},query:new URLSearchParams('batch_id=b'),showPage:value=>html=value,api:async()=>{reads++;return {batches:[{batch_id:'b',state:'FINISHED',items:rows}]};}});
-  filter.onchange({target:{value:'failed'}});assert.equal(reads,1);
+  // Opening a selected legacy batch reads the batch list and its execution records.
+  assert.equal(reads,2);
+  filter.onchange({target:{value:'failed'}});assert.equal(reads,2);
   assert.match(html,/<strong>Failed case<\/strong>/);assert.doesNotMatch(html,/<strong>Passed case<\/strong>/);
-  filter.onchange({target:{value:'all'}});assert.match(html,/<strong>Passed case<\/strong>/);assert.equal(reads,1);dispose();
+  filter.onchange({target:{value:'all'}});assert.match(html,/<strong>Passed case<\/strong>/);assert.equal(reads,2);dispose();
 });
 
 test('backend content is available without execution or readiness requests and keeps edit/version behavior',async t=>{

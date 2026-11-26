@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { generationProgress, generationProgressHtml, generationStage, watchGenerationProgress, openScriptOperation } from '../web-v2/script-actions.js';
+import { generationProgress, generationProgressHtml, generationStage, watchGenerationProgress, openScriptOperation, mountGenerationProgress } from '../web-v2/script-actions.js';
 import { generationStatusHtml } from '../web-v2/requirements.js';
 import { renderProjectWorkflow } from '../web-v2/project-workflow.js';
 
@@ -154,6 +154,20 @@ test('bulk generation reads history once through preflight and retains blocking 
   f.node('#script-cancel').onclick();
 });
 
+test('single-case generation discloses model calls and unknown cost before advanced options or submission',async t=>{
+  const f=viewFixture(t,async path=>{
+    if(path.includes('script-environments'))return {environments:[{id:'env'}]};
+    if(path.endsWith('/environment'))return {ui_environment_id:'env',ui:{id:'env'}};
+    if(path.endsWith('/demonstrations'))return {recordings:[]};
+    return {items:[{reason:null}]};
+  });
+  await openScriptOperation({project:{project_id:'p'},items:[{case_id:'ui',case_version:1}],mode:'generate',onError:assert.fail});
+  const shown=f.node('#modal-root').innerHTML.split('<details class="script-advanced">')[0];
+  assert.match(shown,/外部模型|模型服务/);assert.match(shown,/多轮|多次/);
+  assert.match(shown,/费用/);assert.match(shown,/上限|未知/);
+  assert.ok(!f.calls.some(c=>c.path.endsWith('/script-operations')&&c.options.method==='POST'));
+});
+
 test('confirmed generation stays on the same route and passes the receipt into the current view',async t=>{
   const active=receipt('RUNNING',[{state:'QUEUED',case_id:'ui',case_version:1}]);
   const f=viewFixture(t,async(path,options)=>{
@@ -198,6 +212,7 @@ test('project reload restores the active operation and ends in-place with a visi
   let current=receipt('RUNNING',[{state:'RUNNING',external_id:'UI-1'}]);
   const f=viewFixture(t,async path=>{
     if(path.endsWith('/environment'))return {ui_environment_id:'env',ui:{id:'env',auth_required:false}};
+    if(path.includes('/native-dsh/console'))return {project_id:'p',scripts:[],records:[],tasks:[]};
     if(path.endsWith('/preflight'))return {items:[{case_id:'ui',case_version:1}]};
     if(path.includes('/preparation'))return {items:[],protocols:[]};
     if(path.endsWith('/generation-batches'))return {batches:[]};
@@ -207,6 +222,7 @@ test('project reload restores the active operation and ends in-place with a visi
   });
   f.disposers.push(await renderProjectWorkflow({project:{project_id:'p',cases:[{case_id:'ui',current_version:1,versions:[{version:1,content:{case_type:'UI',status:'CONFIRMED'}}]}]},showPage(){}}));
   await flush();assert.match(f.node('#pw-ui-progress').innerHTML,/正在生成脚本/);assert.equal(f.node('#pw-generate-ui').disabled,true);
+  assert.ok(f.calls.some(c=>c.path.includes('/native-dsh/console')),'generation is enabled only after native status is read');
   current=receipt('FINISHED',[{state:'CANDIDATE_VALIDATION_FAILED',external_id:'UI-1'}]);f.timers.at(-1)();await flush();
   assert.match(f.node('#pw-ui-progress').innerHTML,/脚本校验未通过/);assert.equal(f.node('#pw-generate-ui').disabled,false);
   assert.equal(f.calls.filter(c=>c.path.endsWith('/script-operations') && c.options.method==='POST').length,0);
@@ -254,4 +270,106 @@ test('case design updates preserve the indeterminate meter and replace it with t
   assert.match(generationStatusHtml({status:'CANCEL_REQUESTED'}),/正在取消/);
   const completed=generationStatusHtml({status:'COMPLETED'},3,2);assert.doesNotMatch(completed,/<progress/);assert.match(completed,/前端 3 条、后端 2 条候选待人工审阅/);
   const failed=generationStatusHtml({status:'FAILED'});assert.doesNotMatch(failed,/<progress/);assert.match(failed,/资料分析未完成/);
+});
+
+
+function generationFocusFixture(t, respond) {
+  const f=viewFixture(t,respond), keys=new Set(), routes=new Set();
+  document.addEventListener=(name,fn)=>{if(name==='keydown')keys.add(fn);};
+  document.removeEventListener=(name,fn)=>{if(name==='keydown')keys.delete(fn);};
+  window.addEventListener=(name,fn)=>{if(name==='hashchange')routes.add(fn);};
+  window.removeEventListener=(name,fn)=>{if(name==='hashchange')routes.delete(fn);};
+  const focusable=name=>{const n=f.node(name);n.focus=()=>{document.activeElement=n;};n.getClientRects=()=>[1];n.closest=()=>null;return n;};
+  const opener=focusable('opener'), loading=focusable('[data-loading-close]'), close=focusable('#script-close'), cancel=focusable('#script-cancel'), progressClose=focusable('progress-close');
+  opener.focus();
+  const panel=f.node('[role="dialog"]');
+  panel.focus=()=>{document.activeElement=panel;};panel.setAttribute=()=>{};
+  panel.querySelectorAll=()=>{
+    const html=f.node('#modal-root').innerHTML;
+    return html.includes('data-loading-close')?[loading]:html.includes('data-progress-close')?[progressClose]:[close,cancel];
+  };
+  panel.contains=value=>value===panel||panel.querySelectorAll().includes(value);
+  const key=(name,extra={})=>{const e={key:name,...extra,prevented:false,stopped:false,preventDefault(){this.prevented=true;},stopPropagation(){this.stopped=true;}};for(const listener of [...keys])listener(e);return e;};
+  return {...f,keys,routes,opener,loading,close,cancel,progressClose,key,navigate:()=>{location.hash='#/elsewhere';for(const fn of [...routes])fn();}};
+}
+
+test('script loading hands focus to confirmation and returns to the original opener',async t=>{
+  let release;const gate=new Promise(resolve=>release=resolve);
+  const f=generationFocusFixture(t,async path=>{
+    if(path.includes('script-environments')){await gate;return {environments:[{id:'env'}]};}
+    if(path.endsWith('/environment'))return {ui_environment_id:'env',ui:{id:'env'}};
+    return {items:[]};
+  });
+  const opening=openScriptOperation({project:{project_id:'p'},items:[{case_id:'a',case_version:1},{case_id:'b',case_version:1}],mode:'generate',onError:assert.fail});
+  assert.equal(document.activeElement,f.loading);
+  assert.equal(f.key('Escape',{isComposing:true}).prevented,false);
+  assert.equal(f.dialog.isConnected,true);
+  release();await opening;
+  assert.equal(document.activeElement,f.close);
+  assert.equal(f.key('Tab',{shiftKey:true}).prevented,true);assert.equal(document.activeElement,f.cancel);
+  f.key('Escape');assert.equal(document.activeElement,f.opener);assert.equal(f.keys.size,0);assert.equal(f.routes.size,0);
+});
+
+test('navigation during submission removes modal without aborting the write or stealing destination focus',async t=>{
+  let release;const gate=new Promise(resolve=>release=resolve);let writeSignal;
+  const f=generationFocusFixture(t,async(path,options)=>{
+    if(path.includes('script-environments'))return {environments:[{id:'env'}]};
+    if(path.endsWith('/environment'))return {ui_environment_id:'env',ui:{id:'env'}};
+    if(path.endsWith('/preflight'))return {items:[{reason:null}]};
+    if(path.endsWith('/script-operations')){writeSignal=options.signal;await gate;return receipt('RUNNING',[{state:'QUEUED'}]);}
+    throw Error('Unexpected '+path);
+  });
+  let started=0;
+  await openScriptOperation({project:{project_id:'p'},items:[{case_id:'a',case_version:1},{case_id:'b',case_version:1}],mode:'generate',onError:assert.fail,onStarted:()=>started++});
+  f.timers[0]();await flush();
+  const sending=f.node('#script-confirm').onclick();
+  assert.equal(f.key('Escape').prevented,true);assert.equal(f.dialog.isConnected,true);
+  const destination={focus(){document.activeElement=this;}};destination.focus();f.navigate();
+  assert.equal(f.dialog.isConnected,false);assert.equal(document.activeElement,destination);
+  assert.equal(f.keys.size,0);assert.equal(f.routes.size,0);assert.equal(writeSignal,undefined);
+  release();await sending;assert.equal(started,0);assert.equal(document.activeElement,destination);
+});
+
+test('progress updates preserve focused result links and summaries but do not steal outside focus',async t=>{
+  let release;const gate=new Promise(resolve=>release=resolve);
+  const record=receipt('RUNNING',[{state:'FAILED',case_id:'ui',case_version:1,task_id:'task'},{state:'QUEUED'}]);
+  const f=viewFixture(t,async path=>{await gate;return path.endsWith('/operation')?record:record;});
+  document.activeElement=null;
+  let generation=0,link,summary,details,stop,html='';
+  const control=(kind,href)=>({kind,href,isConnected:true,disabled:false,matches(selector){return kind==='link'?selector==='a[href]':kind==='stop'?selector==='[data-generation-stop]':selector==='[data-generation-details] > summary';},getAttribute(){return href;},focus(){document.activeElement=this;}});
+  const container={
+    contains(node){return [link,summary,stop].includes(node);},
+    querySelector(selector){return selector==='[data-generation-details]'?details:selector==='[data-generation-details] > summary'?summary:selector==='[data-generation-stop]'?stop:null;},
+    querySelectorAll(selector){return selector==='a[href]'?[link]:[];},
+    closest(){return null;},focus(){document.activeElement=this;},setAttribute(){},
+    get innerHTML(){return html;},set innerHTML(value){
+      if(this.contains(document.activeElement))document.activeElement=null;
+      html=value;generation++;link=control('link','#/projects/p/build-tasks/task');summary=control('summary');details={open:false};stop=control('stop');
+    },
+  };
+  const dispose=mountGenerationProgress({container,projectId:'p',record,compact:true});
+  details.open=true;const oldLink=link;link.focus();release();await flush();
+  assert.ok(generation>=2);assert.notEqual(link,oldLink);assert.equal(document.activeElement,link);assert.equal(details.open,true);
+  summary.focus();f.timers.at(-1)();await flush();assert.equal(document.activeElement,summary);
+  const outside={focus(){document.activeElement=this;}};outside.focus();f.timers.at(-1)();await flush();assert.equal(document.activeElement,outside);
+  dispose();
+});
+
+
+test('successful operation hands focus to progress, and closing returns to the original opener without stopping the job',async t=>{
+  const active=receipt('RUNNING',[{state:'QUEUED'}]);
+  const f=generationFocusFixture(t,async(path,options)=>{
+    if(path.includes('script-environments'))return {environments:[{id:'env'}]};
+    if(path.endsWith('/environment'))return {ui_environment_id:'env',ui:{id:'env'}};
+    if(path.endsWith('/preflight'))return {items:[{reason:null}]};
+    if(path.endsWith('/script-operations')&&options.method==='POST')return active;
+    if(path.endsWith('/operation'))return active;
+    throw Error('Unexpected '+path);
+  });
+  await openScriptOperation({project:{project_id:'p'},items:[{case_id:'a',case_version:1},{case_id:'b',case_version:1}],mode:'generate',onError:assert.fail});
+  f.timers[0]();await flush();await f.node('#script-confirm').onclick();
+  assert.equal(document.activeElement,f.progressClose);
+  f.key('Escape');assert.equal(document.activeElement,f.opener);assert.equal(f.dialog.isConnected,false);
+  assert.equal(f.keys.size,0);assert.equal(f.routes.size,0);
+  assert.ok(!f.calls.some(call=>call.path.endsWith('/stop')));
 });

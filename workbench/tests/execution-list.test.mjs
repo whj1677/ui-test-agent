@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildExecutionListModel, filterExecutionRows, groupExecutionSymptoms, executionRowSummaryHtml, executionRowActivityHtml, executionRevisionAvailability, executionArtifactLabel, executionIndexMeta } from '../web-v2/execution-list.js';
+import { buildExecutionListModel, filterExecutionRows, groupExecutionSymptoms, executionRowStatusLabel, executionRowSummaryHtml, executionRowActivityHtml, executionRevisionAvailability, executionArtifactLabel, executionIndexMeta, createExecutionRefresh, createExecutionFeedbackLock, hasExecutionFeedbackDraft, executionRefreshScope } from '../web-v2/execution-list.js';
+import fs from 'node:fs/promises';
+import vm from 'node:vm';
 import { backendRunHtml, stageBackendRevisionContext, backendRevisionContextFor } from '../web-v2/backend.js';
 
 const project = { project_id: 'p1', cases: [
@@ -19,6 +21,174 @@ const run = (id, caseId, version, actual, projectId = 'p1') => ({ project_id: pr
   error: { type: 'ASSERTION', message: '观察值不符', expected: '原要求', actual, value_source: 'PLAYWRIGHT_MATCHER_RESULT', actual_present: true },
   frozen_case_content: { steps: [{ order: 1, action: '核对', expected: '原要求' }] },
   step_coverage: { items: [{ order: 1, marker: 'CASE_STEP_1', execution_status: 'FAILED', attributed_errors: [{ error: { expected: '原要求', actual, value_source: 'PLAYWRIGHT_MATCHER_RESULT', actual_present: true } }] }] },
+});
+
+test('queued, not run, cancelled, timeout and execution error have distinct labels', () => {
+ const states = [
+   {state:'QUEUED',result:'NOT_RUN'}, {state:'NOT_RUN',result:'NOT_RUN'},
+   {state:'CANCELLED',result:'CANCELLED'}, {state:'FINISHED',result:'TIMED_OUT'},
+   {state:'FINISHED',result:'ERROR'},
+ ];
+ const items=states.map((state,i)=>({case_id:`status-${i}`,case_version:1,external_id:`status-${i}`,...state}));
+ const model=buildExecutionListModel({project,batches:[{...batch,items}]});
+ assert.deepEqual(model.rows.map(executionRowStatusLabel),['排队中','未执行','已取消','执行超时（失败）','执行异常（失败）']);
+ assert.equal(model.totals.notRun,2);assert.equal(model.totals.cancelled,1);assert.equal(model.totals.failed,2);
+ assert.equal(model.rows[0].eligible_to_rerun,false);
+ assert.equal(filterExecutionRows(model.rows,{issue:'abnormal'}).includes(model.rows[0]),false);
+ assert.equal(groupExecutionSymptoms(model.rows).some(group=>group.rows.includes(model.rows[0])),false);
+ assert.equal(filterExecutionRows(model.rows,{issue:'abnormal'}).includes(model.rows[1]),true);
+});
+
+test('refresh avoids overwriting a feedback draft or updating a page after navigation', async () => {
+  let editing = true, current = true, finish, reads = 0, applies = 0;
+  const notices = [];
+  const refresh = createExecutionRefresh({
+    read: () => { reads++; return new Promise(resolve => { finish = resolve; }); },
+    apply: () => { applies++; return 0; }, isCurrent: () => current, isEditing: () => editing,
+    status: text => notices.push(text),
+  });
+  await refresh();
+  assert.equal(reads, 0); assert.match(notices.at(-1), /先完成或取消/);
+  editing = false;
+  const first = refresh(); await refresh(); assert.equal(reads, 1);
+  editing = true; finish([{}, {}, {}]); await first;
+  assert.equal(applies, 0); assert.match(notices.at(-1), /输入已保留/);
+  editing = false;
+  const second = refresh(); current = false; finish([{}, {}, {}]); await second;
+  assert.equal(applies, 0);
+});
+
+test('feedback editing locks scope, filters, selection and competing actions without changing prior availability', () => {
+  const selectors = ['#execution-search', '#execution-status', '#execution-issue', '[data-select-row]', '[data-select-group]', '#execution-clear', '#execution-rerun', '#execution-revise'];
+  const controls = selectors.map((selector, index) => ({ selector, disabled: index === 6 }));
+  const scope = { disabled: false };
+  const body = { querySelectorAll(selector) {
+    assert.deepEqual(selector.split(', '), selectors);
+    return controls;
+  } };
+  const lock = createExecutionFeedbackLock(body, scope);
+  const draft = { value: '实际观察', checked: true };
+  lock(true); lock(true);
+  assert.ok(controls.every(control => control.disabled));
+  assert.equal(scope.disabled, true);
+  assert.deepEqual(draft, { value: '实际观察', checked: true });
+  lock(false); lock(false);
+  assert.deepEqual(controls.map(control => control.disabled), selectors.map((_, index) => index === 6));
+  assert.equal(scope.disabled, false);
+});
+
+test('cancelling feedback clears the earlier blocked-refresh message and restores controls', async () => {
+  const source = await fs.readFile(new URL('../web-v2/execution-list.js', import.meta.url), 'utf8');
+  const start = source.indexOf("form.querySelector('#execution-revision-cancel').addEventListener");
+  const end = source.indexOf('\n', start);
+  assert.ok(start >= 0 && end > start);
+  let handler, focused = false, locked = true;
+  const form = { hidden: false, querySelector: () => ({ addEventListener: (_event, fn) => { handler = fn; } }) };
+  const status = { textContent: '请先完成或取消当前反馈，再刷新结果；已输入内容会保留。' };
+  const context = vm.createContext({ form, lockFeedback: next => { locked = next; },
+    host: { querySelector: () => status }, body: { querySelector: () => ({ focus: () => { focused = true; } }) } });
+  vm.runInContext(source.slice(start, end), context); handler();
+  assert.equal(form.hidden, true); assert.equal(locked, false); assert.equal(focused, true);
+  assert.match(status.textContent, /已取消反馈.*筛选.*刷新/);
+  assert.doesNotMatch(status.textContent, /请先完成或取消/);
+});
+
+test('feedback draft participates in actual navigation and unload protection only when nonempty and open', async () => {
+  const source = await fs.readFile(new URL('../web-v2/app.js', import.meta.url), 'utf8');
+  const start = source.indexOf('function isDirty()');
+  const end = source.indexOf('let projectListReadSequence', start);
+  assert.ok(start >= 0 && end > start, 'navigation helpers must be present');
+  const functions = source.slice(start, end);
+  const hashStart = source.lastIndexOf("window.addEventListener('hashchange'");
+  const hashListener = source.slice(hashStart, source.indexOf('await render(true)', hashStart));
+  const events = new Map(); let confirms = 0, forward = 0, choice = false;
+  const field = { value: '' }, form = { hidden: false, querySelector: selector => selector === '#execution-feedback' ? field : null };
+  const document = { querySelector: selector => selector === '#execution-revision-form' ? form : null, addEventListener() {} };
+  const context = vm.createContext({
+    state: { editing: null, environmentDirty: false, allowNavigation: false },
+    document, hasExecutionFeedbackDraft: () => hasExecutionFeedbackDraft(document),
+    location: { hash: '#/projects/p/execution-list' }, history: { forward() { forward++; } },
+    window: { addEventListener: (name, fn) => events.set(name, fn) },
+    confirm: () => { confirms++; return choice; }, render() {},
+  });
+  vm.runInContext(functions + hashListener, context);
+  field.value = '   ';
+  assert.equal(context.go('#/projects/p/cases'), true);
+  assert.equal(confirms, 0);
+  context.state.allowNavigation = false; context.location.hash = '#/projects/p/execution-list';
+  field.value = '实际观察';
+  assert.equal(context.go('#/projects/p/cases'), false);
+  assert.equal(context.location.hash, '#/projects/p/execution-list');
+  assert.equal(field.value, '实际观察');
+  assert.equal(confirms, 1);
+  const event = { prevented: false, preventDefault() { this.prevented = true; }, returnValue: undefined };
+  events.get('beforeunload')(event);
+  assert.equal(event.prevented, true); assert.equal(event.returnValue, '');
+  context.location.hash = '#/projects'; events.get('hashchange')();
+  assert.equal(forward, 1); assert.equal(field.value, '实际观察');
+  form.hidden = true;
+  assert.equal(hasExecutionFeedbackDraft(document), false);
+  assert.equal(context.go('#/projects/p/cases'), true);
+  form.hidden = false;
+  // The successfully staged revision passes force: continuation must not ask
+  // the user to discard the very feedback just transferred to that route.
+  context.state.allowNavigation = false; choice = false;
+  const before = confirms;
+  assert.equal(context.go('#/projects/p/cases/c?tab=scripts', true), true);
+  assert.equal(confirms, before);
+  assert.match(source, /plan_id=\$\{encodeURIComponent\(row\.source_task_id\)\}`\s*,\s*true\)/);
+});
+
+test('backend revision continues without discard prompt only while the staged feedback remains current', async () => {
+  const source = await fs.readFile(new URL('../web-v2/app.js', import.meta.url), 'utf8');
+  const start = source.indexOf('onRevise: async (rows,feedback) => {');
+  const end = source.indexOf('\n        }});', start);
+  assert.ok(start >= 0 && end > start);
+  const expression = source.slice(start + 'onRevise: '.length, end) + '\n}';
+  let release, staged = [], navigations = [], name = '实际观察', acknowledged = true, open = true;
+  const context = vm.createContext({
+    project: { project_id: 'p' }, executionRoute: '#/projects/p/execution-list',
+    location: { hash: '#/projects/p/execution-list' },
+    hasExecutionFeedbackDraft: () => open && !!name.trim(),
+    document: { querySelector(selector) { return selector === '#execution-feedback' ? { value: name } : { checked: acknowledged }; } },
+    loadBackendFeature: () => new Promise(resolve => { release = resolve; }),
+    go: (...args) => navigations.push(args), toast: () => { throw Error('unexpected validation failure'); },
+  });
+  const revise = vm.runInContext(`(${expression})`, context);
+  const row = { project_id: 'p', case_id: 'c', case_version: 1, eligible_to_revise: true, run_id: 'r', source_task_id: 'plan', selection: { kind: 'HTTP_JSON', source_task_id: 'plan' } };
+  const run = async update => {
+    const pending = revise([row], '实际观察');
+    update?.(); release({ stageBackendRevisionContext: value => staged.push(value) });
+    await pending;
+  };
+  await run(() => { open = false; });
+  await run(() => { open = true; name = '已修改的观察'; });
+  await run(() => { name = '实际观察'; acknowledged = false; });
+  assert.equal(staged.length, 0); assert.equal(navigations.length, 0);
+  await run(() => { acknowledged = true; });
+  assert.equal(staged.length, 1); assert.equal(staged[0].feedback, '实际观察');
+  assert.equal(navigations.length, 1); assert.equal(navigations[0][1], true);
+  assert.match(navigations[0][0], /plan_id=plan/);
+});
+
+test('refresh reports load failure without replacing old results and reports changed selection', async () => {
+  let data = [{}, {}, { load_error: 'offline' }], applies = 0;
+  const notices = [];
+  const refresh = createExecutionRefresh({ read: async () => data, apply: () => { applies++; return 1; },
+    isCurrent: () => true, isEditing: () => false, status: text => notices.push(text) });
+  await refresh(); assert.equal(applies, 0); assert.match(notices.at(-1), /刷新失败.*上次读取/);
+  data = [{}, {}, {}]; await refresh(); assert.equal(applies, 1); assert.match(notices.at(-1), /1 条已选记录发生变化/);
+});
+
+test('refresh keeps the displayed batch even when a newer batch is created', () => {
+  const original = buildExecutionListModel({ project, batches: [batch] });
+  const query = executionRefreshScope(new URLSearchParams(), original);
+  const newer = { ...batch, batch_id: 'batch-2', created_at: '2026-10-01' };
+  const refreshed = buildExecutionListModel({ project, batches: [batch, newer], query });
+  assert.equal(refreshed.batch.batch_id, 'batch-1');
+  assert.equal(refreshed.batches[0].batch_id, 'batch-2');
+  const history = executionRefreshScope(new URLSearchParams(), { batch: null });
+  assert.equal(buildExecutionListModel({ project, batches: [newer], query: history }).history, true);
 });
 
 test('batch scope counts frozen items and refuses cross-project or version-mismatched runs', () => {

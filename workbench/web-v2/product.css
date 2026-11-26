@@ -140,3 +140,8 @@ html{min-width:760px}body{font-size:14px}.shell{grid-template-columns:202px minm
 .backend-result-panel .backend-evidence>.panel-header p{margin:5px 0 0}
 .backend-result-panel .result-explanation{margin:10px 0;color:var(--muted)}
 @media(max-width:760px){.result-history-fields{grid-template-columns:1fr}}
+
+/* Grow the report preview with its document so the workbench owns vertical scrolling. */
+.report-preview{display:block;height:auto;min-height:240px;max-height:none;overflow:hidden}
+.report-download-status:empty{display:none}
+#import-file-name{overflow-wrap:anywhere}

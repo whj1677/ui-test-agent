@@ -116,7 +116,7 @@ function readZipEntry(bytes, entry) {
   return output;
 }
 
-function wordSegments(xml) {
+function wordSegments(xml, { metadataOnly = false } = {}) {
   if (/<!DOCTYPE|<!ENTITY|<\?xml-stylesheet/i.test(xml)) fail('REQUIREMENT_DOCX_XML_UNSAFE');
   const WORD_NS = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
   const parser = new SaxesParser({ xmlns: true });
@@ -155,10 +155,10 @@ function wordSegments(xml) {
     else if (name === 'tc' && tableDepth === 1) { cell += 1; currentCell = { table, row, cell, paragraphs: [] }; }
     else if (name === 'p' && tableDepth <= 1) currentParagraph = { text: '' };
     else if (name === 't' && currentParagraph) inText = true;
-    else if (name === 'tab' && currentParagraph) currentParagraph.text += '\t';
-    else if (name === 'br' && currentParagraph) currentParagraph.text += '\n';
+    else if (!metadataOnly && name === 'tab' && currentParagraph) currentParagraph.text += '\t';
+    else if (!metadataOnly && name === 'br' && currentParagraph) currentParagraph.text += '\n';
   });
-  parser.on('text', (text) => { if (inText && currentParagraph) currentParagraph.text += text; });
+  parser.on('text', (text) => { if (!metadataOnly && inText && currentParagraph) currentParagraph.text += text; });
   parser.on('closetag', (tag) => {
     if (tag.uri !== WORD_NS) return;
     const name = tag.local;
@@ -248,7 +248,7 @@ export function extractDocxImages(body) {
   const entries = zipEntries(body);
   const main = entries.get('word/document.xml');
   if (!main) fail('REQUIREMENT_DOCX_MAIN_MISSING');
-  const parsed = wordSegments(UTF8.decode(readZipEntry(body, main)));
+  const parsed = wordSegments(UTF8.decode(readZipEntry(body, main)), {metadataOnly:true});
   return docxImages(body, entries, parsed.imageRefs).images;
 }
 
@@ -276,7 +276,7 @@ function markdownSegments(text) {
   return segments;
 }
 
-export function inspectDocument({ kind, fileName, body }) {
+export function inspectDocument({ kind, fileName, body }, { docxParsed } = {}) {
   if (!KIND_EXTENSIONS[kind]) fail('REQUIREMENT_SOURCE_KIND_UNSUPPORTED');
   if (!Buffer.isBuffer(body) || !body.length || body.length > MAX_FILE_BYTES) fail('REQUIREMENT_SOURCE_SIZE_INVALID');
   const base = path.basename(fileName || '');
@@ -297,7 +297,10 @@ export function inspectDocument({ kind, fileName, body }) {
     const main = entries.get('word/document.xml');
     if (!main || !entries.has('[Content_Types].xml')) fail('REQUIREMENT_DOCX_MAIN_MISSING');
     const xml = UTF8.decode(readZipEntry(body, main));
-    const parsed = wordSegments(xml);
+    // The trusted Python worker supplies DOCX body content; Node independently
+    // scans only XML structure for coverage and image references when provided.
+    const parsed = wordSegments(xml, {metadataOnly: Boolean(docxParsed)});
+    if (docxParsed) parsed.segments = docxParsed.segments;
     segments = parsed.segments;
     issues = parsed.unsupported.map((code) => ({ code, severity: 'COVERAGE_GAP' }));
     const embedded = docxImages(body, entries, parsed.imageRefs);

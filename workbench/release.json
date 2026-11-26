@@ -1,8 +1,8 @@
 {
   "schema": "workbench/release-v1",
-  "version": "0.1.0-native.20261029.office3",
+  "version": "0.1.1-native.20261106.recording",
   "status": "PENDING_ACCEPTANCE",
-  "requirement": "REQ-0001/v18",
+  "requirement": "REQ-0001/v32 + REQ-0036/v30",
   "entry": "http://127.0.0.1:4322/workspace/",
   "native_dsh": {
     "version": "0.2.0-rc.2",
@@ -26,7 +26,12 @@
       "Read-only latest public DSH reply, associated input, chronological full history and escaped limited Markdown formatting with original text retained",
       "Engineer trial explicitly disables device activation in source and portable distribution; model credentials and execution permissions remain required",
       "Restore previously explicit model opt-in on ordinary launch; prepare attachments while model unavailable; keep startup output visible and provide read-only model diagnostics; normalize packaged CMD line endings",
-      "AI case assistant keeps its existing upload/paste/drop composer; failed standard DOCX parsing falls back to local read-only Word/WPS; complete Windows installer includes current app and runtime"
+      "AI case assistant reads local DOCX/XLSX through Python using original file paths selected by the native picker or a genuine File in the managed workbench window; direct chat drop does not call a model",
+      "Authorized protected DOCX/XLSX reading retains separately verified original and readable snapshots; readability depends on the target computer protection policy and local access rights, with no password recovery or policy bypass",
+      "Kimi frontend refresh, private-pipe managed Chromium workbench window, retained assistant drafts and persistent user downloads are included in this Windows engineer trial",
+      "Project navigation uses revision-bound aggregate readiness with one request-local task snapshot, cancels superseded reads and reuses environment reads; report lists persist small stat-bound summaries while original reports and detail checks remain authoritative",
+      "Correlated Word/WPS phase diagnostics preserve registration, activation, readonly safety, extraction, timeout and cleanup results without document text or credentials; Windows portable PATH preserves system tools",
+      "Separate per-batch test history, responsive result loading, continuous assertion/action recording highlights, Space playback and 1-second arrow seeking"
     ],
     "excludes": [
       "Project cases, business scripts and execution evidence",
@@ -34,6 +39,6 @@
       "QA, requirement history and files outside the runtime allowlist",
       "Dependency directories from source ZIP"
     ],
-    "acceptance": "Protected Office sources use frozen text and table segments during assistant generation, with image gaps explicit. Real generation and Excel download are being verified on the official workbench; native WPS remains NOT_RUN."
+    "acceptance": "Limited Windows x64 engineer trial. Final installer bytes, installation entry, bundled dependencies and diagnostics have separate evidence under REQ-0001 v30. Historical official-4322 protected reading/model evidence does not prove current customer DLP or real OS drag acceptance. Clean Windows, recipient-machine protection policy and full product/business acceptance remain NOT_RUN. No new business model calls are part of packaging."
   }
 }

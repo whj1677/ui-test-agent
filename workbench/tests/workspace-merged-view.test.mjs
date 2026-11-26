@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import vm from 'node:vm';
+import { projectCaseSelection } from '../web-v2/case-selection.js';
+let selectionFixture = 0;
 import { workspaceViewHref, workspaceViewsHtml } from '../web-v2/workflow.js';
 import { pendingReviewItems } from '../web-v2/case-review.js';
 import { renderProjectWorkflow } from '../web-v2/project-workflow.js';
@@ -64,7 +66,7 @@ function element(attributes = '') {
 function view(hash = '#/projects/project-merged/cases') {
   let nodes = new Map(), checks = [], openButtons = [], html = '';
   const pages = [], reviews = [], navigations = [], replacements = [], queries = [], effects = [], sideNav = element();
-  const location = { hash };
+  const location = { hash }, selectionSuffix='-fixture-'+(++selectionFixture);
   const node = selector => {
     queries.push(selector);
     if (!nodes.has(selector)) nodes.set(selector, element());
@@ -86,8 +88,10 @@ function view(hash = '#/projects/project-merged/cases') {
   };
   const state = { selected: new Map(), page: 1, pageSize: 2, query: '', module: '', status: '', caseType: '', activeProjectId: project.project_id };
   const context = vm.createContext({
+    renderProjectStages(){},
     state, sideNav, document, location, URLSearchParams, Set, Map, encodeURIComponent, decodeURIComponent,
     workspaceViewsHtml, pendingReviewItems, showPage, setBreadcrumb() {},
+    projectCaseSelection:id=>projectCaseSelection(id+selectionSuffix),
     history: { replaceState(_state, _title, url) { location.hash = url; replacements.push(url); } },
     openCaseContentReview: async options => { reviews.push(options); },
     go: href => { navigations.push(href); location.hash = href; }, toast: (...args) => effects.push(args),
@@ -113,12 +117,115 @@ function confirmed(ids) {
   return updated;
 }
 
+for(const version of [2,9]) test(`single-case review returns to the confirmed version ${version} and drops stale run identities`,async()=>{
+  const origin='#/projects/project-merged/automation?type=UI';
+  const old=`#/projects/project-merged/cases/two?version=1&tab=content&return=${encodeURIComponent(origin)}&run_id=old&native_run=old&batch_id=old&script_task=old&candidate=old`;
+  const f=view(`#/projects/project-merged/cases?selected=two&return=${encodeURIComponent(old)}`);
+  await f.render();f.node('#confirm-selected-content').onclick();
+  const updated=confirmed(['two']);const item=updated.cases.find(item=>item.case_id==='two');item.current_version=version;
+  if(version!==2)item.versions.push({...structuredClone(item.versions.at(-1)),version});
+  await f.reviews[0].onConfirmed(updated);
+  assert.equal(f.navigations.length,1);const target=f.navigations[0],params=query(target);
+  assert.match(target,/^#\/projects\/project-merged\/cases\/two\?/);assert.equal(params.get('version'),String(version));
+  assert.equal(params.get('tab'),'content');assert.equal(params.get('return'),origin);
+  for(const key of ['run_id','native_run','batch_id','script_task','candidate'])assert.equal(params.has(key),false,key);
+});
+
+test('return to a different case does not replace its version with the reviewed case version',async()=>{
+  const back='#/projects/project-merged/cases/one?version=1&tab=content';
+  const f=view(`#/projects/project-merged/cases?selected=two&return=${encodeURIComponent(back)}`);
+  await f.render();f.node('#confirm-selected-content').onclick();await f.reviews[0].onConfirmed(confirmed(['two']));
+  if(f.navigations.length)assert.equal(query(f.navigations[0]).get('version'),'1');
+});
+
+test('review of multiple cases does not rewrite the return case version',async()=>{
+  const back='#/projects/project-merged/cases/two?version=1&tab=content';
+  const f=view(`#/projects/project-merged/cases?selected=one,two&return=${encodeURIComponent(back)}`);
+  await f.render();f.node('#confirm-selected-content').onclick();
+  assert.equal(f.reviews[0].ids.length,2);await f.reviews[0].onConfirmed(confirmed(['one','two']));
+  if(f.navigations.length)assert.equal(query(f.navigations[0]).get('version'),'1');
+});
+
+for(const invalid of [0,-1,null,'9',Number.MAX_SAFE_INTEGER+1]) test(`invalid returned current version ${String(invalid)} is not fabricated`,async()=>{
+  const back='#/projects/project-merged/cases/two?version=1&tab=content';
+  const f=view(`#/projects/project-merged/cases?selected=two&return=${encodeURIComponent(back)}`);
+  await f.render();f.node('#confirm-selected-content').onclick();
+  const updated=confirmed(['two']);updated.cases.find(item=>item.case_id==='two').current_version=invalid;
+  await f.reviews[0].onConfirmed(updated);
+  if(f.navigations.length)assert.equal(query(f.navigations[0]).get('version'),'1');
+});
+
+test('a return route for a different project with a shared prefix is not accepted as this project',async()=>{
+  const back='#/projects/project-merged-foreign/cases/two?version=1&tab=content';
+  const f=view(`#/projects/project-merged/cases?selected=two&return=${encodeURIComponent(back)}`);
+  await f.render();f.node('#confirm-selected-content').onclick();await f.reviews[0].onConfirmed(confirmed(['two']));
+  assert.deepEqual(f.navigations,[]);
+});
+
+for(const encoded of ['%0A','%00','%7F','%']) test(`a return path containing ${encoded} after decoding is rejected`,async()=>{
+  const back=`#/projects/project-merged/cases/two${encoded}?version=1&tab=content`;
+  const f=view(`#/projects/project-merged/cases?selected=two&return=${encodeURIComponent(back)}`);
+  await f.render();f.node('#confirm-selected-content').onclick();
+  await f.reviews[0].onConfirmed(confirmed(['two']));
+  assert.deepEqual(f.navigations,[]);
+  assert.equal(f.state.project.project_id,project.project_id);
+});
+
+test('a valid percent-encoded Chinese case return path stays within the project',async()=>{
+  const back='#/projects/project-merged/cases/%E4%B8%AD%E6%96%87?version=1&tab=content';
+  const f=view(`#/projects/project-merged/cases?selected=two&return=${encodeURIComponent(back)}`);
+  await f.render();f.node('#confirm-selected-content').onclick();
+  await f.reviews[0].onConfirmed(confirmed(['two']));
+  assert.equal(f.navigations.length,1);
+  assert.match(f.navigations[0],/^#\/projects\/project-merged\/cases\/%E4%B8%AD%E6%96%87\?/);
+  assert.equal(query(f.navigations[0]).get('version'),'1');
+});
+
+for(const malformed of ['foreign-project','missing-cases','unsafe-version','missing-version','null-case','null-version','null-case-with-target','null-version-with-target','null-version-in-sibling']) test(`unverifiable confirmation response ${malformed} keeps the previous project and tells user to check before retry`,async()=>{
+  const back='#/projects/project-merged/cases/two?version=1&tab=content';
+  const f=view(`#/projects/project-merged/cases?selected=two&return=${encodeURIComponent(back)}`);
+  await f.render();f.state.project=project;f.node('#confirm-selected-content').onclick();
+  const updated=confirmed(['two']);
+  if(malformed==='foreign-project')updated.project_id='other-project';
+  if(malformed==='missing-cases')delete updated.cases;
+  if(malformed==='unsafe-version')updated.cases.find(item=>item.case_id==='two').current_version=Number.MAX_SAFE_INTEGER+1;
+  if(malformed==='missing-version')updated.cases.find(item=>item.case_id==='two').current_version=9;
+  if(malformed==='null-case')updated.cases=[null,...updated.cases.filter(item=>item.case_id!=='two')];
+  if(malformed==='null-version')updated.cases.find(item=>item.case_id==='two').versions=[null];
+  if(malformed==='null-case-with-target')updated.cases.unshift(null);
+  if(malformed==='null-version-with-target')updated.cases.find(item=>item.case_id==='two').versions.unshift(null);
+  if(malformed==='null-version-in-sibling')updated.cases.find(item=>item.case_id==='one').versions.unshift(null);
+  await f.reviews[0].onConfirmed(updated);
+  assert.equal(f.state.project,project);
+  assert.deepEqual(f.navigations,[]);
+  assert.equal(f.reviews.length,1,'must not automatically retry the confirmation');
+  assert.ok(f.effects.some(([message])=>/请求已提交/.test(message)&&/刷新/.test(message)&&/不要重复提交/.test(message)));
+});
+
+test('a confirmation payload from another project is never used for navigation or active project state',async()=>{
+  const back='#/projects/project-merged/cases/two?version=1&tab=content';
+  const f=view(`#/projects/project-merged/cases?selected=two&return=${encodeURIComponent(back)}`);
+  await f.render();f.node('#confirm-selected-content').onclick();
+  const foreign=confirmed(['two']);foreign.project_id='other-project';await f.reviews[0].onConfirmed(foreign);
+  assert.notEqual(f.state.project?.project_id,'other-project');assert.deepEqual(f.navigations,[]);
+});
+
+test('a current version absent from returned case versions is not invented in the return URL',async()=>{
+  const back='#/projects/project-merged/cases/two?version=1&tab=content';
+  const f=view(`#/projects/project-merged/cases?selected=two&return=${encodeURIComponent(back)}`);
+  await f.render();f.node('#confirm-selected-content').onclick();
+  const updated=confirmed(['two']);updated.cases.find(item=>item.case_id==='two').current_version=9;
+  await f.reviews[0].onConfirmed(updated);
+  if(f.navigations.length)assert.equal(query(f.navigations[0]).get('version'),'1');
+});
+
 test('both compatible views share one sidebar entry and explicit selected-scope tabs', () => {
   const f = view();
   for (const section of ['cases', 'automation', '']) {
     f.context.setSidebarNavigation(project, section);
     const labels = [...f.sideNav.innerHTML.matchAll(/<a\b[^>]*>([\s\S]*?)<\/a>/g)].map(match => match[1].replace(/<[^>]*>/g, ''));
-    assert.deepEqual(labels, ['← 全部项目', '工作台', '测试记录', '项目设置']);
+    assert.deepEqual(labels, ['← 全部项目', '工作台', '测试记录', '测试报告', '环境与登录']);
+    assert.match(f.sideNav.innerHTML, /href="#\/projects\/project-merged\/auth"/);
     assert.doesNotMatch(f.sideNav.innerHTML, /用例库|href="#[^"]*\/cases"/);
     assert.equal((f.sideNav.innerHTML.match(/aria-current="page"/g) || []).length, 1);
     assert.match(f.sideNav.innerHTML, /href="#\/projects\/project-merged" aria-current="page"/);
@@ -179,6 +286,17 @@ for (const returnQuery of ['prepare=ui', 'prepare=ui&selected=']) test(`confirma
   assert.equal(f.navigations.length, 1);
   assert.deepEqual(selectedIn(f.navigations[0]), ['two'], 'review must not return to an unbounded whole-project generation scope');
   assert.equal(query(f.navigations[0]).get('prepare'), 'ui');
+});
+
+for (const original of ['', 'one,two']) test(`confirmation restores the automation page selection ${original || '(none)'}`, async () => {
+  const back = `#/projects/project-merged/automation?test_type=all&selected=${original}`;
+  const f = view(`#/projects/project-merged/cases?selected=two&return=${encodeURIComponent(back)}`);
+  await f.render(); f.node('#confirm-selected-content').onclick();
+  assert.deepEqual([...f.reviews[0].ids], ['two']);
+  await f.reviews[0].onConfirmed(confirmed(['two']));
+  assert.equal(f.navigations.length, 1);
+  assert.equal(query(f.navigations[0]).get('selected'), original);
+  assert.equal(query(f.navigations[0]).get('test_type'), 'all');
 });
 
 test('confirmation preserves a frozen return scope containing ready siblings as well as the blocked reviewed case', async () => {

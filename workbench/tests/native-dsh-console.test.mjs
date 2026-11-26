@@ -7,6 +7,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { NativeDshManager } from '../server/native-dsh/manager.mjs';
 import { nativeDshRoute } from '../server/native-dsh/routes.mjs';
 import { nativeReportRecords } from '../server/native-dsh/report-records.mjs';
+import { readFrozenNativeFile } from '../server/native-dsh/console.mjs';
 
 const digest = value => createHash('sha256').update(value).digest('hex');
 const hash = 'a'.repeat(64), oldHash = 'b'.repeat(64);
@@ -118,6 +119,38 @@ test('summary and single-run detail preserve verdicts and recheck tampered helpe
   assert.equal(row.status,'FAILED');assert.equal(row.counts_for_case,false);assert.equal(row.source.reason,'SOURCE_FILE_MISMATCH');
   await assert.rejects(f.manager.console(f.p.project_id,{caseId:'other-case',summary:true}),/SCOPE_INVALID/);
   await assert.rejects(f.manager.console(f.p.project_id,{caseVersion:2}),/SCOPE_INVALID/);
+});
+
+test('overlapping console reads share only the same scope and do not cache later verification',async t=>{
+  const f=await fixture(t),task=f.task();const run=await f.run(f.p,task);await f.save(f.p,[task]);
+  const load=f.manager.load.bind(f.manager);let reads=0,release;
+  const gate=new Promise(resolve=>{release=resolve;});
+  f.manager.load=async(...args)=>{reads++;await gate;return load(...args);};
+  const first=f.manager.console(f.p.project_id,{summary:true});
+  const second=f.manager.console(f.p.project_id,{summary:true});
+  const scoped=f.manager.console(f.p.project_id,{summary:true,caseId:'case-one',caseVersion:2});
+  await assert.rejects(f.manager.console(f.p.project_id,{summary:true,caseVersion:NaN}),/SCOPE_INVALID/);
+  release();const [a,b,c]=await Promise.all([first,second,scoped]);
+  assert.equal(reads,2);assert.equal(c.records.length,1);
+  a.records[0].status='MUTATED';assert.equal(b.records[0].status,'PASSED');
+  await fs.writeFile(path.join(run.dir,'snapshot/helper.mjs'),'changed after shared read');
+  const fresh=await f.manager.console(f.p.project_id,{summary:true});
+  assert.equal(reads,3);assert.equal(fresh.records[0].counts_for_case,false);assert.equal(fresh.records[0].source.reason,'SOURCE_FILE_MISMATCH');
+});
+
+test('failed shared console read is released so a retry can recover',async t=>{
+  const f=await fixture(t),load=f.manager.load.bind(f.manager);let reads=0;
+  f.manager.load=async(...args)=>{if(++reads===1)throw Error('READ_FAILED');return load(...args);};
+  const values=await Promise.allSettled([f.manager.console(f.p.project_id,{summary:true}),f.manager.console(f.p.project_id,{summary:true})]);
+  assert.ok(values.every(value=>value.status==='rejected'));assert.equal(reads,1);
+  assert.equal((await f.manager.console(f.p.project_id,{summary:true})).project_id,f.p.project_id);assert.equal(reads,2);
+});
+
+test('parallel frozen path checks still reject directory links before reading source content',async t=>{
+  const f=await fixture(t),task=f.task(),run=await f.run(f.p,task);
+  const outside=path.join(f.root,'outside');await fs.mkdir(outside);await fs.writeFile(path.join(outside,'helper.mjs'),'outside source');
+  await fs.symlink(outside,path.join(run.dir,'snapshot/linked'),process.platform==='win32'?'junction':'dir');
+  await assert.rejects(readFrozenNativeFile(f.manager.directory(f.p.project_id),run.value.id,'snapshot/linked/helper.mjs'),/SOURCE_PATH_INVALID/);
 });
 
 test('case-scoped summary retains legacy version bindings and diagnostics without runs',async t=>{

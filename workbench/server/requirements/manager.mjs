@@ -1,7 +1,10 @@
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { inspectDocument, sha256, extractDocxImages } from './documents.mjs';
-import { inspectDocumentWithOffice, importNativeOfficeDocument } from './office-reader.mjs';
+import { inspectPythonDocument } from './python-docx-reader.mjs';
+import { inspectPythonXlsxSource } from './python-xlsx-source.mjs';
+import { readLocalPythonDocument } from './local-python-reader.mjs';
+import { diagnostics } from '../diagnostics.mjs';
 import { RequirementsStore, newSourceId, newDesignId, newBindingId, bindingRevisionDesignId, caseRevisionDesignId } from './store.mjs';
 import { requirementsModelInput } from './model.mjs';
 import { standardGenerationInputs } from './generation-plan.mjs';
@@ -137,7 +140,7 @@ function contentChanges(before, after) {
     const old = before.steps.find((entry) => entry.order === step.order);
     const refs = (entry) => (entry?.source_refs || []).filter((ref) => !ref.decision_id)
       .map((ref) => [ref.snapshot_id, ref.segment_id, ref.quote_sha256]);
-    if (!old || step.action !== old.action || step.expected !== old.expected ||
+    if (!old || step.action !== old.action || step.expected !== old.expected || step.verification_mode !== old.verification_mode || (step.manual_expected||'') !== (old.manual_expected||'') ||
         JSON.stringify(refs(step)) !== JSON.stringify(refs(old))) steps.add(step.order);
   }
   return [...steps].sort((a, b) => a - b);
@@ -148,6 +151,7 @@ function reviewedStepHash(content, order) {
     external_id: content.external_id, title: content.title, module: content.module,
     preconditions: content.preconditions, test_data: content.test_data,
     step: step ? { order: step.order, action: step.action, expected: step.expected,
+      ...(step.verification_mode?{verification_mode:step.verification_mode,manual_expected:step.manual_expected||''}:{}),
       source_refs: (step.source_refs || []).filter((ref) => !ref.decision_id) } : null,
   }));
 }
@@ -221,11 +225,18 @@ function verifiedCaseSource(candidate, version, design, sources) {
   });
 }
 
+async function inspectUploadedDocument(input, signal) {
+  const extension = path.extname(input.fileName || '').toLowerCase();
+  if (extension === '.docx') return inspectPythonDocument(input, { signal });
+  if (extension === '.xlsx') return inspectPythonXlsxSource(input, { signal });
+  return inspectDocument(input);
+}
+
 export class RequirementsManager {
   #active = null;
   #shutdownRequested = false;
   #documentReads = new Map();
-  constructor({ root, projectStore, confirmCases = null, modelClient = null, accepting = () => true, otherActive = () => false, nativeOfficeReader = importNativeOfficeDocument } = {}) {
+  constructor({ root, projectStore, confirmCases = null, modelClient = null, accepting = () => true, otherActive = () => false, nativeDocumentReader = readLocalPythonDocument } = {}) {
     if (!root || !projectStore?.getProject) throw new Error('REQUIREMENT_MANAGER_CONFIG_INVALID');
     this.store = new RequirementsStore(root);
     this.projectStore = projectStore;
@@ -233,12 +244,13 @@ export class RequirementsManager {
     this.modelClient = modelClient;
     this.accepting = accepting;
     this.otherActive = otherActive;
-    this.nativeOfficeReader = nativeOfficeReader;
+    this.nativeDocumentReader = nativeDocumentReader;
   }
   static defaultRoot(paths) { return path.join(paths.caseLibraryRoot, 'requirements'); }
   get active() { return this.#active ? { project_id: this.#active.projectId, design_id: this.#active.designId, task_id: this.#active.taskId } : null; }
   get starting() { return Boolean(this.#active && !this.#active.sent); }
-  diagnostics() { return { accepting: !this.#shutdownRequested && this.accepting(), active: this.active, starting: this.starting, model_available: Boolean(this.modelClient?.generate), image_model_available: Boolean(this.modelClient?.generate && this.modelClient?.supportsImages === true), model: this.modelClient?.model || null, confirm_sink_available: typeof this.confirmCases === 'function', quality_modes: ['STANDARD', 'CHECKED'] }; }
+  get documentReads() { return this.#documentReads.size; }
+  diagnostics() { return { accepting: !this.#shutdownRequested && this.accepting(), active: this.active, starting: this.starting, document_reads: this.#documentReads.size, model_available: Boolean(this.modelClient?.generate), image_model_available: Boolean(this.modelClient?.generate && this.modelClient?.supportsImages === true), model: this.modelClient?.model || null, confirm_sink_available: typeof this.confirmCases === 'function', quality_modes: ['STANDARD', 'CHECKED'] }; }
   async init() {
     await this.store.init();
     // A process cannot resume an in-flight model request after restart.
@@ -300,7 +312,7 @@ export class RequirementsManager {
       supersedesSourceId = previous.snapshot_id;
     }
     const readController = new AbortController();
-    const documentRead = inspectDocumentWithOffice({ kind, fileName, body }, { signal: readController.signal });
+    const documentRead = inspectUploadedDocument({ kind, fileName, body }, readController.signal);
     this.#documentReads.set(readController, documentRead);
     let inspected;
     try { inspected = await documentRead; }
@@ -317,21 +329,51 @@ export class RequirementsManager {
     return this.store.createSource(projectId, source, body);
   }
   async listSources(projectId) { await this.#project(projectId); return this.store.listSources(projectId); }
-  async uploadOffice(projectId, { originalPath, provider = 'auto' } = {}) {
-    this.#writable();await this.#project(projectId);
-    if (!['auto','word','wps'].includes(provider)) throw new Error('REQUIREMENT_OFFICE_OPEN_FAILED');
+  async uploadLocal(projectId, { originalPath, kind = 'PRD', documentVersion = '', documentStatus = 'UNKNOWN', replacesSourceId = '' } = {}) {
+    this.#writable(); await this.#project(projectId);
+    if (!['PRD', 'MRD', 'PROTOCOL'].includes(kind)) throw new Error('REQUIREMENT_SOURCE_TYPE_UNSUPPORTED');
+    documentVersion = optional(documentVersion, 'REQUIREMENT_DOCUMENT_VERSION_INVALID', 120);
+    documentStatus = { TO_CHECK: 'UNKNOWN', DRAFT: 'REVIEW_DRAFT' }[documentStatus] || documentStatus;
+    if (!['CONFIRMED', 'REVIEW_DRAFT', 'UNKNOWN'].includes(documentStatus)) throw new Error('REQUIREMENT_DOCUMENT_STATUS_INVALID');
     const controller = new AbortController();
-    const reading = this.nativeOfficeReader({originalPath,provider,signal:controller.signal});
-    this.#documentReads.set(controller,reading);
-    let loaded;
-    try { loaded = await reading; } finally { this.#documentReads.delete(controller); }
-    this.#writable();
-    const {fileName,body,inspected} = loaded;
-    if (!Buffer.isBuffer(body) || inspected.sha256 !== sha256(body) || inspected.bytes !== body.length || inspected.file_name !== fileName || inspected.reading_method !== 'local-office') throw new Error('REQUIREMENT_SOURCE_INTEGRITY_FAILED');
-    const source = {schema:'workbench/requirement-source-snapshot-v1',snapshot_id:newSourceId(),project_id:projectId,kind:'PRD',...inspected,
-      document_version:'',document_status:'UNKNOWN',created_at:new Date().toISOString(),model_analysis_status:'NOT_RUN'};
-    return this.store.createSource(projectId,source,body);
+    const operation = (async () => {
+      const { fileName, originalBody, readableBody, reading } = await this.nativeDocumentReader({ originalPath, extensions: ['.docx', '.xlsx'], signal: controller.signal });
+      if (!Buffer.isBuffer(originalBody) || !Buffer.isBuffer(readableBody) || reading?.method !== 'python-local-path' ||
+        reading.original_snapshot?.bytes !== originalBody.length || reading.original_snapshot?.sha256 !== sha256(originalBody) ||
+        reading.readable_snapshot?.bytes !== readableBody.length || reading.readable_snapshot?.sha256 !== sha256(readableBody) ||
+        reading.original_preserved !== true) throw new Error('REQUIREMENT_SOURCE_INTEGRITY_FAILED');
+      let inspected;
+      try { inspected = await inspectUploadedDocument({ kind, fileName, body: readableBody }, controller.signal); }
+      catch (error) {
+        await diagnostics.record('local-python', 'requirements.parse_failed', { phase: 'PARSER', code: error.message,
+          extension: path.extname(fileName).toLowerCase(), original_snapshot: reading.original_snapshot, readable_snapshot: reading.readable_snapshot }, 'error');
+        if (['REQUIREMENT_DOCX_INVALID_ZIP', 'XLSX_INVALID_ZIP'].includes(error.message)) throw new Error('REQUIREMENT_LOCAL_PYTHON_READ_FAILED', { cause: error });
+        throw error;
+      }
+      this.#writable();
+      let supersedesSourceId;
+      if (replacesSourceId) {
+        const previous = await this.store.getSource(projectId, replacesSourceId);
+        if (!previous) throw new Error('REQUIREMENT_SOURCE_NOT_FOUND');
+        if (previous.sha256 !== inspected.sha256) throw new Error('REQUIREMENT_SOURCE_REPLACEMENT_CONTENT_MISMATCH');
+        supersedesSourceId = previous.snapshot_id;
+      }
+      const source = { schema: 'workbench/requirement-source-snapshot-v1', snapshot_id: newSourceId(), project_id: projectId, kind, ...inspected,
+        reading_method: 'python-local-path', reading: { method: 'python-local-path', parser: inspected.reading_method,
+          original_snapshot: reading.original_snapshot, readable_snapshot: reading.readable_snapshot, original_preserved: true,
+          primary_snapshot: 'readable_snapshot' }, document_version: documentVersion, document_status: documentStatus,
+        created_at: new Date().toISOString(), model_analysis_status: 'NOT_RUN',
+        ...(supersedesSourceId ? { supersedes_source_id: supersedesSourceId } : {}) };
+      const saved = await this.store.createSource(projectId, source, readableBody, { originalBody });
+      await diagnostics.record('local-python', 'requirements.source_saved', { phase: 'SOURCE_FROZEN', source_id: saved.snapshot_id,
+        kind, parser: inspected.reading_method, original_snapshot: reading.original_snapshot, readable_snapshot: reading.readable_snapshot });
+      return saved;
+    })();
+    this.#documentReads.set(controller, operation);
+    try { return await operation; } finally { this.#documentReads.delete(controller); }
   }
+  // Compatibility name; new and old callers now use the same native Python picker.
+  async uploadOffice(projectId, options = {}) { return this.uploadLocal(projectId, options); }
   async getSource(projectId, sourceId) {
     await this.#project(projectId);
     const source = await this.store.getSource(projectId, sourceId);
@@ -375,7 +417,8 @@ export class RequirementsManager {
     for (const sourceId of sourceIds) {
       const source = await this.store.getSource(projectId, sourceId);
       if (!source) throw new Error('REQUIREMENT_SOURCE_NOT_FOUND');
-      sourceRefs.push({ snapshot_id: source.snapshot_id, sha256: source.sha256, kind: source.kind, read_status: source.read_status });
+      sourceRefs.push({ snapshot_id: source.snapshot_id, sha256: source.sha256, kind: source.kind, read_status: source.read_status,
+        ...(source.reading_method === 'python-local-path' ? { reading_method: source.reading_method, reading: structuredClone(source.reading) } : {}) });
     }
     if (!sourceRefs.some((ref) => ref.kind === 'PRD' || ref.kind === 'MRD')) throw new Error('REQUIREMENT_DESIGN_REQUIREMENTS_MISSING');
     const now = new Date().toISOString();
@@ -820,7 +863,7 @@ export class RequirementsManager {
         } else if (amended.target_case && current.revision_basis) {
           for (const step of amended.content.steps) {
             const before = current.revision_basis.base_steps.find((entry) => entry.order === step.order);
-            if (!before || before.expected === step.expected) continue;
+            if (!before || before.expected === step.expected && before.verification_mode === step.verification_mode && (before.manual_expected||'') === (step.manual_expected||'')) continue;
             const hasCurrentDecision = amended.human_decisions.some((decision) =>
               decision.step_order === step.order && decision.created_at >= current.created_at &&
               step.source_refs.some((ref) => ref.decision_id === decision.decision_id));
@@ -954,7 +997,7 @@ export class RequirementsManager {
             }
           } else {
             const changed = candidate.content.steps.filter((step) =>
-              design.revision_basis.base_steps.find((old) => old.order === step.order)?.expected !== step.expected);
+              {const old=design.revision_basis.base_steps.find(old=>old.order===step.order);return old?.expected!==step.expected || old?.verification_mode!==step.verification_mode || (old?.manual_expected||'')!==(step.manual_expected||'');});
             if (!changed.length || candidate.content.steps.length !== design.revision_basis.base_steps.length) {
               throw new Error('BINDING_REVISION_EXPECTED_UNCHANGED');
             }
@@ -1118,7 +1161,8 @@ export class RequirementsManager {
     }
     const sourceRefs = [...oldDesign.source_refs];
     if (!sourceRefs.some((ref) => ref.snapshot_id === protocol.snapshot_id)) {
-      sourceRefs.push({ snapshot_id: protocol.snapshot_id, sha256: protocol.sha256, kind: protocol.kind, read_status: protocol.read_status });
+      sourceRefs.push({ snapshot_id: protocol.snapshot_id, sha256: protocol.sha256, kind: protocol.kind, read_status: protocol.read_status,
+        ...(protocol.reading_method === 'python-local-path' ? { reading_method: protocol.reading_method, reading: structuredClone(protocol.reading) } : {}) });
     }
     const target = { case_id: caseId, case_version: version.version, content_sha256: version.content_sha256 };
     const now = new Date().toISOString();
@@ -1135,7 +1179,7 @@ export class RequirementsManager {
         source_design_id: oldDesign.design_id, source_candidate_id: oldCandidate.candidate_id,
         case_id: caseId, case_version: version.version, content_sha256: version.content_sha256,
         base_inputs: Object.fromEntries(REVISION_FROZEN_FIELDS.map((field) => [field, version.content[field]])),
-        base_steps: version.content.steps.map((step) => ({ order: step.order, action: step.action, expected: step.expected })),
+        base_steps: version.content.steps.map((step) => ({ ...step })),
       },
       created_at: now, updated_at: now,
     };

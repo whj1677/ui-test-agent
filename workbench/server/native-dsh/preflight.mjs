@@ -119,7 +119,8 @@ export async function runtimePreflight({ workspace, baseUrl, cdpEndpoint, chromi
 
     const currentUrl = page.url();
     const onLoginPage = LOGIN_MARKERS.some(re => re.test(currentUrl));
-    push('session', onLoginPage ? 'FAIL' : 'PASS', {url: redactUrl(currentUrl), detail: onLoginPage ? 'LOGIN_PAGE' : null});
+    const blankPage = currentUrl === 'about:blank';
+    push('session', blankPage ? 'UNKNOWN' : onLoginPage ? 'FAIL' : 'PASS', {url: redactUrl(currentUrl), detail: blankPage ? 'NO_TARGET_PAGE' : onLoginPage ? 'LOGIN_PAGE' : null});
 
     // 档案目标复核（仅 verify 声明的纯 CSS 选择器）
     let profile = null;

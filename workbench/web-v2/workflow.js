@@ -1,3 +1,57 @@
+// Keep keyboard navigation in an open modal without changing its submission
+// or dismissal rules. The owner remains responsible for removing the modal.
+export function bindModalFocus(backdrop, { onEscape, isBusy = () => false, returnFocus } = {}) {
+  const panel = backdrop.querySelector?.('[role="dialog"]') || backdrop;
+  const opener = returnFocus === undefined ? document.activeElement : returnFocus;
+  const openedAt = typeof location === 'undefined' ? null : location.hash;
+  const selector = 'a[href],button:not(:disabled),input:not([type="hidden"]):not(:disabled),select:not(:disabled),textarea:not(:disabled),summary,[tabindex]:not([tabindex="-1"])';
+  const focusable = () => [...(panel.querySelectorAll?.(selector) || [])].filter(node =>
+    !node.disabled && !node.hidden && !node.closest?.('[hidden], [inert]') &&
+    (typeof node.getClientRects !== 'function' || node.getClientRects().length));
+  const focusPanel = () => {
+    panel.setAttribute?.('tabindex', '-1');
+    panel.focus?.();
+  };
+  const ensureFocus = () => {
+    const current = document.activeElement;
+    if (panel.contains?.(current) && !current?.disabled) return;
+    const first = focusable()[0];
+    if (first?.focus) first.focus(); else focusPanel();
+  };
+  const keydown = event => {
+    if (event.isComposing || event.keyCode === 229) return;
+    if (event.key === 'Escape') {
+      event.preventDefault(); event.stopPropagation();
+      if (!isBusy()) onEscape?.();
+      return;
+    }
+    if (event.key !== 'Tab') return;
+    const nodes = focusable(), current = document.activeElement;
+    if (!nodes.length) { event.preventDefault(); focusPanel(); return; }
+    const first = nodes[0], last = nodes[nodes.length - 1];
+    if (!panel.contains?.(current) || current?.disabled) {
+      event.preventDefault(); (event.shiftKey ? last : first).focus();
+    } else if (event.shiftKey && current === first) {
+      event.preventDefault(); last.focus();
+    } else if (!event.shiftKey && current === last) {
+      event.preventDefault(); first.focus();
+    }
+  };
+  document.addEventListener?.('keydown', keydown, true);
+  ensureFocus();
+  let disposed = false;
+  return {
+    ensureFocus,
+    dispose({ restoreFocus = true } = {}) {
+      if (disposed) return;
+      disposed = true;
+      document.removeEventListener?.('keydown', keydown, true);
+      if (restoreFocus && opener?.isConnected && (openedAt === null || location.hash === openedAt)) opener.focus?.();
+    },
+  };
+}
+
+
 export const stateLabel=s=>({PREVIEW:'准备检查',QUEUED:'排队中',RUNNING:'执行中',STOPPING:'取消中',FINISHED:'执行结束',CANCELLED:'已取消',INTERRUPTED:'服务中断',NOT_RUN:'未执行',BLOCKED:'阻塞',AUTH_SESSION_BLOCKED:'登录失效，已阻断',PASSED:'通过',FAILED:'失败'}[s]||s);
 export const reviewLabels={REVIEWED_COMPLETE_FOR_THIS_CASE:'本次核查完整（未批准）',NOT_ACCEPTED_ACTION_CHANGED:'动作/预期偏离，不采纳',REVIEW_REQUIRED_PRECONDITION_ADDED:'前置条件待确认',BUSINESS_DIFFERENCE_RETAINED:'业务差异保留，待核对',BUSINESS_DIFFERENCE_WITH_COVERAGE_GAP:'覆盖不足，业务差异保留',FROZEN_CASE_INPUT_CONFLICT:'原用例输入矛盾，待澄清'};
 export const batchReasons={SCRIPT_MISSING:'缺少脚本',CASE_VERSION_NOT_APPLICABLE:'脚本不适用于此用例版本',SCRIPT_SELECTION_REQUIRED:'存在多个脚本，请明确选择版本',BACKEND_EXECUTOR_NOT_CONFIGURED:'后端执行器未加载',BACKEND_CONFIRMED_PLAN_REQUIRED:'请先生成并确认后端执行计划',BACKEND_PLAN_REVIEW_REQUIRED:'后端执行计划待审阅确认',BACKEND_CASE_VERSION_STALE:'用例已更新，后端计划需要重新生成',REQUIREMENTS_REJECTED_DIAGNOSTIC_ONLY:'核查不采纳，仅允许明确诊断试跑',TRIAL_NOT_AUTHORIZED:'没有此版本的技术试跑授权',TRIAL_ENVIRONMENT_UNAVAILABLE:'被测系统未就绪',TRIAL_BUNDLE_MISSING:'文件包缺失',PROJECT_TRIAL_CANDIDATE_EXPIRED:'该候选已过期，不能用于当前登记的被测系统',GENERATION_TARGET_UNREACHABLE:'被测系统地址无法访问，请检查目标地址与服务状态',PROJECT_TARGET_PROJECT_MISMATCH:'被测系统登记在其他项目下，请核对当前项目',PROJECT_TARGET_SCOPE_INVALID:'被测系统的项目或路径范围无效',PROJECT_TARGET_CONFIGURATION_CHANGED:'被测系统登记内容已变化，请重新核对',PROJECT_ENVIRONMENT_SCRIPT_REGENERATION_REQUIRED:'旧脚本没有可核验的环境记录，请在当前项目环境下重新生成；历史结果保留。',PROJECT_ENVIRONMENT_NOT_CONFIGURED:'项目测试环境尚未配置，请前往项目测试环境设置。',PROJECT_ENVIRONMENT_MISMATCH:'资源绑定的环境与项目当前环境不同；历史记录不会自动切换，请前往项目测试环境设置核对。',PROJECT_ENVIRONMENT_CONFIGURATION_CHANGED:'项目测试环境配置已变化，请刷新后重新检查。',PROJECT_ENVIRONMENT_BUSY:'有任务正在使用项目测试环境，暂不能修改绑定。',PROJECT_ENVIRONMENT_REVISION_CONFLICT:'项目测试环境修订已变化，请刷新设置页后重试。',BATCH_CANCELLED:'取消后未执行',SERVICE_INTERRUPTED_NO_REPLAY:'服务中断，不自动重放'};
@@ -23,7 +77,7 @@ export const esc=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<
 export function workspaceViewHref(projectId, view, selected = []) {
   const base=`#/projects/${encodeURIComponent(projectId)}`;
   const query=new URLSearchParams({selected:[...new Set(selected)].join(',')});
-  return `${base}${view==='cases'?'/cases':''}?${query}`;
+  return `${base}${view==='cases'?'/cases':'/automation'}?${query}`;
 }
 export function workspaceViewsHtml(project, view, selected = []) {
   return `<nav class="workspace-view-tabs" aria-label="工作台视图"><a id="workspace-cases" data-nav href="${esc(workspaceViewHref(project.project_id,'cases',selected))}"${view==='cases'?' aria-current="page"':''}>用例 <span>${project.cases.length}</span></a><a id="workspace-scripts" data-nav href="${esc(workspaceViewHref(project.project_id,'scripts',selected))}"${view==='scripts'?' aria-current="page"':''}>脚本与运行</a></nav>`;
@@ -59,6 +113,14 @@ export function remedyHtml(item,projectId,{caseReturn}={}) {
 const startErrors={BATCH_EXECUTOR_BUSY:'工作台正在执行其他任务。本次未启动；任务结束后可直接重试。',BATCH_REQUEST_INVALID:'准备检查失败：软件版本标识最多 160 个字符，请修正后重试。',BATCH_ENVIRONMENT_CONFIGURATION_CHANGED:'环境配置已变化，请重新检查准备条件。',BATCH_NO_RUNNABLE_CASES:'没有可运行的脚本，请先处理阻塞原因。'};
 let activeDialog=null;
 export function openBatch({project,scope,ids,selections=[],api,mutate,jsonOptions,go,caseContext,caseReturn}) {
+ const projectBase=`#/projects/${encodeURIComponent(project.project_id)}`;
+ const safeCaseReturn=value=>{
+  if(typeof value!=='string'||!value.startsWith('#/'))return '';
+  const path=value.split('?')[0];
+  if(path===projectBase)return value;
+  return ['automation','cases','batches','execution-list'].some(route=>path===`${projectBase}/${route}`||path.startsWith(`${projectBase}/${route}/`))?value:'';
+ };
+ const effectiveCaseReturn=safeCaseReturn(caseReturn)||safeCaseReturn(location.hash);
  if(activeDialog)return activeDialog;
  let resolveClosed;
  const lifetime=new Promise(resolve=>{resolveClosed=resolve;});activeDialog=lifetime;
@@ -72,9 +134,10 @@ export function openBatch({project,scope,ids,selections=[],api,mutate,jsonOption
  const needsAcknowledgement=()=>!preview || $('#batch-diagnostic').checked || preview.items.some(i=>i.state!=='QUEUED' || i.qualification!=='SELF_TEST_PASSED');
  const payload=()=>({scope,case_ids:ids,selections,software_version:$('#batch-software').value,mode:$('#batch-diagnostic').checked?'diagnostic':'technical'});
  const controls=()=>dialog.querySelectorAll('button,input,select');
- const close=(result,force=false)=>{if(closed||(starting&&!force))return;closed=true;sequence++;clearTimeout(timer);window.removeEventListener('hashchange',onNavigate);document.removeEventListener('keydown',onKey);dialog.remove();activeDialog=null;resolveClosed(result||{state:'closed'});};
- const onNavigate=()=>close({state:'left'},true),onKey=e=>{if(e.key==='Escape')close();};
- window.addEventListener('hashchange',onNavigate);document.addEventListener('keydown',onKey);
+ const close=(result,force=false)=>{if(closed||(starting&&!force))return;closed=true;sequence++;clearTimeout(timer);window.removeEventListener('hashchange',onNavigate);focus.dispose({restoreFocus:!force});dialog.remove();activeDialog=null;resolveClosed(result||{state:'closed'});};
+ const onNavigate=()=>close({state:'left'},true);
+ const focus=bindModalFocus(dialog,{onEscape:()=>close(),isBusy:()=>starting});
+ window.addEventListener('hashchange',onNavigate);
  $('#batch-close').onclick=()=>close();$('#batch-cancel').onclick=()=>close();
  const updateStart=()=>{
   const runnable=preview?.items.filter(i=>i.state==='QUEUED').length||0,blocked=preview?preview.items.length-runnable:0;
@@ -89,7 +152,7 @@ export function openBatch({project,scope,ids,selections=[],api,mutate,jsonOption
   const runnableItems=preview.items.filter(i=>i.state==='QUEUED'),blockedItems=preview.items.filter(i=>i.state!=='QUEUED');
   const runnable=runnableItems.length,blocked=blockedItems.length;
   const readinessReason=i=>({TRIAL_NOT_AUTHORIZED:'脚本需要核对并允许运行',SCRIPT_SELECTION_REQUIRED:'有多个脚本版本，请选择本次使用的版本',BACKEND_PLAN_REVIEW_REQUIRED:'后端计划需要核对确认',BACKEND_CONFIRMED_PLAN_REQUIRED:'后端计划尚未准备完成'}[i.reason]||batchReasons[i.reason]||i.reason||(i.qualification==='SELF_TEST_PASSED'?'自测通过，可直接运行':'准备就绪'));
-  const itemHtml=i=>`<li class="batch-case"><div class="batch-case-summary"><div><strong>${esc(i.external_id)}</strong><p class="batch-case-title">${esc(i.title||project.cases.find(c=>c.case_id===i.case_id)?.title||'')}</p><p>${esc(readinessReason(i))}</p><details><summary>脚本与环境</summary><small>用例 v${i.case_version}${i.script_version?` · ${i.selection?.kind==='HTTP_JSON'?'计划 P':'脚本 S'}${i.script_version}`:''} · ${esc(i.environment_identity?.name||i.selection?.environment_id||'环境未就绪')}</small></details></div><div class="batch-case-action">${remedyHtml(i,project.project_id)}</div></div><div data-batch-choice="${preview.items.indexOf(i)}"></div></li>`;
+  const itemHtml=i=>`<li class="batch-case"><div class="batch-case-summary"><div><strong>${esc(i.external_id)}</strong><p class="batch-case-title">${esc(i.title||project.cases.find(c=>c.case_id===i.case_id)?.title||'')}</p><p>${esc(readinessReason(i))}</p><details><summary>脚本与环境</summary><small>用例 v${i.case_version}${i.script_version?` · ${i.selection?.kind==='HTTP_JSON'?'计划 P':'脚本 S'}${i.script_version}`:''} · ${esc(i.environment_identity?.name||i.selection?.environment_id||'环境未就绪')}</small></details></div><div class="batch-case-action">${remedyHtml(i,project.project_id,{caseReturn:effectiveCaseReturn})}</div></div><div data-batch-choice="${preview.items.indexOf(i)}"></div></li>`;
   area.setAttribute('aria-busy','false');
   area.innerHTML=`<section class="batch-readiness ${blocked?'needs-attention':''}" aria-label="准备结果"><h3>${runnable?`本次运行 ${runnable} 条用例`:'还不能开始运行'}</h3><p>${runnable?blocked?`另外 ${blocked} 条需要处理，本次不会执行。`:'请核对下方用例和测试版本。':`请按下方提示处理 ${blocked} 条用例，再重新检查。`}</p></section>${runnable?`<section class="batch-ready-list"><h3>本次运行清单（${runnable}）</h3><ul class="batch-cases">${runnableItems.map(itemHtml).join('')}</ul></section>`:''}${blocked?`<section class="batch-blockers"><h3>本次不运行（${blocked}）</h3><ul class="batch-cases">${blockedItems.map(itemHtml).join('')}</ul></section>`:''}${runnable&&needsAcknowledgement()?'<label class="batch-ack"><input id="batch-run-ack" type="checkbox">我已核对本次用例，可以在项目测试环境中执行测试。</label>':''}`;
   $('#batch-run-ack')?.addEventListener('change',updateStart);
@@ -132,7 +195,7 @@ export function openBatch({project,scope,ids,selections=[],api,mutate,jsonOption
   if(starting||start.disabled||!preview)return;
   // The button names the exact runnable count; clicking it explicitly chooses that scope.
   const allowPartial=preview.items.some(i=>i.state==='BLOCKED');
-  starting=true;controls().forEach(c=>{c.disabled=true;});error.textContent='';start.textContent='正在启动…';
+   starting=true;controls().forEach(c=>{c.disabled=true;});focus.ensureFocus();error.textContent='';start.textContent='正在启动…';
   try{
    if(!frozenBatch)frozenBatch=await mutate(endpoint,jsonOptions(checkedInput));
    if(closed)return;
@@ -142,11 +205,12 @@ export function openBatch({project,scope,ids,selections=[],api,mutate,jsonOption
    const b=await mutate(endpoint+'/'+frozenBatch.batch_id+'/start',jsonOptions({request_id:requestId,allow_partial:allowPartial}));
    if(closed)return;
    starting=false;close({state:'started',batch_id:b.batch_id});
+   globalThis.window?.dispatchEvent?.(new CustomEvent('workbench-test-started',{detail:{projectId:project.project_id,record:b}}));
    const projectBase=`#/projects/${encodeURIComponent(project.project_id)}`,returnPath=typeof caseReturn==='string'?caseReturn.split('?')[0]:'';
    const returnQuery=([projectBase,`${projectBase}/automation`,`${projectBase}/cases`].includes(returnPath)||returnPath.startsWith(`${projectBase}/cases/`))?'&return='+encodeURIComponent(caseReturn):'';
    go(caseContext?`#/projects/${project.project_id}/cases/${caseContext.case_id}?version=${caseContext.case_version}&batch_id=${b.batch_id}${returnQuery}`:`#/projects/${project.project_id}/batches?batch_id=${b.batch_id}`,true);
   }catch(e){error.textContent=startErrors[e.code]||startErrors[e.message]||batchReasons[e.code]||e.message;}
-  finally{starting=false;if(!closed){controls().forEach(c=>{c.disabled=false;});updateStart();}}
+   finally{starting=false;if(!closed){controls().forEach(c=>{c.disabled=false;});updateStart();focus.ensureFocus();}}
  };
  schedule();return lifetime;
 }

@@ -1,15 +1,21 @@
+import {diagnostics} from '../diagnostics.mjs';
 import fs from 'node:fs/promises';
 import { createReadStream } from 'node:fs';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { createRequire, isBuiltin } from 'node:module';
-import { fileURLToPath } from 'node:url';
+import { openAccountChannel } from './account-channel.mjs';
+import {openManualChannel} from './manual-channel.mjs';
+import {MANUAL_WAIT_MS} from './manual-checks.mjs';
+import {manualCheckPlan} from '../../web-v2/manual-check-plan.js';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { runOwnedProcess } from '../../../harness-probe/src/process-control.mjs';
 import { prepareWindowRecorder } from '../build/window-recorder.mjs';
 import { assembleNativeEvidence, finalizeNativeEvidence } from './evidence-result.mjs';
 import {validateScriptPackages,scriptPath} from '../cases/script-package.mjs';
 import {formalEntry} from './execution-purpose.mjs';
 import { instrumentNativeSource } from './evidence-transform.mjs';
+import { safeExecutionError, safeReport, safeProgress } from './log-safety.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const workbench = path.resolve(here, '../..');
@@ -25,7 +31,7 @@ const maxFiles = 1000, maxFileBytes = 2 * 1024 * 1024, maxBundleBytes = 20 * 102
 const digest = value => createHash('sha256').update(value).digest('hex');
 const posix = value => value.split(path.sep).join('/');
 export const inside = (root, value) => value === root || (!path.relative(root, value).startsWith('..' + path.sep) && path.relative(root, value) !== '..' && !path.isAbsolute(path.relative(root, value)));
-const errorText = error => String(error?.message || error);
+const errorText = safeExecutionError;
 const escapeRe = value => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 async function atomicJson(file, value) {
@@ -175,7 +181,7 @@ function processEnvironment() {
 
 function mediaType(relative) {
   const extension = path.extname(relative).toLowerCase();
-  return ({ '.png': ['screenshot', 'image/png'], '.webm': ['video', 'video/webm'], '.zip': ['trace', 'application/zip'], '.json': ['report', 'application/json'], '.log': ['log', 'text/plain'], '.mjs': ['script', 'text/javascript'], '.js': ['script', 'text/javascript'], '.ts': ['script', 'text/plain'] })[extension] || ['evidence', 'application/octet-stream'];
+  return ({ '.png': ['screenshot', 'image/png'], '.jpg': ['screenshot','image/jpeg'], '.jpeg': ['screenshot','image/jpeg'], '.mp4': ['video','video/mp4'], '.webm': ['video', 'video/webm'], '.zip': ['trace', 'application/zip'], '.json': ['report', 'application/json'], '.log': ['log', 'text/plain'], '.mjs': ['script', 'text/javascript'], '.js': ['script', 'text/javascript'], '.ts': ['script', 'text/plain'] })[extension] || ['evidence', 'application/octet-stream'];
 }
 
 export async function collectArtifacts(root) {
@@ -199,14 +205,19 @@ export async function collectArtifacts(root) {
 }
 
 /** Owns one isolated execution. This is an execution boundary, not a hostile-code sandbox. */
-export async function executeNativeScript({ workspace, runDirectory, entry, purpose = 'case', caseId, baseUrl, storageState, browserExecutable, signal, timeoutMs = 180_000, onProgress, identity, frozenCaseContent, frozenSource }, { execute = runOwnedProcess, renderReplay, prepareRecorder = prepareWindowRecorder, finalizeEvidence = finalizeNativeEvidence } = {}) {
+export async function executeNativeScript({ workspace, runDirectory, entry, purpose = 'case', caseId, baseUrl, storageState, accounts = [], readAccount, requestManualCheck, readManualChecks, browserExecutable, executionMode = 'FOREGROUND', signal, timeoutMs = 180_000, onProgress, identity, frozenCaseContent, frozenSource, recordingDisplay, recordingPresentation }, { execute = runOwnedProcess, renderReplay, prepareRecorder = prepareWindowRecorder, finalizeEvidence = finalizeNativeEvidence } = {}) {
   const started_at = new Date().toISOString();
-  const result = { entry, purpose, status: 'ERROR', error: null, started_at, finished_at: null, script_sha256: null, bundle_sha256: null, artifacts: [], tests: [], report: null };
-  let root, privateDirectory, snapshot, manifest, created = false, dependencyLink, evidenceIdentity, observations = [];
+  const result = { entry, purpose, status: 'ERROR', error: null, execution_mode: executionMode, started_at, finished_at: null, script_sha256: null, bundle_sha256: null, artifacts: [], tests: [], report: null };
+  let channel, manualChannel, manualPlan=[], root, privateDirectory, snapshot, manifest, created = false, dependencyLink, evidenceIdentity, observations = [];
   try {
+    if (!['BACKGROUND','FOREGROUND'].includes(executionMode)) throw Error('NATIVE_DSH_EXECUTION_MODE_INVALID');
+    const background = executionMode === 'BACKGROUND';
     const imported=Boolean(frozenSource?.importedPackage);
     if ((!workspace && !frozenSource?.runDirectory&&!imported) || !runDirectory || !entry || !caseId || !/^[\w.-]{1,160}$/.test(caseId)) throw Error('NATIVE_EXECUTION_INPUT_INVALID');
     if (!Number.isFinite(timeoutMs) || timeoutMs < 1 || timeoutMs > 1_800_000) throw Error('NATIVE_TIMEOUT_INVALID');
+    manualPlan=manualCheckPlan(frozenCaseContent);
+    if(manualPlan.length && (purpose!=='case'||!identity||!requestManualCheck||!readManualChecks))throw Error('MANUAL_CHECK_CHANNEL_REQUIRED');
+    const manualBudget=manualPlan.length*2*MANUAL_WAIT_MS;
     root = path.resolve(runDirectory);await rejectSymlinkPath(root);
     if(imported){
       if(workspace||frozenSource.runDirectory||purpose!=='case')throw Error('NATIVE_EXECUTION_INPUT_INVALID');
@@ -251,50 +262,55 @@ export async function executeNativeScript({ workspace, runDirectory, entry, purp
       }
     }
     if (signal?.aborted) { result.status = 'CANCELLED'; result.error = 'NATIVE_CANCELLED_BEFORE_START'; return result; }
-    let stateFile;
     if (storageState) {
       const state = typeof storageState === 'string' ? JSON.parse(await fs.readFile(storageState, 'utf8')) : structuredClone(storageState);
       if (!state || !Array.isArray(state.cookies) || !Array.isArray(state.origins)) throw Error('NATIVE_STORAGE_STATE_INVALID');
-      stateFile = path.join(privateDirectory, 'storage-state.json');
-      await fs.writeFile(stateFile, JSON.stringify(state), { mode: 0o600, flag: 'wx' });
+      channel = await openAccountChannel(state, accounts, readAccount);
     }
     dependencyLink = path.join(snapshot, 'node_modules');
+    if(manualPlan.length)manualChannel=await openManualChannel(requestManualCheck);
     await fs.symlink(path.join(workbench, 'node_modules'), dependencyLink, process.platform === 'win32' ? 'junction' : 'dir');
     const reportPath = path.join(root, 'execution-report.json');
     const config = {
       testDir: snapshot, testMatch: null, grep: null, workers: 1, retries: 0, fullyParallel: false, forbidOnly: true,
-      timeout: Math.min(timeoutMs, 120_000), globalTimeout: timeoutMs, expect: { timeout: 10_000 },
+      timeout: Math.min(timeoutMs, 120_000), globalTimeout: timeoutMs+manualBudget, expect: { timeout: 10_000 },
       outputDir: path.join(root, 'artifacts'), preserveOutput: 'always',
       reporter: [[path.join(here, 'reporter.mjs'), { outputFile: reportPath, caseId }]],
-      use: { browserName: 'chromium', headless: false, video: 'on', trace: 'on', screenshot: 'on', baseURL: baseUrl || undefined, storageState: stateFile, launchOptions: browserExecutable ? { executablePath: browserExecutable } : {} },
+      use: { browserName: 'chromium', headless: background, video: 'on', trace: channel ? 'off' : 'on', screenshot: 'on', baseURL: baseUrl || undefined, launchOptions: browserExecutable ? { executablePath: browserExecutable } : {} },
     };
-    const childEnv = { ...processEnvironment(), NO_COLOR: '1' };
+    const childEnv = { ...processEnvironment(), ...channel?.env, ...manualChannel?.env, NO_COLOR: '1' };
     if (evidenceIdentity) {
-      config.use.viewport = null;
+      config.use.viewport = background ? {width:1280,height:800} : null;
       const evidenceConfigPath = path.join(privateDirectory, 'evidence-config.json');
-      const recorderPrepared = await prepareRecorder().catch(() => null);
+      const recorderPrepared = background ? null : await prepareRecorder().catch(() => null);
       await fs.writeFile(evidenceConfigPath, JSON.stringify({ runDirectory: root, snapshot, entry, files: manifest.files,
-        identity: evidenceIdentity, caseContent: frozenCaseContent, timeoutMs, recorderPrepared }), { mode: 0o600 });
+        identity: evidenceIdentity, caseContent: frozenCaseContent, manualPlan, accounts: accounts.map(({account,steps})=>({account,steps})), executionMode, timeoutMs, recorderPrepared, recordingDisplay, recordingPresentation }), { mode: 0o600 });
       childEnv.NATIVE_EVIDENCE_CONFIG = evidenceConfigPath;
       config['@playwright/test'] = { babelPlugins: [[path.join(here, 'evidence-plugin.cjs'), { run_id: identity.run_id }]] };
     }
     const configPath = path.join(privateDirectory, 'playwright.config.mjs');
-    await fs.writeFile(configPath, `const config=${JSON.stringify(config)};\nconfig.testMatch=new RegExp(${JSON.stringify('(?:^|[/\\\\])' + escapeRe(entry).replaceAll('/', '[/\\\\]') + '$')});\nconfig.grep=new RegExp(${JSON.stringify(escapeRe(caseId))});\nexport default config;\n`);
+    const accountRuntime = channel ? `import {getAccountState,installAccountSwitch} from ${JSON.stringify(pathToFileURL(path.join(here,'account-worker.mjs')).href)};\ninstallAccountSwitch(${JSON.stringify(accounts.map(row=>row.account))},${JSON.stringify(baseUrl)},${JSON.stringify(path.join(root,'artifacts','account-pages'))});\n` : '';
+    await fs.writeFile(configPath, `${accountRuntime}const config=${JSON.stringify(config)};\n${channel ? "config.use.storageState=await getAccountState();" : ""}\nconfig.testMatch=new RegExp(${JSON.stringify('(?:^|[/\\\\])' + escapeRe(entry).replaceAll('/', '[/\\\\]') + '$')});\nconfig.grep=new RegExp(${JSON.stringify(escapeRe(caseId))});\nexport default config;\n`);
     onProgress?.({ type: 'execution_started', case_id: caseId, script_sha256: manifest.script_sha256, bundle_sha256: manifest.bundle_sha256 });
+    void diagnostics.record('browser','execution.started',{case_id:caseId,run_id:identity?.run_id,browser_executable:browserExecutable,execution_mode:executionMode});
     if (result.evidence_preflight) result.evidence_preflight.business_execution_started = true;
     const child = await execute(process.execPath, [playwrightCli, 'test', '--config', configPath], {
-      cwd: snapshot, env: childEnv, signal, timeoutMs,
-      onStdoutLine: line => { if (line.startsWith('NATIVE_EXECUTION_EVENT ')) { try { onProgress?.(JSON.parse(line.slice(23))); } catch {} } },
+      cwd: snapshot, env: childEnv, signal, timeoutMs:timeoutMs+manualBudget,
+      onStdoutLine: line => { if (line.startsWith('NATIVE_EXECUTION_EVENT ')) { try { const event = safeProgress(JSON.parse(line.slice(23)), caseId); if (event) onProgress?.(event); } catch {} } },
       maxCaptureBytes: 1024 * 1024,
     });
-    await fs.writeFile(path.join(root, 'stdout.log'), child.stdout || '');
-    await fs.writeFile(path.join(root, 'stderr.log'), child.stderr || '');
-    result.report = await fs.readFile(reportPath, 'utf8').then(JSON.parse).catch(() => null);
+    const termination = ['cancelled', 'timeout'].includes(child.termination) ? child.termination : child.termination ? 'other' : null;
+    result.exit_code = Number.isInteger(child.exitCode) ? child.exitCode : null;
+    void diagnostics.record('browser','process.finished',{case_id:caseId,run_id:identity?.run_id,exit_code:result.exit_code,termination,error:child.error ? errorText(child.error) : null},child.exitCode===0?'info':'error');
+    await fs.writeFile(path.join(root, 'stdout.log'), `原始标准输出已隐藏，可能包含敏感信息。退出码：${result.exit_code ?? '未知'}。\n`);
+    await fs.writeFile(path.join(root, 'stderr.log'), `原始标准错误已隐藏，可能包含敏感信息。退出码：${result.exit_code ?? '未知'}。\n`);
+    result.report = await fs.readFile(reportPath, 'utf8').then(JSON.parse).then(report => safeReport(report, caseId)).catch(() => null);
+    if (result.report) await atomicJson(reportPath, result.report);
     result.tests = result.report?.tests || [];
     if (child.pid && child.exitObserved === false && child.closeObserved === false) result.stop_unconfirmed = true;
     if (signal?.aborted || child.termination === 'cancelled') { result.status = 'CANCELLED'; result.error = 'NATIVE_EXECUTION_CANCELLED'; }
     else if (child.termination === 'timeout' || result.report?.status === 'timedout') { result.status = 'TIMED_OUT'; result.error = 'NATIVE_EXECUTION_TIMED_OUT'; }
-    else if (child.error || child.termination || child.observerError || !result.report?.finished_at || child.outputComplete === false) { result.status = 'ERROR'; result.error = child.error || child.observerError?.code || child.termination || 'NATIVE_EXECUTION_REPORT_INCOMPLETE'; }
+    else if (child.error || child.termination || child.observerError || !result.report?.finished_at || child.outputComplete === false) { result.status = 'ERROR'; result.error = child.error ? errorText(child.error) : child.observerError ? errorText(child.observerError) : child.termination ? 'NATIVE_EXECUTION_TERMINATED' : 'NATIVE_EXECUTION_REPORT_INCOMPLETE'; }
     else if (!result.tests.length) { result.status = 'ERROR'; result.error = 'NATIVE_CASE_NOT_EXECUTED'; }
     else if (result.tests.some(test => !test.title.includes(caseId) || test.status === 'skipped')) { result.status = 'FAILED'; result.error = 'NATIVE_CASE_SKIPPED_OR_MISMATCHED'; }
     else if (child.exitCode === 0 && result.report.status === 'passed' && result.tests.every(test => test.status === 'passed' && test.expected_status === 'passed')) result.status = 'PASSED';
@@ -306,6 +322,17 @@ export async function executeNativeScript({ workspace, runDirectory, entry, purp
     }
   } catch (error) { result.status = signal?.aborted ? 'CANCELLED' : 'ERROR'; result.error = errorText(error); }
   finally {
+    if(manualChannel)await manualChannel.close();
+    if(manualPlan.length && readManualChecks)try{
+      result.manual_checks=await readManualChecks();
+      const checks=result.manual_checks.filter(check=>check.phase==='OBSERVE');
+      const autoFailed=observations.some(step=>(step.assertions||[]).some(a=>a.verification_source!=='MANUAL'&&a.status==='FAILED'));
+      if(checks.some(check=>check.status==='FAILED')){result.status='FAILED';result.error='MANUAL_ASSERTION_FAILED';}
+      else if(!autoFailed && result.manual_checks.some(check=>['UNABLE','TIMED_OUT','INTERRUPTED','CANCELLED'].includes(check.status)) && !['CANCELLED','ERROR','TIMED_OUT'].includes(result.status)){
+        result.status='INCOMPLETE';result.error='MANUAL_ASSERTION_NOT_CONFIRMED';
+      }else if(result.status==='PASSED' && manualPlan.some(step=>!checks.some(check=>check.order===step.order&&check.status==='PASSED'))){result.status='INCOMPLETE';result.error='MANUAL_ASSERTION_MISSING';}
+    }catch{result.status='ERROR';result.error='MANUAL_CHECK_PERSISTENCE_UNCONFIRMED';}
+    if (channel) await channel.close();
     if (dependencyLink) await fs.unlink(dependencyLink).catch(() => {});
     if (privateDirectory) await fs.rm(privateDirectory, { recursive: true, force: true }).catch(error => { result.status = 'ERROR'; result.error = `NATIVE_PRIVATE_INPUT_CLEANUP_FAILED: ${error.code}`; });
     result.finished_at = new Date().toISOString();
@@ -326,6 +353,7 @@ export async function executeNativeScript({ workspace, runDirectory, entry, purp
       }
     }
     onProgress?.({ type: 'execution_finished', status: result.status, error: result.error, case_id: caseId });
+    void diagnostics.record('browser','execution.finished',{case_id:caseId,status:result.status,error:result.error},result.status==='PASSED'?'info':'warn');
   }
   return result;
 }

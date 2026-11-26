@@ -1,3 +1,4 @@
+import {manualCheckPlan} from '../../web-v2/manual-check-plan.js';
 import { randomUUID } from 'node:crypto';
 import { sha256 } from './documents.mjs';
 
@@ -8,7 +9,7 @@ function text(value, code, max = 5000, required = false) {
 function issue(code, message, severity = 'BLOCKING', stepOrder = null) {
   return { issue_id: `issue-${randomUUID()}`, code, message, severity, step_order: stepOrder, resolved_at: null };
 }
-function stepDecisionHash(step) { return sha256(JSON.stringify({ action: step.action.trim(), expected: step.expected.trim() })); }
+function stepDecisionHash(step) { return sha256(JSON.stringify({ action: step.action.trim(), expected: step.expected.trim(), ...(step.verification_mode?{verification_mode:step.verification_mode,manual_expected:step.manual_expected||''}:{}) })); }
 function selectedSources(design, sources) {
   const selected = new Set(design.source_refs.map((ref) => ref.snapshot_id));
   return new Map(sources.filter((source) => selected.has(source.snapshot_id) && source.project_id === design.project_id)
@@ -65,7 +66,7 @@ export function normalizeCandidate(raw, caseType, design, sources, previous = nu
       const resolved = resolveSourceRef(ref, design, sources, decisions);
       const decision = ref?.decision_id ? decisions.find((entry) => entry.decision_id === ref.decision_id) : null;
       // Old human decisions stay in the audit history but cannot support edited step text.
-      if (decision && (decision.step_order !== index + 1 || decision.step_content_sha256 !== stepDecisionHash({ action, expected }))) continue;
+      if (decision && (decision.step_order !== index + 1 || decision.step_content_sha256 !== stepDecisionHash({ ...step, action, expected }))) continue;
       if (resolved) sourceRefs.push(resolved);
       else issues.push(issue('VALIDATION_SOURCE_REF_INVALID', '来源不存在、跨项目、未选入设计或摘要不匹配。', 'BLOCKING', index + 1));
     }
@@ -75,7 +76,9 @@ export function normalizeCandidate(raw, caseType, design, sources, previous = nu
     if (!expected) {
       issues.push(issue('VALIDATION_EXPECTED_MISSING', '步骤预期尚未确定。', 'CLARIFICATION', index + 1));
     }
-    return { order: index + 1, action, expected, source_refs: sourceRefs };
+    const manual=step.verification_mode?{verification_mode:step.verification_mode,manual_expected:step.manual_expected||''}:{};
+    manualCheckPlan({steps:[{...step,expected:expected||proposedExpected}]},{allowIncomplete:true});
+    return { order: index + 1, action, expected, source_refs: sourceRefs,...manual };
   });
   const normalizedContent = {
     external_id: text(content.external_id, 'REQUIREMENT_CANDIDATE_EXTERNAL_ID_INVALID', 200, true),
@@ -152,6 +155,7 @@ export function candidateRootSource(design, candidate) {
     type: 'requirements-design',
     stable_id: `requirements:${design.design_id}:${candidate.candidate_id}`,
     project_id: design.project_id, design_id: design.design_id, design_revision: design.revision,
-    source_snapshots: design.source_refs.map((ref) => ({ snapshot_id: ref.snapshot_id, sha256: ref.sha256 })),
+    source_snapshots: design.source_refs.map((ref) => ({ snapshot_id: ref.snapshot_id, sha256: ref.sha256,
+      ...(ref.reading_method === 'python-local-path' ? { reading_method: ref.reading_method, reading: structuredClone(ref.reading) } : {}) })),
   };
 }

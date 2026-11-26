@@ -8,6 +8,8 @@ import ExcelJS from 'exceljs';
 import { CaseAssistantManager } from '../server/case-assistant/manager.mjs';
 import { caseAssistantRoute } from '../server/case-assistant/routes.mjs';
 import { CaseAssistantMcpSession } from '../server/case-assistant/mcp-session.mjs';
+import { CaseLibraryStore } from '../server/cases/store.mjs';
+import { CaseLibraryManager } from '../server/cases/manager.mjs';
 
 const projectId = 'project-11111111-1111-1111-1111-111111111111';
 const otherProject = 'project-22222222-2222-2222-2222-222222222222';
@@ -17,6 +19,58 @@ const caseFrom = ref => ({ case_id: 'draft-1', case_type: 'UI', external_id: 'UI
   steps: [{ order: 1, action: '输入设备编号 A 并查询', expected: '只显示匹配编号的设备', source_refs: [ref] }] });
 const messageCase = input => caseFrom({ message_id: input.messages.find(message => message.role === 'user').id });
 const sourceCase = () => caseFrom({ source_id: sourceId, segment_id: 'segment-1', quote: '只显示匹配编号的设备' });
+
+test('draft edits survive reload, export the saved version and transfer once without overwriting current project cases', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'case-assistant-transfer-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const projectStore = new CaseLibraryStore(path.join(root, 'library'));
+  await projectStore.init();
+  const project = await projectStore.createProject({ name: '用例草稿验证' });
+  const id = project.project_id;
+  const client = deferredClient();
+  const options = { root: path.join(root, 'assistant'), projectStore, caseLibrary: new CaseLibraryManager(projectStore), client };
+  const manager = new CaseAssistantManager(options);
+  await manager.init();
+  const conversation = await manager.create(id);
+  await manager.send(id, conversation.id, { request_id: 'transfer-test', text: '查询设备后只显示匹配编号的设备。' });
+  const original = messageCase(client.calls[0].input);
+  const backend = { ...original, case_id: 'draft-2', case_type: 'BACKEND', external_id: 'API-01' };
+  const incomplete = { ...original, case_id: 'draft-3', external_id: 'UI-02', steps: [{ ...original.steps[0], expected: '' }] };
+  client.calls[0].resolve(answer([original, backend, incomplete]));
+  await manager.completion;
+  const turnId = (await manager.get(id, conversation.id)).turns[0].id;
+  const transfer = (indices, revision = 1, instance = manager) => instance.transferDrafts(id, conversation.id, turnId, { revision, indices });
+  const save = (content, revision = 0) => manager.saveDraft(id, conversation.id, turnId, { revision, index: 0, content });
+  await assert.rejects(transfer([2], 0), /CASE_ASSISTANT_DRAFT_NOT_READY/);
+  await save({ ...original, title: '人工修改后的查询', steps: [{ action: '按精确编号查询', expected: '显示一条设备记录' }] });
+  await assert.rejects(save(original), /CASE_ASSISTANT_DRAFT_REVISION_CONFLICT/);
+
+  const reloaded = new CaseAssistantManager(options);
+  await reloaded.init();
+  const edited = (await reloaded.get(id, conversation.id)).turns[0].cases[0];
+  assert.equal(edited.title, '人工修改后的查询');
+  assert.equal(edited.original.title, original.title);
+  assert.deepEqual(edited.steps[0].source_refs, []);
+  const workbook = new ExcelJS.Workbook();
+  await workbook.xlsx.load(await reloaded.export(id, conversation.id, turnId, 'UI'));
+  assert.equal(workbook.worksheets[0].getCell('B2').value, edited.title);
+
+  await projectStore.updateProject(id, project.revision, value => {
+    value.cases.push({ case_id: 'case-existing-01', external_id: backend.external_id, title: '已有后端用例' });
+    return value;
+  });
+  await assert.rejects(transfer([0, 1]), /CASE_ASSISTANT_EXTERNAL_ID_CONFLICT/);
+  assert.equal((await projectStore.getProject(id)).cases.length, 1);
+  const [receipt, retry] = await Promise.all([transfer([0], 1, reloaded), transfer([0], 1, reloaded)]);
+  assert.deepEqual(receipt, retry);
+  assert.equal(receipt.added, 1);
+  const after = await projectStore.getProject(id);
+  assert.deepEqual(after.cases.map(item => item.title), ['已有后端用例', edited.title]);
+  assert.equal(after.cases[1].status, 'PENDING_CONFIRMATION');
+  assert.equal(after.cases[1].versions[0].content.steps[0].expected, '显示一条设备记录');
+  assert.equal((await reloaded.get(id, conversation.id)).turns[0].cases[0].transferred_case_id, after.cases[1].case_id);
+  await assert.rejects(reloaded.saveDraft(id, conversation.id, turnId, { revision: 1, index: 0, content: original }), /CASE_ASSISTANT_DRAFT_TRANSFERRED_CONFLICT/);
+});
 
 function deferredClient() {
   const calls = [];
@@ -255,8 +309,9 @@ test('public historical checks match export without overwriting the accepted ori
   const file = manager.store.file(projectId, conversation.id), before = await fs.readFile(file);
   const visible = await manager.get(projectId, conversation.id);
   assert.equal(visible.turns[0].checks.ready_count, 1);
-  assert.equal(visible.turns[0].checks.issues[0].code, 'GLOBAL_QUESTIONS_UNRESOLVED');
-  assert.equal(visible.turns[0].checks.issues[0].severity, 'WARNING');
+  assert(visible.turns[0].checks.issues.some(item => item.code === 'GLOBAL_QUESTIONS_UNRESOLVED' && item.severity === 'WARNING'));
+  assert(visible.turns[0].checks.issues.some(item => item.code === 'STEP_SOURCE_SUPPORT_UNVERIFIED' && item.field === 'expected'));
+  assert.equal(visible.turns[0].checks.semantic_status, 'NOT_REVIEWED');
   assert.deepEqual(visible.turns[0].questions, turn.questions);
   assert.equal(Object.hasOwn(visible.turns[0], 'source_snapshots'), false);
   const workbook = new ExcelJS.Workbook();

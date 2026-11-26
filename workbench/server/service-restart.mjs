@@ -38,7 +38,7 @@ export function createServiceRestart({ processRef = process, serviceState, servi
     });
   }
   const busy = () => Object.values(managers).some(manager => manager && (
-    manager.active || manager.starting || manager.generationOwner || manager.generationStarting || manager.generationBatchActive || manager.storageFault || manager.shutdownRequested
+    manager.active || manager.starting || manager.documentReads > 0 || manager.generationOwner || manager.generationStarting || manager.generationBatchActive || manager.storageFault || manager.shutdownRequested
   ));
   const available = () => managed && serviceState.accepting && !pending && !busy() && inFlightMutations() === 0;
   function inspect(expectedInstanceId) {

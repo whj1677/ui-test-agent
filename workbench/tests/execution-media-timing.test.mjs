@@ -1,6 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { displayFailureStep, executionSteps } from '../web-v2/execution-media.js';
+import { displayFailureStep, executionSteps, windowAssertionTime } from '../web-v2/execution-media.js';
+
+test('two assertions in the same step seek to distinct times only inside its recorded interval',()=>{
+  const step={step_id:'CASE_STEP_1', executed_start:'2026-11-04T06:00:00Z', executed_end:'2026-11-04T06:00:04Z'};
+  const chapter={step_id:step.step_id, action_start_seconds:12, result_start_seconds:16};
+  const first={started_at:step.executed_start, ended_at:'2026-11-04T06:00:01Z'};
+  const second={started_at:first.ended_at, ended_at:'2026-11-04T06:00:03Z'};
+  assert.equal(windowAssertionTime(step,first,chapter),13);
+  assert.equal(windowAssertionTime(step,second,chapter),15);
+  assert.equal(windowAssertionTime(step,{...second,ended_at:'2026-11-04T06:00:05Z'},chapter),null);
+  assert.equal(windowAssertionTime(step,second,{...chapter,step_id:'CASE_STEP_2'}),null);
+});
 
 const base = observation => ({
   status: observation.status === 'PASSED' ? 'PASSED' : 'FAILED',

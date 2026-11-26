@@ -6,7 +6,7 @@ import path from 'node:path';
 import { CaseLibraryStore } from '../server/cases/store.mjs';
 import { CaseLibraryManager } from '../server/cases/manager.mjs';
 import { contentHash } from '../server/cases/excel.mjs';
-import { pendingReviewItems } from '../web-v2/case-review.js';
+import { pendingReviewItems, isConfirmedReviewResponse } from '../web-v2/case-review.js';
 
 const headers = ['用例编号', '用例标题', '模块', '前置条件', '测试数据', '测试步骤', '预期结果', '内容状态', '用例层级', '实际结果'];
 const csvCell = value => `"${String(value ?? '').replaceAll('"', '""')}"`;
@@ -70,6 +70,8 @@ test('batch content confirmation adds reviewed versions while preserving busines
   const updated = await manager.confirmContents(project.project_id, {
     ...confirmation(project), reviewer: '  王测试  ',
   });
+  assert.equal(isConfirmedReviewResponse(updated, original, pendingReviewItems(original), '王测试'), true,
+    'the exact object produced by the real manager proves all frozen targets were confirmed');
   assert.equal(updated.revision, original.revision + 1, 'both approvals are one project transaction');
   assert.equal(updated.cases.length, 2);
   assert.deepEqual(updated.imports, original.imports);

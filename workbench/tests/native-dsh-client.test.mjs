@@ -281,6 +281,7 @@ test('progress contains public text and safe tool summaries, never reasoning or 
     add('assistant/message', { turn: 2, message: { content: [
       { type: 'thinking', text: 'PRIVATE_THINKING_DO_NOT_EXPORT' },
       { type: 'reasoning', text: 'PRIVATE_REASONING_DO_NOT_EXPORT' },
+      { type: 'text', text: '诊断返回 `private-inline-code`，说明需核验。```private-code-block```继续。' },
       { type: 'text', text: '准备验证页面。Bearer helper-secret-value\nws://127.0.0.1:9999/devtools/browser/cdp-secret\nAPI_KEY=key-secret-value' },
     ] } });
     add('tool/call', { turn: 2, name: 'pwsh', callId: 'call-private', arguments: '{"command":"never-export-command-arguments"}' });
@@ -296,14 +297,33 @@ test('progress contains public text and safe tool summaries, never reasoning or 
   await clientFor(host).run({ workspace, prompt: 'task', onEvent: event => seen.push(event) });
   const serialized = JSON.stringify(seen);
   for (const secret of ['PRIVATE_THINKING', 'PRIVATE_REASONING', 'helper-secret-value', 'cdp-secret', 'key-secret-value',
-    'never-export-command-arguments', 'response-secret-value', 'secret-do-not-copy']) assert.ok(!serialized.includes(secret), secret);
+    'never-export-command-arguments', 'response-secret-value', 'secret-do-not-copy', 'private-inline-code', 'private-code-block']) assert.ok(!serialized.includes(secret), secret);
+  assert.ok(serialized.includes('诊断返回 [代码或标识已隐藏]，说明需核验。'));
+  assert.ok(serialized.includes('[代码内容已隐藏]继续。'));
   const progress = seen.filter(event => event.type === 'event');
   assert.ok(progress.every(event => event.at && Number.isInteger(event.seq) && event.summary));
   assert.ok(progress.some(event => event.event_type === 'assistant/message' && event.summary.includes('准备验证页面')));
   const failure = progress.find(event => event.is_error);
   assert.equal(failure.tool_name, 'pwsh');
   assert.equal(failure.error_code, 'TOOL_ERROR');
-  assert.ok(failure.summary.includes('[已隐藏]'));
+  assert.equal(failure.summary, '工具执行失败，详细输出已隐藏');
+});
+
+test('progress hides escaped URLs, arbitrary tool errors and arguments', async () => {
+  const host=mockHost({states:({requestId})=>{
+    const state=turn(prior,requestId,{end:false});
+    const add=(type,data)=>state.events.push(e(state.events.length,type,data));
+    add('assistant/message',{turn:2,message:{content:[{type:'text',text:'继续测试 https://synthetic-user:synthetic-pass@example.test/a?q=synthetic-query#synthetic-fragment 和 https:\\/\\/example.test/b\\u003fsynthetic-escaped'}]}});
+    add('tool/call',{turn:2,name:'read',callId:'private-call',arguments:'data-random=synthetic-attribute'});
+    add('tool/result',{turn:2,message:{toolCallId:'private-call',isError:true,content:[{type:'text',text:'synthetic-failure data-random=synthetic-attribute'}]}});
+    add('assistant/message',{turn:'synthetic-turn',message:{content:[{type:'text',text:'正常提醒'}]}});
+    add('turn/end',{turn:2,reason:{kind:'completed'}}); return state;
+  }});
+  const seen=[]; await clientFor(host).run({workspace,prompt:'task',onEvent:event=>seen.push(event)});
+  const text=JSON.stringify(seen);
+  for(const value of ['synthetic-user','synthetic-pass','synthetic-query','synthetic-fragment','synthetic-escaped','synthetic-attribute','synthetic-failure','private-call','synthetic-turn']) assert.ok(!text.includes(value),value);
+  assert.ok(text.includes('继续测试')); assert.ok(text.includes('[链接已隐藏]'));
+  assert.equal(seen.find(item=>item.event_type==='tool/result').summary,'工具执行失败，详细输出已隐藏');
 });
 
 test('actual request model and latest permissions are returned and emitted even when initial projections are empty', async () => {
@@ -360,4 +380,51 @@ test('pwsh final nonzero exit footer counts as a failure without treating body e
   }
   assert.equal(outputs[0].error_code, 'PROCESS_EXIT_NONZERO');
   assert.match(outputs[0].summary, /退出码 1/);
+});
+
+
+test('diagnostic journal captures a zero-exit Chromium error and redacts credentials while preserving tool verdict', async t => {
+  const fs=await import('node:fs/promises'),os=await import('node:os'),path=await import('node:path');
+  const {configureDiagnostics}=await import('../server/diagnostics.mjs');
+  const root=await fs.mkdtemp(path.join(os.tmpdir(),'dsh-diagnostic-test-'));
+  t.after(()=>{assert.equal(path.dirname(path.resolve(root)),path.resolve(os.tmpdir()));assert.ok(path.basename(root).startsWith('dsh-diagnostic-test-'));return fs.rm(root,{recursive:true,force:true});});
+  const journal=configureDiagnostics({root,programRoot:workspace,version:'fixture'});
+  const host=mockHost({states:({requestId})=>{
+    const state=turn(prior,requestId,{end:false});
+    const add=(type,data)=>state.events.push(e(state.events.length,type,data));
+    add('tool/call',{turn:2,name:'pwsh',callId:'browser-probe',arguments:'NEVER_LOG_COMMAND'});
+    add('tool/result',{turn:2,message:{toolCallId:'browser-probe',isError:false,content:[{type:'text',text:'browserType.launch: spawn EPERM https://user:private@localhost:4322/app?token=private-query\n[exit code: 0]'}]}});
+    add('turn/end',{turn:2,reason:{kind:'completed',detail:'synthetic-private-reason'}});return state;
+  }});
+  const seen=[];await clientFor(host).run({workspace,prompt:'PRIVATE_PROMPT',onEvent:event=>seen.push(event)});
+  const result=seen.find(event=>event.event_type==='tool/result');assert.equal(result.is_error,false);
+  const exported=await journal.export(),text=JSON.stringify(exported);
+  assert.ok(exported.events.some(event=>event.event==='tool/result'&&event.level==='warn'&&event.data.browser_diagnostic.includes('EPERM')&&typeof event.data.native_at==='string'));
+  for(const value of ['private-query','user:private','PRIVATE_PROMPT','NEVER_LOG_COMMAND','synthetic-private-reason'])assert.ok(!text.includes(value));
+});
+
+
+test('completion receipt stops an owned live turn successfully only after idle confirmation',async()=>{
+  const complete=new AbortController();
+  const host=mockHost({states:({requestId,count,cancelled})=>{
+    if(count===0)complete.abort();
+    return turn(prior,requestId,{end:cancelled,reason:'aborted'});
+  }});
+  const result=await clientFor(host,{cancelTimeoutMs:100}).run({workspace,prompt:'finish owned work',completionSignal:complete.signal});
+  assert.equal(result.error,null);assert.equal(result.stop_confirmed,true);
+  assert.equal(host.calls.filter(call=>call.method==='session/cancel').length,1);
+});
+
+test('completion receipt never releases an unconfirmed native turn',async()=>{
+  const complete=new AbortController();
+  const host=mockHost({states:({requestId,count})=>{if(count===0)complete.abort();return turn(prior,requestId,{end:false});}});
+  const result=await clientFor(host).run({workspace,prompt:'finish',completionSignal:complete.signal});
+  assert.equal(result.error,'NATIVE_DSH_CANCEL_NOT_CONFIRMED');assert.equal(result.stop_confirmed,false);assert.equal(result.busy,true);
+});
+
+test('closeout without progress stops with an explicit incomplete result',async()=>{
+  let ready=false;
+  const host=mockHost({states:({requestId,cancelled})=>{ready=true;return turn(prior,requestId,{end:cancelled,reason:'aborted'});}});
+  const result=await clientFor(host,{cancelTimeoutMs:100}).run({workspace,prompt:'closeout',closeoutCheck:()=>ready?'NATIVE_DSH_CLOSEOUT_STALLED':null});
+  assert.equal(result.error,'NATIVE_DSH_CLOSEOUT_STALLED');assert.equal(result.stop_confirmed,true);
 });

@@ -14,6 +14,14 @@ test('summary cards defer full evidence and scope requests without leaking optio
   await loadNativeConsole(project,async(url,options)=>{assert.match(url,/view=summary&case_id=c&case_version=2$/);assert.equal(options.signal,signal);assert.equal(options.caseId,undefined);return {project_id:'p'};},{caseId:'c',caseVersion:2,signal});
 });
 
+test('project history names the full frontend scope while task filtering keeps its actual scope',()=>{
+ const model=nativeConsoleModel(project,{records:[record('run','PASSED','2026-10-01')]});
+ const projectHtml=nativeRecordsHtml(project,model,{compact:true,projectHistory:true});
+ assert.match(projectHtml,/项目内全部前端用例的历史结果/);assert.doesNotMatch(projectHtml,/本范围/);
+ const taskHtml=nativeRecordsHtml(project,model,{compact:true});
+ assert.match(taskHtml,/本范围/);assert.doesNotMatch(taskHtml,/项目内全部前端用例的历史结果/);
+});
+
 test('completed registration remains separate from the latest failed business run and has an unexecuted task label',()=>{
  const data={records:[record('failed','FAILED','2026-10-01')],scripts:[],drafts:[{...record('draft','NOT_RUN','2026-10-02'),task_id:'registered',draft_id:'draft-one',draft_status:'UNEXECUTED',counts_for_case:false}],tasks:[{task_id:'registered',kind:'REGISTER_EXISTING_DRAFT',status:'COMPLETED',created_at:'2026-10-02'}]};
  const model=nativeConsoleModel(project,data);

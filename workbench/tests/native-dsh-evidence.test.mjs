@@ -13,6 +13,119 @@ const hash = v => createHash('sha256').update(v).digest('hex');
 const content = { steps: [{ order: 1, action: 'Open local page and check values', expected: 'Known values retained' }, { order: 2, action: 'Check the visible heading', expected: 'Ready' }] };
 const identity = { run_id: 'run-engineering', project_id: 'project-engineering', source_task_id: 'task-engineering', executed_case_id: 'case-engineering', executed_case_version: 1, executed_content_sha256: hash(JSON.stringify(content)), executed_external_id: 'CASE-1' };
 
+test('wide composite assertion targets retain green and red video clips at native page resolution', {timeout:60000}, async t => {
+  const root=await fs.mkdtemp(path.join(os.tmpdir(),'native-composite-recording-'));
+  t.after(()=>fs.rm(root,{recursive:true,force:true}));
+  const workspace=path.join(root,'workspace'); await fs.mkdir(workspace);
+  const fixture={steps:[{order:1,action:'检查表头',expected:'应含创建时间'}]};
+  await fs.writeFile(path.join(workspace,'case.spec.mjs'),`import {test,expect} from '@playwright/test';
+test('CASE-1 wide table',async({page})=>{await test.step('CASE_STEP_1',async()=>{
+  await page.setContent('<table style="position:absolute;left:216px;top:185px;width:1400px;border-spacing:0"><thead><tr style="height:47px"><th>租户名称</th><th>有效时间</th></tr></thead></table>');
+  const row=page.locator('thead tr');
+  await expect(row).toContainText('租户名称');
+  await expect(row).toContainText('创建时间',{timeout:80});
+});});`);
+  const result=await executeNativeScript({workspace,runDirectory:path.join(root,'run'),entry:'case.spec.mjs',caseId:'CASE-1',executionMode:'BACKGROUND',
+    recordingDisplay:{width:1280,height:800,scale:1},recordingPresentation:'ASSERTION_CLIPS',
+    browserExecutable:'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',timeoutMs:30000,
+    identity:{...identity,executed_content_sha256:contentHash(fixture)},frozenCaseContent:fixture});
+  assert.equal(result.status,'FAILED');
+  const checks=result.step_replay.steps[0].assertions;
+  assert.deepEqual(checks.map(c=>c.status),['PASSED','FAILED']);
+  assert.equal(checks[1].target_capture,undefined,'composite rows still cannot be published as redacted text crops');
+  const {chromium}=await import('@playwright/test');
+  const browser=await chromium.launch({channel:'msedge',headless:true});
+  try {
+    const page=await browser.newPage();
+    for(const check of checks){
+      assert.equal(check.recorded_clip?.phase,'AFTER_MATCHER',JSON.stringify(check));
+      const file=result.files.find(f=>f.file_name===check.recorded_clip.file_name);
+      assert.equal(file.kind,'trial_assertion_clip');
+      const data=(await fs.readFile(path.join(root,'run',file.relative_path))).toString('base64');
+      const frame=await page.evaluate(async({data,passed})=>{
+        const v=document.createElement('video'); v.src='data:video/webm;base64,'+data;
+        await new Promise((resolve,reject)=>{v.onloadeddata=resolve;v.onerror=reject;});
+        await new Promise(resolve=>{v.onseeked=resolve;v.currentTime=v.duration-Math.min(.45,v.duration/2);});
+        const canvas=document.createElement('canvas');canvas.width=v.videoWidth;canvas.height=v.videoHeight;
+        const ctx=canvas.getContext('2d');ctx.drawImage(v,0,0);
+        const {data:pixels}=ctx.getImageData(216,179,1000,9);
+        let count=0;
+        for(let i=0;i<pixels.length;i+=4){const [r,g,b]=pixels.subarray(i,i+3);if(passed?g>65&&g>r*2&&g>b:r>110&&r>g*1.8&&r>b*1.4)count++;}
+        return {width:v.videoWidth,height:v.videoHeight,colored:count};
+      },{data,passed:check.status==='PASSED'});
+      assert.deepEqual([frame.width,frame.height],[1280,800]);
+      assert.ok(frame.colored>100,`${check.status} actual wide header ring: ${JSON.stringify(frame)}`);
+    }
+  }finally{await browser.close();}
+});
+
+test('required data absent on a loaded page records FAILED, actual count zero and a typed missing-data reason', {timeout:90000}, async t => {
+  const browserExecutable='C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe';
+  const root=await fs.mkdtemp(path.join(os.tmpdir(),'native-required-data-'));
+  t.after(()=>fs.rm(root,{recursive:true,force:true}));
+  const workspace=path.join(root,'workspace'); await fs.mkdir(workspace);
+  const frozenCaseContent={steps:[{order:1,action:'查询应存在的测试租户',expected:'有一条记录'}]};
+  await fs.writeFile(path.join(workspace,'case.spec.mjs'),"import {test,expect} from '@playwright/test';test('CASE-1 required data',async({page})=>{await test.step('CASE_STEP_1',async()=>{await page.goto('data:text/html,<main data-loaded=true>Loaded</main>');await expect(page.locator('main[data-loaded]')).toBeVisible();expect.soft(await page.locator('main li').count(),'必需测试数据').toBe(1);expect(await page.locator('main li').count(),'必需测试数据：查询应返回指定租户').toBe(1);});});");
+  const result=await executeNativeScript({workspace,runDirectory:path.join(root,'run'),entry:'case.spec.mjs',caseId:'CASE-1',identity:{...identity,executed_content_sha256:hash(JSON.stringify(frozenCaseContent))},frozenCaseContent,browserExecutable,executionMode:'BACKGROUND',timeoutMs:45000});
+  assert.equal(result.status,'FAILED');assert.equal(result.failure_category,'MISSING_TEST_DATA');
+  const observations=result.step_replay.steps[0].assertions.filter(a=>a.failure_category==='MISSING_TEST_DATA');
+  assert.equal(observations.length,2);
+  for(const observation of observations){assert.equal(observation.actual,0);assert.equal(observation.assertion_expected,1);}
+});
+
+test('background matcher observations capture safe actuals without exposing sensitive attributes', { timeout: 120000 }, async t => {
+  const browserExecutable = 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe';
+  if (!await fs.stat(browserExecutable).catch(() => null)) return t.skip('No local Edge');
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'native-safe-matchers-'));
+  const workspace = path.join(root, 'workspace'); await fs.mkdir(workspace);
+  const caseContent = { external_id:'CASE-1', case_type:'UI', status:'CONFIRMED', steps:[{order:1,action:'Open local synthetic page and inspect controls',expected:'Known text and state'}] };
+  try {
+    const url = 'http://127.0.0.1:49381/architecture/';
+    const source = `import {test,expect} from '@playwright/test';test('CASE-1 safe matchers',async({page})=>{await page.route('http://127.0.0.1:49381/**',route=>route.fulfill({status:200,contentType:'text/html; charset=utf-8',body:'<button aria-expanded="false" data-token="sample-secret">设备中心</button>'}));await test.step('CASE_STEP_1',async()=>{await page.goto(${JSON.stringify(url)});const button=page.getByRole('button');await expect(button).toContainText('设备');await expect(button).toHaveAttribute('aria-expanded','false');await expect(page.locator('#missing')).toBeHidden();await expect(page).toHaveURL(${JSON.stringify(url)});await expect(button).toHaveAttribute('data-token','sample-secret');await page.goto(${JSON.stringify(url+'?session=sample-secret')});await expect(page).toHaveURL(${JSON.stringify(url+'?session=sample-secret')});});});`;
+    await fs.writeFile(path.join(workspace,'case.spec.mjs'),source);
+    const result = await executeNativeScript({ workspace, runDirectory:path.join(root,'run'), entry:'case.spec.mjs', caseId:'CASE-1', executionMode:'BACKGROUND', browserExecutable, timeoutMs:45000,
+      identity:{...identity,run_id:'run-safe-matchers',executed_content_sha256:contentHash(caseContent)}, frozenCaseContent:caseContent });
+    assert.equal(result.status,'PASSED',result.error);
+    const assertions = result.step_replay.steps[0].assertions;
+    const byName = name => assertions.find(a=>a.matcher_name===name);
+    assert.equal(byName('toContainText').actual,'设备中心');
+    const attribute=assertions.find(a=>a.matcher_name==='toHaveAttribute' && a.actual_present);
+    assert.equal(attribute.actual,'false');assert.equal(attribute.assertion_expected,'false');
+    assert.equal(byName('toBeHidden').actual,true);
+    assert.equal(byName('toHaveURL').actual,url);
+    for(const assertion of assertions.filter(a=>a.actual_present))assert.equal(assertion.observation_phase,'AFTER_MATCHER');
+    const sensitive=assertions.find(a=>a.matcher_name==='toHaveAttribute' && !a.actual_present);
+    assert.equal(sensitive.value_unavailable_reason,'SENSITIVE_OR_UNSUPPORTED_ATTRIBUTE_NOT_CAPTURED');
+    assert.equal(sensitive.expected_present,false);assert.equal(Object.hasOwn(sensitive,'assertion_expected'),false);
+    const unsafeUrl=assertions.find(a=>a.matcher_name==='toHaveURL' && !a.actual_present);
+    assert.equal(unsafeUrl.value_unavailable_reason,'SENSITIVE_OR_UNSUPPORTED_URL_NOT_CAPTURED');
+    assert.equal(unsafeUrl.expected_present,false);assert.equal(Object.hasOwn(unsafeUrl,'assertion_expected'),false);
+    assert.ok(!JSON.stringify(unsafeUrl).includes('sample-secret'));
+    assert.deepEqual(result.assertion_coverage,{total:6,actual:4,missing:2,status:'INCOMPLETE'});
+    assert.equal(result.evidence_status,'INCOMPLETE');
+  } finally { assert.equal(path.dirname(root),path.resolve(os.tmpdir())); assert.match(path.basename(root),/^native-safe-matchers-/); await fs.rm(root,{recursive:true,force:true}); }
+});
+
+test('failed sensitive matchers keep failed assertion evidence without copying secrets', { timeout: 120000 }, async t => {
+  const browserExecutable = 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe';
+  if (!await fs.stat(browserExecutable).catch(() => null)) return t.skip('No local Edge');
+  const root=await fs.mkdtemp(path.join(os.tmpdir(),'native-sensitive-failure-'));
+  const workspace=path.join(root,'workspace');await fs.mkdir(workspace);
+  const caseContent={external_id:'CASE-1',case_type:'UI',status:'CONFIRMED',steps:[{order:1,action:'Check synthetic state',expected:'Assertions remain truthful'}]};
+  try {
+    const url='http://127.0.0.1:49381/architecture/?session=actual-secret';
+    const wrong='http://127.0.0.1:49381/architecture/?session=expected-secret';
+    const source=`import {test,expect} from '@playwright/test';test('CASE-1 sensitive failure',async({page})=>{await page.route('http://127.0.0.1:49381/**',route=>route.fulfill({status:200,contentType:'text/html; charset=utf-8',body:'<button data-token="actual-secret">Ready</button>'}));await test.step('CASE_STEP_1',async()=>{await page.goto(${JSON.stringify(url)});await expect.soft(page.getByRole('button')).toHaveAttribute('data-token','expected-secret',{timeout:100});await expect.soft(page).toHaveURL(${JSON.stringify(wrong)},{timeout:100});});});`;
+    await fs.writeFile(path.join(workspace,'case.spec.mjs'),source);
+    const result=await executeNativeScript({workspace,runDirectory:path.join(root,'run'),entry:'case.spec.mjs',caseId:'CASE-1',executionMode:'BACKGROUND',browserExecutable,timeoutMs:45000,
+      identity:{...identity,run_id:'run-sensitive-failure',executed_content_sha256:contentHash(caseContent)},frozenCaseContent:caseContent});
+    assert.equal(result.status,'FAILED');
+    const assertions=result.step_replay.steps[0].assertions;
+    assert.equal(assertions.length,2);
+    for(const a of assertions){assert.equal(a.status,'FAILED');assert.equal(a.actual_present,false);assert.equal(a.expected_present,false);assert.equal(Object.hasOwn(a,'actual'),false);assert.equal(Object.hasOwn(a,'assertion_expected'),false);assert.ok(!JSON.stringify(a).includes('actual-secret'));assert.ok(!JSON.stringify(a).includes('expected-secret'));}
+  } finally {assert.equal(path.dirname(root),path.resolve(os.tmpdir()));assert.match(path.basename(root),/^native-sensitive-failure-/);await fs.rm(root,{recursive:true,force:true});}
+});
+
 test('capture shutdown backpressure and slow release preserve clock and reject excessive gaps', {timeout:120000},async()=>{
   const root=await fs.mkdtemp(path.join(os.tmpdir(),'native-recording-release-')),workspace=path.join(root,'workspace');
   try{
@@ -187,4 +300,140 @@ test('unsupported CommonJS TypeScript is diagnosed before formal execution and k
     assert.equal(result.evidence_mapping.reason,'NATIVE_EVIDENCE_REQUIRES_ESM_MJS');
     assert.equal(await fs.readFile(path.join(root,'run/snapshot/case.spec.ts'),'utf8'),await fs.readFile(path.join(workspace,'case.spec.ts'),'utf8'));
   } finally { await fs.rm(root,{recursive:true,force:true}); }
+});
+
+
+test('real background browser records only page evidence and never requests desktop capture', {timeout:90000}, async()=>{
+  const root=await fs.mkdtemp(path.join(os.tmpdir(),'native-background-engineering-')),workspace=path.join(root,'workspace');await fs.mkdir(workspace);
+  try{
+    const source=`import {test,expect} from '@playwright/test';test('BG-1 background',async({page})=>{await test.step('CASE_STEP_1',async()=>{await page.setContent('<h1>Background ready</h1>');await expect(page.locator('h1')).toHaveText('Background ready');expect(await page.evaluate(()=>navigator.userAgent)).toContain('HeadlessChrome');});});`;
+    await fs.writeFile(path.join(workspace,'background.spec.mjs'),source);
+    const result=await executeNativeScript({workspace,runDirectory:path.join(root,'run'),entry:'background.spec.mjs',caseId:'BG-1',executionMode:'BACKGROUND',browserExecutable:'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',timeoutMs:40000,
+      identity:{run_id:'run-bg',project_id:'project-bg',source_task_id:'task-bg',executed_case_id:'case-bg',executed_case_version:1,executed_content_sha256:'a'.repeat(64),executed_external_id:'BG-1'},frozenCaseContent:{steps:[{order:1,action:'Show synthetic background page',expected:'Background ready in a headless browser'}]}},
+      {prepareRecorder:()=>assert.fail('No desktop recording in background')});
+    assert.equal(result.status,'PASSED',result.error);assert.equal(result.execution_mode,'BACKGROUND');assert.equal(result.page_recording.status,'COMPLETE');
+    assert.equal(result.window_recording.status,'NOT_REQUESTED');assert.notEqual(result.window_timeline.status,'VERIFIED');
+    assert.ok(result.files.some(file=>file.kind==='trial_video'));assert.ok(result.files.some(file=>file.kind==='trial_trace'));
+    assert.equal(result.evidence_status,'COMPLETE',JSON.stringify(result.evidence_errors));assert.equal(await fs.readFile(path.join(workspace,'background.spec.mjs'),'utf8'),source);
+  }finally{assert.ok(path.basename(root).startsWith('native-background-engineering-'));await fs.rm(root,{recursive:true,force:true});}
+});
+test('failed locator capture is registered only for a unique visible safe checked leaf', {timeout:90000}, async t => {
+  const browserExecutable='C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe';
+  const root=await fs.mkdtemp(path.join(os.tmpdir(),'native-target-capture-'));
+  t.after(()=>fs.rm(root,{recursive:true,force:true}));
+  const workspace=path.join(root,'workspace'); await fs.mkdir(workspace);
+  const fixture={steps:[{order:1,action:'检查合成控件',expected:'记录各自结果'}]};
+  await fs.writeFile(path.join(workspace,'case.spec.mjs'),`import {test,expect} from '@playwright/test';
+test('CASE-1 target capture',async({page})=>{await test.step('CASE_STEP_1',async()=>{
+  await page.setContent('<button id=target style="position:fixed;left:75.5px;top:83.25px;width:120px;height:32px"><span>查询</span></button><button id=private><span class=token>sample</span></button><button id=moving style="position:fixed;left:12px;top:150px">Move</button><button id=end style="position:fixed;left:660px;top:440px;width:140px;height:40px">Finish</button><b>A</b><b>B</b><span id="secret">Private</span><p hidden>Hidden</p>');
+  await page.locator('#moving').evaluate(el=>new MutationObserver(changes=>{
+    if(changes.some(change=>change.attributeName.startsWith('data-wb-capture-'))) el.style.left='32px';
+  }).observe(el,{attributes:true}));
+  await expect.soft(page.locator('#target')).toHaveText('Different',{timeout:80});
+  await expect.soft(page.locator('#missing')).toBeVisible({timeout:80});
+  await expect.soft(page.locator('b')).toHaveText('Different',{timeout:80});
+  await expect.soft(page.locator('#secret')).toHaveText('Different',{timeout:80});
+  await expect.soft(page.locator('p')).toBeVisible({timeout:80});
+  await expect.soft(page.locator('#private')).toHaveText('Different',{timeout:80});
+  expect.soft(0).toBe(1);
+  await expect.soft(page.locator('#moving')).toHaveText('Different',{timeout:80});
+  await expect(page.locator('#end')).toHaveText('Hard failure',{timeout:80});
+});});`);
+  const result=await executeNativeScript({workspace,runDirectory:path.join(root,'run'),entry:'case.spec.mjs',caseId:'CASE-1',executionMode:'BACKGROUND',browserExecutable,timeoutMs:45000,
+    recordingDisplay:{width:1280,height:800,scale:1},recordingPresentation:'ASSERTION_CLIPS',
+    identity:{...identity,executed_content_sha256:contentHash(fixture)},frozenCaseContent:fixture});
+  assert.equal(result.status,'FAILED');
+  const assertions=result.step_replay.steps[0].assertions;
+  assert.equal(assertions.length,9);
+  assert.ok(assertions.every(a=>a.status==='FAILED'));
+  const capture=assertions[0].target_capture;
+  assert.equal(capture?.phase,'AFTER_MATCHER');
+  assert.deepEqual([capture.viewport_rect.x,capture.viewport_rect.y,capture.viewport_rect.width,capture.viewport_rect.height],[75.5,83.25,120,32]);
+  assert.ok(capture.viewport_rect.viewport_width>=195.5 && capture.viewport_rect.viewport_height>=115.25);
+  const file=result.files.find(f=>f.file_id===capture.file_id);
+  assert.equal(file.kind,'trial_screenshot');
+  const png=await fs.readFile(path.join(root,'run',file.relative_path));
+  assert.equal(png.subarray(1,4).toString(),'PNG');
+  assert.ok(png.readUInt32BE(16)<200 && png.readUInt32BE(20)<100);
+  const {default:bundle}=await import('playwright-core/lib/utilsBundle');
+  const {data}=bundle.PNG.sync.read(png);
+  let redPixels=0;
+  for(let i=0;i<data.length;i+=4) if(data[i]===187 && data[i+1]===41 && data[i+2]===56) redPixels++;
+  assert.ok(redPixels>20,'red inset frame is present on the target pixels');
+  assert.ok(assertions.slice(1,-2).every(a=>!a.target_capture));
+  assert.ok(assertions.at(-2).target_capture?.file_id);
+  assert.equal(assertions.at(-2).target_capture.viewport_rect,undefined);
+  assert.ok(assertions.at(-1).target_capture?.file_id);
+  assert.notEqual(assertions.at(-1).target_capture.file_id,capture.file_id);
+  const cues=result.step_replay.chapters[0].assertion_cues;
+  assert.deepEqual(cues.map(c=>c.assertion_index),assertions.map((_,index)=>index));
+  assert.ok(cues.every(c=>c.end_seconds-c.start_seconds>=1.75));
+  const viewportFile=result.files.find(f=>f.file_id===capture.viewport_file_id);
+  assert.equal(viewportFile.file_name,capture.viewport_file_name);
+  const viewportPng=bundle.PNG.sync.read(await fs.readFile(path.join(root,'run',viewportFile.relative_path)));
+  const crop=bundle.PNG.sync.read(png);
+  for(let y=0;y<crop.height;y++) {
+    const offset=((Math.floor(capture.viewport_rect.y)+y)*viewportPng.width+Math.floor(capture.viewport_rect.x))*4;
+    assert.deepEqual(crop.data.subarray(y*crop.width*4,(y+1)*crop.width*4),viewportPng.data.subarray(offset,offset+crop.width*4));
+  }
+  const {chromium}=await import('@playwright/test');
+  const browser=await chromium.launch({headless:true,executablePath:browserExecutable});
+  try {
+    const page=await browser.newPage();
+    async function sample(kind, times) {
+      const file=result.files.find(f=>f.kind===kind);
+      const b64=(await fs.readFile(path.join(root,'run',file.relative_path))).toString('base64');
+      return page.evaluate(async ({b64,times,kind})=>{
+        const vid=document.createElement('video');
+        vid.src='data:video/webm;base64,'+b64;
+        vid.muted=true;document.body.append(vid);
+        await new Promise((resolve,reject)=>{vid.onloadeddata=resolve;vid.onerror=reject;});
+        const canvas=document.createElement('canvas');
+        canvas.width=vid.videoWidth;canvas.height=vid.videoHeight;
+        const ctx=canvas.getContext('2d',{willReadFrequently:true});
+        const replay=kind==='trial_step_replay_video';
+        const scale=replay ? Math.min(1210/1280,635/800) : Math.min(vid.videoWidth/1280,vid.videoHeight/800);
+        const dx=replay ? (1280-1280*scale)/2 : 0, dy=replay ? 237 : 0;
+        function redCount(x,y,w,h) {
+          const {data}=ctx.getImageData(Math.max(0,Math.floor(dx+(x-4)*scale)),Math.max(0,Math.floor(dy+(y-4)*scale)),
+            Math.ceil((w+8)*scale),Math.ceil((h+8)*scale));
+          let n=0;for(let i=0;i<data.length;i+=4) if(data[i]>125 && data[i]>data[i+1]*1.6 && data[i]>data[i+2]*1.4)n++;
+          return n;
+        }
+        const samples=[];
+        await new Promise((resolve,reject)=>{
+          let index=0;
+          const onFrame=(_,frame)=>{
+            if(!times || frame.mediaTime>=times[index]){
+              ctx.drawImage(vid,0,0);
+              samples.push([redCount(75.5,83.25,120,32),redCount(660,440,140,40)]);
+              index++;
+            }
+            if(times && index===times.length){vid.pause();resolve();}else vid.requestVideoFrameCallback(onFrame);
+          };
+          vid.onended=resolve;
+          vid.requestVideoFrameCallback(onFrame);
+          vid.play().catch(reject);
+        });
+        vid.remove();
+        return samples;
+      },{b64,times,kind});
+    }
+    const points=[cues[0].start_seconds+0.3,cues[0].end_seconds-0.3,cues[6].start_seconds+0.7,cues.at(-1).start_seconds+0.7];
+    const [first,held,absent,last]=await sample('trial_step_replay_video',points);
+    // Later assertions intentionally hold their highlight. Inspect the whole
+    // source video instead of truncating the final-target check at 5.6 seconds.
+    const rawSamples=await sample('trial_video',null);
+    assert.ok(rawSamples.some(([first])=>first>20),'original video includes the first target ring: '+JSON.stringify(rawSamples));
+    assert.ok(rawSamples.some(([,last])=>last>20),'original video includes the final target ring: '+JSON.stringify(rawSamples));
+    assert.ok(first[0]>80 && first[1]<10 && held[0]>80,JSON.stringify({first,held}));
+    assert.ok(absent.every(count=>count<10),JSON.stringify(absent));
+    assert.ok(last[1]>80 && last[0]<10,JSON.stringify(last));
+  } finally { await browser.close(); }
+  assert.ok(!JSON.stringify(result.step_replay).includes('iVBOR'));
+  const {registeredRunEvidence}=await import('../server/native-dsh/reruns.mjs');
+  const registered=registeredRunEvidence(result,'registered-run');
+  const registeredId=registered.step_replay.steps[0].assertions[0].target_capture.file_id;
+  assert.equal(registeredId,'registered-run-'+capture.file_id);
+  assert.ok(registered.files.some(f=>f.file_id===registeredId));
 });

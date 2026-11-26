@@ -54,13 +54,15 @@ test('preview marks missing target metadata and escapes untrusted case text',()=
   assert.match(html,/&lt;script&gt;/);
 });
 
-test('request identity is reused for identical retry and renewed after scope or media changes',()=>{
+test('request identity is preserved per unresolved scope and media selection until confirmed',()=>{
   let index=0;const tracker=createReportRequestTracker(()=>`report-id-${++index}`);
   const payload={scope:'project_latest',group_key:'scope-a',include_video:false,include_trace:false};
   assert.equal(tracker.forPayload(payload),'report-id-1');
   assert.equal(tracker.forPayload({...payload}),'report-id-1');
   assert.equal(tracker.forPayload({...payload,group_key:'all'}),'report-id-2');
   assert.equal(tracker.forPayload({...payload,group_key:'all',include_video:true}),'report-id-3');
+  tracker.reset();
+  assert.equal(tracker.forPayload(payload),'report-id-1');
   tracker.reset();
   assert.equal(tracker.forPayload(payload),'report-id-4');
 });

@@ -38,6 +38,15 @@ async function fixture(t) {
   return { root, workspace, project, manager, task, input, register, script };
 }
 
+test('new generation tasks require a formal failed assertion for missing data; an inaccessible query can still block', async t => {
+  const f = await fixture(t);
+  await f.manager.update(f.project.project_id, f.task.id, task => {task.missing_data_policy = 'FAIL_VERIFIED_ABSENCE';});
+  await assert.rejects(f.register(), /NATIVE_DSH_MISSING_DATA_REQUIRES_FORMAL_ASSERTION/);
+  const saved = await f.register({ blocker:{code:'TEST_DATA_UNVERIFIED',summary:'查询接口不可访问，尚不能确认记录是否存在'} });
+  assert.equal(saved.draft_status,'BLOCKED_PRECONDITION');
+  assert.equal(saved.execution_status,'NOT_RUN');
+});
+
 test('draft registration freezes source without any execution and projects a separate blocked draft', async t => {
   const f = await fixture(t), draft = await f.register();
   assert.equal(draft.operation, 'REGISTER_DRAFT'); assert.equal(draft.execution_status, 'NOT_RUN');
@@ -52,6 +61,16 @@ test('draft registration freezes source without any execution and projects a sep
   assert.equal(await fs.readFile(path.join(served.root, served.media.relative_path), 'utf8'), f.script);
   assert.ok(draft.artifacts.every(file => !/execute\.mjs|current-task\.json/.test(file.relative_path)));
   assert.match(projection.drafts[0].script_url, /\/native-dsh\/tasks\/native-.*\/files\/draft-/);
+});
+
+test('draft blocker preserves ordinary help URLs and still masks known credential fields', async t => {
+  const f = await fixture(t);
+  const draft = await f.register({blocker:{code:'OTHER_PRECONDITION',summary:'请查看 https://example.test/help；password=synthetic-secret'}});
+  assert.match(draft.blocker.summary, /https:\/\/example\.test\/help/);
+  assert.doesNotMatch(draft.blocker.summary, /synthetic-secret/);
+  const projection = await f.manager.console(f.project.project_id);
+  assert.match(projection.drafts[0].blocker.summary, /https:\/\/example\.test\/help/);
+  assert.doesNotMatch(projection.drafts[0].blocker.summary, /synthetic-secret/);
 });
 
 test('request identity is idempotent and new drafts preserve immutable older source', async t => {
@@ -184,7 +203,7 @@ test('only the precise draft route delegates its task bearer without relying on 
 
 test('DSH helper has explicit non-execution registration and preserves existing execution syntax', async () => {
   const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
-  const source = nativeTaskHelper('http://local.invalid/tasks/t', 'fixture-token').replace("import { readFile } from 'node:fs/promises';", '').replace('import.meta.url', "'file:///fixture/execute.mjs'");
+  const source = nativeTaskHelper('http://local.invalid/tasks/t', 'fixture-token').replace("import { readFile } from 'node:fs/promises';", '').replaceAll('import.meta.url', "'file:///fixture/execute.mjs'");
   for (const register of [true, false]) {
     let call, exit;
     const argv = ['node', 'execute.mjs', ...(register ? ['register-draft'] : []), 'TC-024', 'specs/TC-024.spec.mjs', ...(register ? ['--blocked-code', 'MISSING_AUTHORIZED_TEST_DATA', '--reason', '两个园区缺失'] : ['--diagnostic'])];

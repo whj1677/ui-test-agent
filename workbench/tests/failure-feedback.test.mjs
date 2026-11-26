@@ -44,6 +44,55 @@ test('UI feedback uses only structured matcher actual and keeps legacy text unkn
   assert.equal(feedback.steps[1].actual_recorded, false);
   assert.equal(feedback.steps[1].expected, '结果一致');
 });
+test('trusted UI feedback preserves explicit null and other falsy actual values', () => {
+  for (const value_source of ['PLAYWRIGHT_MATCHER_RESULT', 'PLAYWRIGHT_SOFT_MATCHER_ARGUMENTS']) {
+    for (const actual of [null, false, 0, '']) {
+      for (const presence of [{ actual_present: true }, {}]) {
+        const error = { type: 'ASSERTION_MISMATCH', value_source, actual, ...presence };
+        const record = { status: 'FAILED', steps: [{ order: 1, error }] };
+        const before = structuredClone(record);
+        const feedback = buildFailureFeedback({ record });
+        assert.equal(feedback.steps[0].actual_recorded, true);
+        assert.equal(feedback.steps[0].actual, actual);
+        assert.equal(feedback.steps[0].error.actual, actual);
+        assert.deepEqual(record, before);
+      }
+    }
+  }
+});
+test('UI feedback does not promote missing or untrusted values to observations', () => {
+  const trusted = { type: 'ASSERTION_MISMATCH', value_source: 'PLAYWRIGHT_MATCHER_RESULT', actual_present: true };
+  const errors = [
+    { ...trusted }, { ...trusted, actual: undefined },
+    Object.assign(Object.create({ actual: 0 }), trusted),
+    ...[null, false, 0, ''].flatMap(actual => [
+      { ...trusted, actual, actual_present: false },
+      { ...trusted, actual, actual_recorded: false },
+      { ...trusted, actual, value_unavailable_reason: 'MATCHER_VALUES_REDACTED_OR_LIMITED' },
+      { ...trusted, actual, value_source: 'LEGACY_PLAYWRIGHT_MESSAGE' },
+      { ...trusted, actual, value_source: undefined },
+    ]),
+  ];
+  for (const error of errors) {
+    const feedback = buildFailureFeedback({ record: { status: 'FAILED', steps: [{ order: 1, error }] } });
+    assert.equal(feedback.steps[0].actual_recorded, false);
+    assert.equal(feedback.steps[0].actual, null);
+    assert.equal(feedback.steps[0].error.actual, null);
+  }
+});
+test('HTTP feedback distinguishes present falsy values from missing actual fields', () => {
+  for (const actual of [null, false, 0, '']) {
+    const assertion = { target: 'json', pointer: '/value', status: 'FAILED', actual, actual_exists: true };
+    const feedbackFor = item => buildFailureFeedback({ record: { status: 'FAILED', steps: [
+      { order: 1, requests: [{ request_id: 'query', assertions: [item] }] },
+    ] } }).steps[0];
+    assert.equal(feedbackFor(assertion).actual_recorded, true);
+    assert.equal(feedbackFor(assertion).actual, actual);
+    assert.equal(feedbackFor({ ...assertion, actual_exists: false }).actual_recorded, false);
+    const { actual: omitted, ...missing } = assertion;
+    assert.equal(feedbackFor(missing).actual_recorded, false);
+  }
+});
 const input = { run_id: 'run-1', case_id: 'case-1', case_version: 1, source_task_id: 'build-1', candidate_version: 2, bundle_sha256: 'sha' };
 const options = { projectId: 'project-1', input, environmentId: 'env-1', sourceEnvironmentId: 'env-1', caseContent, contentSha256: 'content' };
 const run = { run_id: 'run-1', project_id: 'project-1', executed_case_id: 'case-1', executed_case_version: 1, source_build_task_id: 'build-1', candidate_version: 2, bundle_sha256: 'sha', finished_at: '2026-09-28', status: 'FAILED', error: { type: 'ASSERTION_MISMATCH', expected: 'BK-001', actual: [] } };

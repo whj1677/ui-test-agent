@@ -31,19 +31,23 @@ export async function renderStepReplay({ runDirectory, runId, candidateSha256, e
     if (observations.some(entry => entry.action_highlight?.version === 'passive-dom-v1')) {
       base.action_highlight = {
         version: 'passive-dom-v1',
+        ...(observations.every(entry=>entry.action_highlight?.style==='operation-verdict') ? {style:'operation-verdict'} : {}),
         status: observations.every(entry => entry.action_highlight?.version === 'passive-dom-v1' &&
           entry.action_highlight.status === 'INSTALLED') ? 'INSTALLED' : 'UNAVAILABLE',
         applies_to: 'ORIGINAL_CONTINUOUS_VIDEO',
       };
     }
     const steps = [];
+    const assertionFrames = [];
     for (const item of coverage.items) {
       const source = caseContent?.steps?.find((step) => step.order === item.order);
       const observation = observations.find((entry) => entry.step_id === item.step_id);
       const errors = (item.attributed_errors || []).map(entry => entry.error).filter(Boolean);
-      const nativeAssertions = (item.attributed_assertions || []).filter(assertion =>
-        ['PLAYWRIGHT_MATCHER_RESULT', 'PLAYWRIGHT_MATCHER_ARGUMENTS', 'PLAYWRIGHT_SOFT_MATCHER_ARGUMENTS'].includes(assertion.value_source));
-      const collected = nativeAssertions.find(assertion => assertion.status === 'FAILED' && assertion.actual_present) || nativeAssertions.find(assertion => assertion.actual_present);
+      const assertions = item.attributed_assertions || [];
+      const nativeAssertions = assertions.filter(assertion =>
+        ['PLAYWRIGHT_MATCHER_RESULT', 'PLAYWRIGHT_MATCHER_ARGUMENTS', 'PLAYWRIGHT_SOFT_MATCHER_ARGUMENTS','PLAYWRIGHT_LOCATOR_OBSERVATION'].includes(assertion.value_source));
+      const collected = item.execution_status === 'FAILED' ? assertions.find(assertion => assertion.status === 'FAILED' && assertion.matcher_name)
+        : nativeAssertions.find(assertion => assertion.actual_present);
       const mismatch = collected ? { ...collected, expected: collected.assertion_expected } : errors.find(error => error.actual != null) || errors[0];
       const captures = observation?.captures || [];
       const selected = captures.at(-1);
@@ -64,6 +68,21 @@ export async function renderStepReplay({ runDirectory, runId, candidateSha256, e
           throw new Error('STEP_BEFORE_SCREENSHOT_IDENTITY_MISMATCH');
         actionImageBase64 = (await fs.readFile(path.join(evidenceDir, before.file_name))).toString('base64');
       }
+      const frames = {};
+      for (const [index, assertion] of assertions.entries()) {
+        const capture = assertion.target_capture;
+        const name = capture?.viewport_file_name;
+        if (assertion.status !== 'FAILED' || capture?.phase !== 'AFTER_MATCHER' ||
+            !/^case_step_[1-9]\d*-target-[a-f0-9-]{36}-viewport\.png$/.test(name || '') ||
+            !name.startsWith(item.step_id.toLowerCase() + '-target-') ||
+            name !== capture.file_name?.replace(/\.png$/, '-viewport.png') ||
+            observation?.assertions?.[index]?.target_capture?.viewport_file_name !== name) continue;
+        const file = path.join(evidenceDir, name);
+        try {
+          if ((await fs.lstat(file)).isFile()) frames[index] = (await fs.readFile(file)).toString('base64');
+        } catch (error) { if (error.code !== 'ENOENT') throw error; }
+      }
+      assertionFrames.push(frames);
       steps.push({ step_id: item.step_id, order: item.order, raw_title: observation?.raw_title || item.raw_title,
         action: source?.action || '原步骤动作未取得', expected: source?.expected || '原步骤预期未取得',
         execution_status: item.execution_status, actual: mismatch?.actual_present ? mismatch.actual : mismatch?.actual ?? '未单独采集实际值',
@@ -84,7 +103,7 @@ export async function renderStepReplay({ runDirectory, runId, candidateSha256, e
     browser = await chromium.launch({ headless: true, executablePath: browserExecutable });
     const page = await browser.newPage({ viewport: { width: 1280, height: 900 }, locale: 'zh-CN' });
     await page.setContent('<!doctype html><html lang="zh-CN"><meta charset="utf-8"><body><canvas width="1280" height="900"></canvas></body></html>');
-    const rendered = await page.evaluate(async ({ steps, externalId }) => {
+    const rendered = await page.evaluate(async ({ steps, externalId, assertionFrames }) => {
       const caseFailed = steps.some(step => step.execution_status === 'FAILED');
       const canvas = document.querySelector('canvas'); const ctx = canvas.getContext('2d');
       async function decode(base64) {
@@ -93,12 +112,15 @@ export async function renderStepReplay({ runDirectory, runId, candidateSha256, e
       }
       const actionImages = await Promise.all(steps.map((step) => decode(step.action_image_base64)));
       const resultImages = await Promise.all(steps.map((step) => decode(step.result_image_base64)));
+      const failedImages = await Promise.all(assertionFrames.map(async frames =>
+        Object.fromEntries(await Promise.all(Object.entries(frames).map(async ([index, value]) => [index, await decode(value)])))));
       const stream = canvas.captureStream(25);
       const recorder = new MediaRecorder(stream, { mimeType: 'video/webm;codecs=vp8', videoBitsPerSecond: 1_500_000 });
       const chunks = []; recorder.ondataavailable = (event) => { if (event.data.size) chunks.push(event.data); };
       let current = null;
       function wrap(value, maxWidth, limit) {
-        const chars = [...String(value || '')], lines = [];
+        const display = typeof value === 'string' ? value || '空字符串' : JSON.stringify(value) ?? '未采集';
+        const chars = [...display], lines = [];
         while (chars.length && lines.length < limit) {
           let line = ''; while (chars.length && ctx.measureText(line + chars[0]).width <= maxWidth) line += chars.shift();
           if (!line && chars.length) line = chars.shift(); lines.push(line);
@@ -113,22 +135,36 @@ export async function renderStepReplay({ runDirectory, runId, candidateSha256, e
         ctx.fillStyle = '#fff'; ctx.font = '600 27px Microsoft YaHei, sans-serif';
         ctx.fillText(`${externalId} · 步骤 ${step.order} · ${phase === 'action' ? '动作与检查目标' : '执行结果'}`, 30, 43);
         ctx.font = '22px Microsoft YaHei, sans-serif';
+        const assertion = current.assertion;
+        const failureCaption = assertion ? `第 ${current.assertionIndex+1}/${step.assertions.length} 条断言失败 · ${assertion.is_not?'not.':''}${assertion.matcher_name || '未记录检查方式'}` : '本步骤失败 · 未记录具体失败断言';
+        let expected = step.assertion_expected ?? step.expected;
+        if (assertion) {
+          const state={toBeVisible:assertion.assertion_expected?.visible===false?'不可见':'可见',toBeHidden:'不可见',toBeEnabled:assertion.assertion_expected?.enabled===false?'禁用':'可用',toBeDisabled:'禁用'}[assertion.matcher_name];
+          expected=state ? (assertion.is_not?'不应为':'应为')+state : assertion.expected_present ? assertion.assertion_expected : '断言预期未采集';
+        }
         const rows = phase === 'action'
           ? [['动作', step.action], ['预期', step.expected]]
-          : [['状态', step.execution_status === 'PASSED' ? (caseFailed ? '本步骤通过；整条用例仍失败' : '本步骤通过') : step.execution_status === 'FAILED' ? '本步骤失败；整条用例失败' : '未执行'],
-            ['实际', step.actual], ...(step.execution_status === 'FAILED' ? [['预期', step.assertion_expected ?? step.expected]] : [])];
+          : [['状态', step.execution_status === 'PASSED' ? (caseFailed ? '本步骤通过；整条用例仍失败' : '本步骤通过') : step.execution_status === 'FAILED' ? failureCaption : '未执行'],
+            ['实际', assertion ? assertion.actual_present ? assertion.actual : '该断言实际值未采集' : step.actual],
+            ...(step.execution_status === 'FAILED' ? [[assertion?'断言预期':'步骤预期', expected],
+              ['本步操作', step.action], ['检查位置', current.targetFrame ? '红框为本条断言检查的控件' : '无可核验的页面位置']] : [])];
         let y = 83;
         for (const [label, value] of rows) {
-          ctx.fillStyle = '#9dd4e5'; ctx.fillText(`${label}：`, 30, y); ctx.fillStyle = '#fff';
-          for (const line of wrap(value, 1100, phase === 'action' ? 2 : 1)) { ctx.fillText(line, 118, y); y += 29; }
+          ctx.fillStyle = '#9dd4e5'; ctx.fillText(`${label}：`, 30, y); ctx.fillStyle = label==='状态' && step.execution_status==='FAILED' ? '#ffaca4' : '#fff';
+          for (const line of wrap(value, 1100, phase === 'action' ? 2 : 1)) { ctx.fillText(line, 155, y); y += 29; }
           y += 5;
         }
         if (image) {
           const scale = Math.min(1210 / image.width, 635 / image.height);
           const width = image.width * scale, height = image.height * scale;
           ctx.drawImage(image, (1280 - width) / 2, 237 + (635 - height) / 2, width, height);
-        } else { ctx.fillStyle = '#f8c6ad'; ctx.fillText(step.screenshot_error || '本步骤没有采集到截图', 30, 500); }
+        } else { ctx.fillStyle = '#f8c6ad'; ctx.fillText(assertion ? '该失败断言没有对应的视口截图' : step.screenshot_error || '本步骤没有采集到截图', 30, 500); }
         ctx.fillStyle = '#cbd7de'; ctx.font = '18px Microsoft YaHei, sans-serif';
+        if (assertion) {
+          ctx.fillText(current.targetFrame ? '断言结束后的真实视口截图 · 红框标出检查对象 · 已隐藏周边文字和输入内容' :
+            image ? '步骤结束时的页面 · 本条断言没有可核验的控件位置' : '本段展示该断言的检查结果',30,891);
+          return;
+        }
         ctx.fillText('中文步骤证据回放 · 非原始连续录像 · 当前画面为步骤' +
           (phase === 'action' ? '开始前' : step.screenshot_phase === 'failure-after' ? '失败后' : step.screenshot_phase === 'after' ? '结束后' : '未采集') +
           '截图，未录得连续动作片段', 30, 891);
@@ -144,16 +180,27 @@ export async function renderStepReplay({ runDirectory, runId, candidateSha256, e
           const start = (performance.now() - zero) / 1000;
           current = { step, image: actionImages[index], phase: 'action' }; draw(); await wait(1200);
           const resultStart = (performance.now() - zero) / 1000;
-          current = { step, image: resultImages[index], phase: 'result' }; draw(); await wait(1800);
+          const assertion_cues = [];
+          for (const [assertionIndex, assertion] of step.assertions.entries()) {
+            if (assertion.status !== 'FAILED') continue;
+            const cueStart = (performance.now()-zero)/1000;
+            const targetFrame=failedImages[index][assertionIndex];
+            current = {step, image:targetFrame || resultImages[index], targetFrame:Boolean(targetFrame), phase:'result', assertion, assertionIndex};
+            draw(); await wait(1800);
+            assertion_cues.push({assertion_index:assertionIndex, start_seconds:cueStart, end_seconds:(performance.now()-zero)/1000});
+          }
+          if (!assertion_cues.length) {
+            current = { step, image: resultImages[index], phase: 'result' }; draw(); await wait(1800);
+          }
           chapters.push({ step_id: step.step_id, start_seconds: start, result_start_seconds: resultStart,
-            end_seconds: (performance.now() - zero) / 1000, screenshot_phase: step.screenshot_phase });
+            end_seconds: (performance.now() - zero) / 1000, screenshot_phase: step.screenshot_phase, ...(assertion_cues.length ? {assertion_cues} : {}) });
         }
       } finally { recorder.stop(); clearInterval(timer); }
       await new Promise((resolve, reject) => { recorder.addEventListener('stop', resolve, { once: true }); recorder.addEventListener('error', reject, { once: true }); });
       const blob = new Blob(chunks, { type: 'video/webm' }); if (blob.size < 1000) throw new Error('STEP_REPLAY_EMPTY');
       const base64 = await new Promise((resolve, reject) => { const reader = new FileReader(); reader.onload = () => resolve(String(reader.result).split(',')[1]); reader.onerror = reject; reader.readAsDataURL(blob); });
       return { base64, chapters };
-    }, { steps, externalId: executedExternalId });
+    }, { steps, externalId: executedExternalId, assertionFrames });
     const expectedDuration = rendered.chapters.at(-1).end_seconds + 0.12;
     const video = addWebmDuration(Buffer.from(rendered.base64, 'base64'), expectedDuration);
     await fs.writeFile(outputPath, video);
@@ -169,7 +216,7 @@ export async function renderStepReplay({ runDirectory, runId, candidateSha256, e
       missing_captures: missingCaptures,
       steps: steps.map(({ action_image_base64, result_image_base64, ...step }) => step),
       chapters: rendered.chapters, duration_seconds: duration, output_file_name: path.basename(outputPath),
-      reading_holds: '1200ms action / 1800ms result', original_video_precise_seek: false }, videoPath: outputPath };
+      reading_holds: '1200ms action / 1800ms per failed assertion or step result', original_video_precise_seek: false }, videoPath: outputPath };
   } catch (error) { return { replay: { ...base, reason: String(error?.message || error) }, videoPath: null }; }
   finally { if (browser) await browser.close(); }
 }
