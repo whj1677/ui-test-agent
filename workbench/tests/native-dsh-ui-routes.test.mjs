@@ -20,13 +20,14 @@ test('one full submission accepts more than 20 cases and keeps the total time li
 test('delayed initial preparation shows loading, reports failures, and recovers after retry',async()=>{
   const previous={document:globalThis.document,fetch:globalThis.fetch};
   try {for(const outcome of ['success','failure']){
-    const dom=fakeDom(),testProject={...project,project_id:`loading-${outcome}`},posts=[];let release,hold=true,fail=outcome==='failure',dispose;
+    const dom=fakeDom(),testProject={...project,project_id:`loading-${outcome}`},posts=[],environmentReads=[];let release,hold=true,fail=outcome==='failure',dispose;
     const gate=new Promise(resolve=>{release=resolve;});globalThis.document=dom.document;
     globalThis.fetch=async(url,options={})=>{
       if(options.method==='POST')posts.push(url);
+      if(url.includes('/environment?'))environmentReads.push(url.split('?')[1]);
       if(hold)await gate;
-      if(fail&&url.endsWith('/environment'))throw Error('offline');
-      return {ok:true,status:200,json:async()=>url.endsWith('/environment')?{ui_environment_id:'env',ui:{id:'env',name:'合成环境'}}:{available:true,tasks:[]}};
+      if(fail&&url.split('?')[0].endsWith('/environment'))throw Error('offline');
+      return {ok:true,status:200,json:async()=>url.split('?')[0].endsWith('/environment')?{ui_environment_id:'env',ui:{id:'env',name:'合成环境'}}:{available:true,tasks:[]}};
     };
     const opening=renderNativeDsh({project:testProject,query:new URLSearchParams('selected=one'),showPage(){}});
     try{
@@ -38,6 +39,7 @@ test('delayed initial preparation shows loading, reports failures, and recovers 
         fail=false;dom.node('#native-refresh').onclick();await new Promise(resolve=>setImmediate(resolve));
       }
       assert.match(dom.node('#native-ready').textContent,/准备就绪/);assert.match(dom.node('#native-environment').textContent,/合成环境/);confirmSelection(dom);assert.equal(dom.node('#native-start').disabled,false);assert.deepEqual(posts,[]);
+      assert.deepEqual(environmentReads,outcome==='failure'?['probe=0','refresh=1']:['probe=0']);
     }finally{hold=false;release();dispose?.();}
   }}finally{Object.assign(globalThis,previous);}
 });
@@ -45,7 +47,7 @@ test('delayed initial preparation shows loading, reports failures, and recovers 
 test('readiness distinguishes an invalid selected case from available execution conditions',async()=>{
   const previous={document:globalThis.document,fetch:globalThis.fetch},dom=fakeDom(),posts=[];let dispose;
   globalThis.document=dom.document;
-  globalThis.fetch=async(url,options={})=>{if(options.method==='POST')posts.push(url);return {ok:true,status:200,json:async()=>url.endsWith('/environment')?{ui_environment_id:'env',ui:{id:'env'}}:{available:true,tasks:[]}};};
+  globalThis.fetch=async(url,options={})=>{if(options.method==='POST')posts.push(url);return {ok:true,status:200,json:async()=>url.split('?')[0].endsWith('/environment')?{ui_environment_id:'env',ui:{id:'env'}}:{available:true,tasks:[]}};};
   try{
     dispose=await renderNativeDsh({project,query:new URLSearchParams('selected=one,unknown'),showPage(){}});
     assert.match(dom.node('#native-ready').textContent,/环境和执行器已就绪.*所选 2 条中有 1 条不符合条件.*暂不能提交/);
@@ -65,7 +67,7 @@ test('login preparation blocks start, offers direct recovery, and confirmed all 
   let loggedIn = false, html, dispose;
   globalThis.document = dom.document;
   globalThis.fetch = async (url, options = {}) => {
-    let value = url.endsWith('/environment') ? { ui_environment_id: 'env', ui: { id: 'env', auth_required: true, auth_role: 'tester' } }
+    let value = url.split('?')[0].endsWith('/environment') ? { ui_environment_id: 'env', ui: { id: 'env', auth_required: true, auth_role: 'tester' } }
       : url.includes('/auth?') ? { session: { project_id:full.project_id,environment_id:'env',role:'tester',status: loggedIn ? 'VALID' : 'NOT_LOGGED_IN' } } : { available: true, tasks: [] };
     if (options.method === 'POST') {
       posts.push({ url, input: JSON.parse(options.body) });
@@ -95,7 +97,7 @@ test('a valid login result from another project, environment or role cannot unlo
     session[field] = 'different';
     globalThis.document = dom.document;
     globalThis.fetch = async url => ({ ok: true, status: 200, json: async () =>
-      url.endsWith('/environment') ? { ui_environment_id: 'env', ui: { id: 'env', auth_required: true, auth_role: 'tester' } }
+      url.split('?')[0].endsWith('/environment') ? { ui_environment_id: 'env', ui: { id: 'env', auth_required: true, auth_role: 'tester' } }
         : url.includes('/auth?') ? { session } : { available: true, tasks: [] } });
     let dispose;
     try {
@@ -111,7 +113,7 @@ test('expired and malformed login expiry cannot unlock a confirmed submission', 
   try { for(const expires_at of ['2020-01-01T00:00:00Z','not-a-time','2099-01-01T00:00:00','2099-02-31T00:00:00Z']) {
     const dom=fakeDom();let posts=0,dispose;
     globalThis.document=dom.document;
-    globalThis.fetch=async(url,options={})=>{if(options.method==='POST')posts++;return {ok:true,status:200,json:async()=>url.endsWith('/environment')
+    globalThis.fetch=async(url,options={})=>{if(options.method==='POST')posts++;return {ok:true,status:200,json:async()=>url.split('?')[0].endsWith('/environment')
       ? {ui_environment_id:'env',ui:{id:'env',auth_required:true,auth_role:'tester'}}
       : url.includes('/auth?')?{session:{project_id:project.project_id,environment_id:'env',role:'tester',status:'VALID',expires_at}}
       : {available:true,tasks:[]}};};
@@ -126,7 +128,7 @@ test('old login response cannot unlock a newly selected saved environment', asyn
   const waiting=new Promise(resolve=>{started=resolve;});globalThis.document=dom.document;
   globalThis.fetch=async(url,options={})=>{
     if(options.method==='POST')assert.fail('refresh must never submit a task');
-    if(url.endsWith('/environment'))return {ok:true,status:200,json:async()=>({ui_environment_id:current,ui:{id:current,name:current,auth_required:true,auth_role:'tester'}})};
+    if(url.split('?')[0].endsWith('/environment'))return {ok:true,status:200,json:async()=>({ui_environment_id:current,ui:{id:current,name:current,auth_required:true,auth_role:'tester'}})};
     if(url.includes('/auth?')){
       const id=new URL(url,'http://localhost').searchParams.get('environment_id');
       if(hold&&id==='env-a'){hold=false;started();await new Promise(resolve=>{release=resolve;});}
@@ -152,7 +154,7 @@ test('changing review scope or mode clears consent; cancelling or double clickin
   const pending=new Promise(resolve=>{release=resolve;});globalThis.document=dom.document;
   globalThis.fetch=async(url,options={})=>{
     if(options.method==='POST'&&url.endsWith('/tasks')){posts.push(JSON.parse(options.body));await pending;return {ok:true,status:202,json:async()=>({id:'task',status:'RUNNING',items:posts[0].items,runs:[]})};}
-    return {ok:true,status:200,json:async()=>url.endsWith('/environment')?{ui_environment_id:'env',ui:{id:'env',name:'合成'}}:{available:true,tasks:[]}};
+    return {ok:true,status:200,json:async()=>url.split('?')[0].endsWith('/environment')?{ui_environment_id:'env',ui:{id:'env',name:'合成'}}:{available:true,tasks:[]}};
   };
   try {
     let html='';dispose=await renderNativeDsh({project,query:new URLSearchParams('selected=one'),showPage:value=>{html=value;}});
@@ -199,7 +201,7 @@ test('a later unclassified attempt blocks an older pass without treating known d
 test('registration mode rejects multiple cases before consent and cannot submit',async()=>{
   const previous={document:globalThis.document,fetch:globalThis.fetch},dom=fakeDom(),posts=[];let dispose;
   globalThis.document=dom.document;
-  globalThis.fetch=async(url,options={})=>{if(options.method==='POST')posts.push(url);return {ok:true,status:200,json:async()=>url.endsWith('/environment')?{}:{available:true,tasks:[]}};};
+  globalThis.fetch=async(url,options={})=>{if(options.method==='POST')posts.push(url);return {ok:true,status:200,json:async()=>url.split('?')[0].endsWith('/environment')?{}:{available:true,tasks:[]}};};
   try{
     dispose=await renderNativeDsh({project,query:new URLSearchParams('selected=one,two'),showPage(){}});
     dom.node('#native-task-kind').value='REGISTER_EXISTING_DRAFT';dom.node('#native-task-kind').onchange();
@@ -279,7 +281,7 @@ test('native page can explicitly submit registration only without environment or
   const state = { available: true, session_id: 'main-session', tasks: [] };
   globalThis.document = dom.document;
   globalThis.fetch = async (url, options = {}) => {
-    let body = url.endsWith('/environment') ? {} : state;
+    let body = url.split('?')[0].endsWith('/environment') ? {} : state;
     if (options.method === 'POST') {
       const input = JSON.parse(options.body); submitted.push(input);
       body = { id: 'register-task', kind: input.kind, status: 'COMPLETED', items: [{ ...input.items[0], status: 'NOT_RUN' }], runs: [] };
@@ -386,14 +388,14 @@ test('failed runs show clean first-line errors and primary evidence while retain
       ],
     })) };
   const before = JSON.stringify(task), html = nativeDshTaskHtml(task, 'project-one');
-  assert.doesNotMatch(html, /\u001b|\u009b/); assert.match(html, /<p class="notice danger">Task error<\/p>/);
+  assert.doesNotMatch(html, /\u001b|\u009b/); assert.match(html, /<p class="notice danger">[^<]*请核对[^<]*<\/p>/);
   assert.match(html, /<details data-native-error-detail><summary>完整错误<\/summary><pre class="preserve-text">Task error\nTask full detail/);
   const articles = [...html.matchAll(/<article class="preview-item">([\s\S]*?)<\/article>/g)].map(match => match[1]);
   assert.equal(articles.length, 2, 'every failed run remains visible');
   for (const [index, article] of articles.entries()) {
     const number = index + 1;
     assert.match(article, /badge warning">失败/);
-    assert.ok(article.includes(`<p class="notice danger">Error: run ${number} failed</p>`));
+    assert.match(article, /<p class="notice danger">[^<]*请核对[^<]*<\/p>/);
     assert.match(article, /<summary>完整错误<\/summary><pre class="preserve-text">Error:[\s\S]*Call log\n  at &lt;spec&gt;:42<\/pre>/);
     const [primary, allFiles] = article.split('<details data-native-all-files>');
     assert.match(primary, /查看截图：failure.png/); assert.match(primary, /video controls preload="metadata"/);
@@ -600,7 +602,7 @@ test('session button opens only a stored session and remains available without t
   globalThis.URL = class extends previous.URL { constructor(value, base) { super(value, base); } };
   globalThis.fetch = async (url, options = {}) => {
     if (options.method === 'POST') posts.push(url);
-    const body = url.endsWith('/environment') ? {} : { available: true, session_id: 'existing', can_open_session: true, tasks: [] };
+    const body = url.split('?')[0].endsWith('/environment') ? {} : { available: true, session_id: 'existing', can_open_session: true, tasks: [] };
     return { ok: true, status: 200, headers: { get: () => null }, json: async () => body };
   };
   try {
@@ -642,7 +644,7 @@ test('session button opens only a stored session and remains available without t
     await dom.node('#native-open-session').onclick();
     assert.match(dom.node('#native-error').textContent, /拦截了新窗口/);
 
-    globalThis.fetch = async url => ({ ok: true, status: 200, url: 'http://127.0.0.1:4322/api', headers: { get: () => null }, json: async () => url.endsWith('/environment') ? {} : { available: true, can_open_session: true, session_id: null, tasks: [] } });
+    globalThis.fetch = async url => ({ ok: true, status: 200, url: 'http://127.0.0.1:4322/api', headers: { get: () => null }, json: async () => url.split('?')[0].endsWith('/environment') ? {} : { available: true, can_open_session: true, session_id: null, tasks: [] } });
     await dom.node('#native-refresh').onclick();
     await new Promise(resolve => setTimeout(resolve, 0));
     assert.equal(dom.node('#native-open-session').disabled, true);
@@ -656,7 +658,7 @@ test('separate selections preserve retry identity, active progress, failure evid
   let failNextCreate = true, deferCreate = null, resolveCreate;
   globalThis.fetch = async (url, options = {}) => {
     calls.push({ url, method: options.method || 'GET' });
-    if (url.endsWith('/environment')) return { ok: true, status: 200, json: async () => ({ ui_environment_id: 'env', ui: { id: 'env', name: 'test' } }) };
+    if (url.split('?')[0].endsWith('/environment')) return { ok: true, status: 200, json: async () => ({ ui_environment_id: 'env', ui: { id: 'env', name: 'test' } }) };
     if (options.method === 'POST' && url.endsWith('/tasks')) {
       const body = JSON.parse(options.body); submitted.push(body);
       if (failNextCreate) { failNextCreate = false; throw Error('connection interrupted'); }
@@ -721,7 +723,7 @@ test('an unknown submission blocks changed notes until the same request identity
       if(submitted.length===2)return {ok:false,status:409,json:async()=>({error:'NATIVE_DSH_BUSY'})};
       throw Error('connection interrupted');
     }
-    return { ok: true, status: 200, json: async () => url.endsWith('/environment')
+    return { ok: true, status: 200, json: async () => url.split('?')[0].endsWith('/environment')
       ? { ui_environment_id: 'env', ui: { id: 'env' } }
       : { available: true, tasks: [] } };
   };
@@ -751,7 +753,7 @@ test('another project busy or unconfirmed stop disables submission while preserv
     const dom = fakeDom(); globalThis.document = dom.document; let submissions = 0, dispose;
     globalThis.fetch = async (url, options = {}) => {
       if (options.method === 'POST') submissions++;
-      const body = url.endsWith('/environment') ? { ui_environment_id: 'env', ui: { id: 'env' } } : {
+      const body = url.split('?')[0].endsWith('/environment') ? { ui_environment_id: 'env', ui: { id: 'env' } } : {
         available: true, runtime_busy: true, active_task_id: locked ? 'locked-task' : null,
         tasks: locked ? [{ id: 'locked-task', status: 'STOP_UNCONFIRMED', items: [], runs: [] }] : [],
       };
@@ -778,7 +780,7 @@ test('frozen reruns never masquerade as model generation or missing DSH tool tel
 test('recent task opens its exact native task and launch copy separates counts, model use and text limits',async()=>{
  const previous={document:globalThis.document,fetch:globalThis.fetch},dom=fakeDom();let pageHtml='',dispose;
  globalThis.document=dom.document;
- globalThis.fetch=async url=>({ok:true,status:200,json:async()=>url.endsWith('/environment')?{ui_environment_id:'env',ui:{id:'env'}}:{available:true,tasks:[
+ globalThis.fetch=async url=>({ok:true,status:200,json:async()=>url.split('?')[0].endsWith('/environment')?{ui_environment_id:'env',ui:{id:'env'}}:{available:true,tasks:[
    {id:'recent-task',created_at:'2026-10-31T10:00:00Z',status:'COMPLETED',items:[{case_id:'one'}],runs:[{case_id:'one',purpose:'diagnostic',counts_for_case:false,status:'PASSED',evidence_status:'COMPLETE'}]},
    {id:'old-task',created_at:'2026-10-30T10:00:00Z',status:'COMPLETED',items:[{case_id:'one'}],runs:[{case_id:'one',purpose:'case',counts_for_case:true,status:'PASSED',evidence_status:'COMPLETE'}]},
  ]}});
@@ -794,4 +796,11 @@ test('recent task opens its exact native task and launch copy separates counts, 
   dom.node('#native-task-kind').value='REGISTER_EXISTING_DRAFT';dom.node('#native-task-kind').onchange();
   assert.match(dom.node('#native-start-note').textContent,/不登录、不访问测试目标/);assert.doesNotMatch(dom.node('#native-start-note').textContent,/执行自测/);
  }finally{dispose?.();Object.assign(globalThis,previous);}
+});
+
+test('a frozen rerun explains a disk error in the current stage and task body', () => {
+  const html = nativeDshTaskHtml({ id: 'disk', kind: 'FROZEN_SCRIPT_RERUN', status: 'PARTIAL', stage: 'LOW_DISK',
+    error: 'LOW_DISK', disk_budget: { free_bytes: 0, required_bytes: 1024 ** 3 }, items: [] }, 'p');
+  assert.match(html, /当前阶段：<\/strong>[^<]*剩余 0 MB，至少需要 1 GB/);
+  assert.match(html, /<summary>完整错误<\/summary><pre[^>]*>LOW_DISK<\/pre>/);
 });

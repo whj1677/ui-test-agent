@@ -25,8 +25,10 @@ export async function nativeDshRoute({ request, response, url, manager, sendJson
     caseVersion: url.searchParams.has('case_version') ? Number(url.searchParams.get('case_version')) : undefined,
     runId: url.searchParams.get('run_id') || undefined, summary: url.searchParams.get('view') === 'summary',
   });
-  else if (parts.length === 2 && parts[0] === 'reruns' && parts[1] === 'preflight' && method === 'POST') value = await manager.previewRerun(projectId, await readJsonBody(request));
-  else if (parts.length === 1 && parts[0] === 'reruns' && method === 'POST') { value = await manager.createRerun(projectId, await readJsonBody(request)); status = 202; }
+  else if (method === 'GET' && parts.length === 1 && parts[0] === 'tasks' && url.searchParams.get('view') === 'summary') value = await manager.taskSummaries(projectId);
+  else if (method === 'GET' && parts.length === 2 && parts[0] === 'requests') value = await manager.requestReceipt(projectId, parts[1]);
+  else if (parts.length === 2 && parts[0] === 'reruns' && parts[1] === 'preflight' && method === 'POST') value = await manager.previewRerun(projectId, await readJsonBody(request, 8 * 1024 * 1024));
+  else if (parts.length === 1 && parts[0] === 'reruns' && method === 'POST') { value = await manager.createRerun(projectId, await readJsonBody(request, 8 * 1024 * 1024)); status = 202; }
   else if (parts.length === 1 && parts[0] === 'open-session' && method === 'POST') {
     if (request.headers['transfer-encoding'] || Number(request.headers['content-length'] || 0) !== 0) throw Error('NATIVE_DSH_INVALID_OPEN_REQUEST');
     // A same-origin form opens a new tab synchronously. The launch credential
@@ -46,16 +48,17 @@ export async function nativeDshRoute({ request, response, url, manager, sendJson
     value = await manager.manualChecks.answer(projectId,parts[1],parts[3],await readJsonBody(request,22*1024*1024));
   }
   else if (parts.length === 1 && parts[0] === 'tasks' && method === 'POST') {
-    value = await manager.create(projectId, await readJsonBody(request)); status = 202;
+    value = await manager.create(projectId, await readJsonBody(request, 256 * 1024)); status = 202;
   } else if (parts.length === 1 && parts[0] === 'transcript' && method === 'GET') {
     // 只读对话视图：不创建会话、不启动 Host、不调用模型。读不到时以 available:false 如实返回，
     // 不抛错、不伪造空对话，避免把"没读到"显示成"没有对话"。
     value = await manager.getTranscript(projectId);
-  } else if (parts.length === 2 && parts[0] === 'tasks' && method === 'GET') value = await manager.get(projectId, parts[1]);
-  else if (parts.length === 3 && parts[0] === 'tasks' && parts[2] === 'stop' && method === 'POST') {
+  } else if (parts.length === 2 && parts[0] === 'tasks' && method === 'GET') value = url.searchParams.get('view') === 'progress'
+    ? await manager.progress(projectId, parts[1]) : await manager.get(projectId, parts[1]);
+  else if (parts.length === 3 && parts[0] === 'tasks' && ['stop','reconcile-stop'].includes(parts[2]) && method === 'POST') {
     const body = await readJsonBody(request);
     if (!body || Array.isArray(body) || Object.keys(body).length) throw Error('NATIVE_DSH_INVALID_STOP_REQUEST');
-    value = await manager.stop(projectId, parts[1]); status = 202;
+    value = await manager[parts[2] === 'stop' ? 'stop' : 'reconcileStop'](projectId, parts[1]); status = 202;
   } else if (parts.length === 4 && parts[0] === 'tasks' && parts[2] === 'files' && method === 'GET') {
     const artifact = await manager.artifact(projectId, parts[1], parts[3]);
     await sendRegisteredMedia(request, response, artifact.root, artifact.media);

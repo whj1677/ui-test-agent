@@ -10,7 +10,7 @@ const ENTRY = 'http://127.0.0.1:4322/workspace/';
 const MAX_FILE_BYTES = 10 * 1024 * 1024;
 const MAX_DRAFT_BYTES = 512 * 1024;
 const draftKey = key => /^case-assistant-(?:draft|active):project-[A-Za-z0-9_-]+(?::[A-Za-z0-9_-]+)?$/.test(key);
-const safeCode = error => /^(?:REQUIREMENT|WORKBENCH|XLSX)_[A-Z0-9_]{1,100}$/.test(error?.message || '') ? error.message : 'WORKBENCH_WINDOW_OPERATION_FAILED';
+const safeCode = error => /^(?:REQUIREMENT|WORKBENCH|WORKSPACE|XLSX)_[A-Z0-9_]{1,100}$/.test(error?.message || '') ? error.message : 'WORKBENCH_WINDOW_OPERATION_FAILED';
 
 export function workbenchWindowEntry(route = '#/projects') {
   if (typeof route !== 'string' || route.length > 2048 || !/^#\/(?:projects(?:[/?].*)?|model-settings(?:\?.*)?)$/.test(route) || /[\u0000-\u0020\\#]/.test(route.slice(1)) || route.split('?')[0].split('/').some(part => part === '.' || part === '..')) throw Error('WORKBENCH_WINDOW_ROUTE_INVALID');
@@ -156,8 +156,7 @@ export class ManagedWorkbenchWindow {
     const page = this.#page, context = this.#context;
     if (!page || source.page !== page || source.context !== context || source.frame !== page.mainFrame() || !workspaceUrl(page.url()) || source.frame.url() !== page.url()) throw Error('WORKBENCH_WINDOW_SOURCE_INVALID');
     const {token,options} = payload || {};
-    if (!payload || typeof payload !== 'object' || Array.isArray(payload) || Object.keys(payload).some(key => !['token','options'].includes(key)) || typeof token !== 'string' || !/^[a-f0-9-]{36}$/.test(token) || !options || typeof options !== 'object' || Array.isArray(options) || Object.keys(options).some(key => !['projectId','kind'].includes(key)) || typeof options.projectId !== 'string' || options.projectId !== currentProject(page.url()) || !['PRD','MRD','PROTOCOL'].includes(options.kind === undefined ? 'PRD' : options.kind)) throw Error('WORKBENCH_WINDOW_SOURCE_INVALID');
-    if (this.#imports.size) throw Error('WORKBENCH_WINDOW_DOCUMENT_BUSY');
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload) || Object.keys(payload).some(key => !['token','options'].includes(key)) || typeof token !== 'string' || !/^[a-f0-9-]{36}$/.test(token) || !options || typeof options !== 'object' || Array.isArray(options) || Object.keys(options).some(key => !['projectId','kind','epoch','request_id'].includes(key)) || typeof options.projectId !== 'string' || options.projectId !== currentProject(page.url()) || !['PRD','MRD','PROTOCOL'].includes(options.kind === undefined ? 'PRD' : options.kind)) throw Error('WORKBENCH_WINDOW_SOURCE_INVALID');
     const operation = this.#readFile(page,context,token,options);
     this.#imports.add(operation);
     try {return await operation;} finally {this.#imports.delete(operation);}
@@ -175,12 +174,17 @@ export class ManagedWorkbenchWindow {
       const {path:originalPath} = await session.send('DOM.getFileInfo',{objectId:object.result.objectId});
       if (!originalPath || !path.isAbsolute(originalPath) || path.basename(originalPath) !== info.name) throw Error('WORKBENCH_WINDOW_FILE_NOT_LOCAL');
       if (this.#stopped || this.#closing || page.isClosed() || currentProject(page.url()) !== options.projectId) throw Error('WORKBENCH_WINDOW_SOURCE_INVALID');
+      if (options.epoch !== undefined || options.request_id !== undefined) {
+        return await this.requirementsManager.startLocalRead(options.projectId, {
+          epoch: options.epoch, request_id: options.request_id, filePath: originalPath, kind: options.kind || 'PRD' });
+      }
       const result = await this.requirementsManager.uploadLocal(options.projectId,{originalPath,kind:options.kind || 'PRD'});
       await diagnostics.record('workbench-window','document.imported',{kind:options.kind || 'PRD',bytes:info.size});
       return result;
     } catch (error) {
       const code = safeCode(error);this.#lastError = code;
       await diagnostics.record('workbench-window','document.failed',{code},'error');
+      if (code === 'REQUIREMENT_LOCAL_READER_BUSY') throw error;
       throw Error(code);
     } finally {
       if (session) {
@@ -192,16 +196,28 @@ export class ManagedWorkbenchWindow {
   }
   async #saveDownload(download,page) {
     let reserved,timer;
+    const notify = async (action, arg) => {
+      if (this.#dialogOpen) return;
+      let timeout;
+      try {
+        await Promise.race([page.evaluate(action,arg), new Promise((_,reject) => {
+          timeout=setTimeout(() => reject(Error('WORKBENCH_WINDOW_NOTICE_TIMEOUT')),500);
+        })]);
+      } catch (error) {
+        await diagnostics.record('workbench-window','download.notice.failed',{code:safeCode(error)},'warn');
+      } finally { clearTimeout(timeout); }
+    };
     try {
       if (this.#closing || this.#stopped || page !== this.#page || !workspaceUrl(page.url())) {await download.cancel();throw Error('WORKBENCH_WINDOW_DOWNLOAD_CANCELLED');}
       reserved = await reserveDownload(this.downloadsDirectory,download.suggestedFilename());
       await Promise.race([download.saveAs(reserved.file),new Promise((_,reject) => {timer=setTimeout(() => {void download.cancel().catch(() => {});reject(Error('WORKBENCH_WINDOW_DOWNLOAD_TIMEOUT'));},this.downloadTimeoutMs);})]);
-      await page.evaluate(({fileName}) => dispatchEvent(new CustomEvent('workbench-download-saved',{detail:{fileName,directoryLabel:'下载/测试Agent'}})),{fileName:reserved.fileName}).catch(() => {});
+      clearTimeout(timer);
+      await notify(({fileName}) => dispatchEvent(new CustomEvent('workbench-download-saved',{detail:{fileName,directoryLabel:'下载/测试Agent'}})),{fileName:reserved.fileName});
       await diagnostics.record('workbench-window','download.saved',{});
     } catch (error) {
       const code = safeCode(error);this.#lastError = code;
       if (reserved) {const stat = await fs.stat(reserved.file).catch(() => null);if (stat?.size === 0 && stat.ino === reserved.stat.ino && stat.birthtimeMs === reserved.stat.birthtimeMs) await fs.rm(reserved.file).catch(() => {});}
-      await page.evaluate(() => dispatchEvent(new CustomEvent('workbench-download-failed'))).catch(() => {});
+      await notify(() => dispatchEvent(new CustomEvent('workbench-download-failed')));
       await diagnostics.record('workbench-window','download.failed',{code},'error');
     } finally {clearTimeout(timer);}
   }

@@ -1,3 +1,4 @@
+import { describeError } from './error-messages.js';
 let reported=0;
 function report(kind,error,file,line) {
  if(reported++>=20){if(reported===21)void fetch('/api/diagnostics/client',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({kind:'error',message:'WEB_DIAGNOSTIC_LIMIT_REACHED: additional page errors suppressed until reload'}),keepalive:true}).catch(()=>{});return;}
@@ -16,6 +17,6 @@ button?.addEventListener('click',async()=>{
   const blob=new Blob([JSON.stringify(value,null,2)],{type:'application/json'}),url=URL.createObjectURL(blob),a=document.createElement('a');
   a.href=url;a.download=`测试Agent-诊断日志-${new Date().toISOString().replace(/[:.]/g,'-')}.json`;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
   button.textContent='诊断日志已导出';
- } catch(error){button.textContent=error.message||'日志导出失败';}
+ } catch(error){button.textContent=describeError(error);}
  finally{button.disabled=false;}
 });

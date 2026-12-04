@@ -1,3 +1,4 @@
+import { describeError, errorCode, errorDetailsHtml, renderErrorBox } from './error-messages.js';
 import { api } from './api.js';
 import { batchReasons, esc, stateLabel } from './workflow.js';
 
@@ -43,7 +44,7 @@ const groupTitle = group => group?.group_key === 'group-unexecuted' ? '当前版
 const reasonLabel = value => {
   if (!value) return '未记录说明';
   return ({ CURRENT_VERSION_NOT_RUN:'当前用例版本尚无正式执行记录', NO_FORMAL_RUN:'当前用例尚无正式执行记录', ...batchReasons })[value] ||
-    (/^[A-Z][A-Z0-9_]+$/.test(value) ? '执行说明待核对（技术代码见下）' : String(value));
+    describeError(value);
 };
 const reportErrorMessages = {
   REPORT_TASK_NOT_FINISHED:'前端测试任务尚未结束，不能生成固定快照。请等待任务结束后再试。',
@@ -68,9 +69,9 @@ const reportErrorMessages = {
   REPORT_READ_INVALID:'读取到的报告资料不完整。请重试；已保存的报告不会被删除。',
 };
 const reportErrorMessage = (error,action) => {
-  const code=String(error?.message||error||'');
+  const code=errorCode(error);
   if(reportErrorMessages[code])return reportErrorMessages[code];
-  return `${action}失败：${code||'未知错误'}。请保留当前选择，核对记录后重试。`;
+  return `${action}失败：${describeError(error)}`;
 };
 const target = scope => `被测系统：${esc(known(scope?.environment_name))} · 地址：${esc(known(scope?.target_url))} · 角色：${esc(known(scope?.role))} · 软件版本：${esc(known(scope?.software_version))}<details><summary>查看被测范围技术依据</summary><p>配置 ID：${esc(known(scope?.environment_id))} · 配置摘要：${esc(known(scope?.configuration_sha256))}</p></details>`;
 const counts = value => `用例 ${n(value,'requested')} · 通过 ${n(value,'passed')} · 失败 ${n(value,'failed')} · 未执行 ${n(value,'not_run')} · 执行中 ${n(value,'running')} · 证据不完整 ${n(value,'incomplete')} · 取消 ${n(value,'cancelled')} · 中断 ${n(value,'interrupted')} · 阻塞 ${n(value,'blocked')}`;
@@ -306,30 +307,38 @@ export function createReportRequestTracker(makeId=()=>`report-${crypto.randomUUI
 
 // Bound read-only requests even when a response or JSON body never settles.
 // The POST request and its idempotency recovery use their own lifecycle.
-export async function readReportWithTimeout(path, timeoutMs=15000) {
-  const controller=new AbortController(); let timer;
+export async function readReportWithTimeout(path, timeoutMs=15000, signal) {
+  const controller=new AbortController(); let timer, abort;
+  const cancelled = new Promise((_, reject) => {
+    abort = () => { controller.abort(); reject(signal.reason); };
+    if (signal?.aborted) abort();
+    else signal?.addEventListener('abort', abort, {once:true});
+  });
   try {
     return await Promise.race([
-      api(path,{signal:controller.signal}),
+      api(path,{signal:controller.signal}), cancelled,
       new Promise((_,reject)=>{timer=setTimeout(()=>{reject(Error('REPORT_READ_TIMEOUT'));controller.abort();},timeoutMs);}),
     ]);
-  } finally {clearTimeout(timer);}
+  } finally {clearTimeout(timer); signal?.removeEventListener('abort', abort);}
 }
 
-export async function renderReports({project,query,showPage,go,isCurrent=()=>true,readTimeoutMs=15000}) {
+export async function renderReports({project,signal,query,showPage,go,isCurrent=()=>true,readTimeoutMs=15000}) {
   let disposed=false;
-  const dispose=()=>{disposed=true;};
-  const live=()=>!disposed&&isCurrent();
+  const controller = new AbortController();
+  const readSignal = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
+  const dispose=()=>{disposed=true;controller.abort();};
+  const readPage = path => readReportWithTimeout(path, readTimeoutMs, readSignal);
+  const live=()=>!disposed&&!readSignal.aborted&&isCurrent();
   const base=`/api/case-library/projects/${encodeURIComponent(project.project_id)}/reports`, reportId=query.get('report_id');
   if (!live()) return dispose;
   showPage(`<div class="page-heading"><h1>${reportId?'测试报告预览':'报告'}</h1></div><p class="notice" role="status">正在读取报告资料，最多等待 ${Math.ceil(readTimeoutMs/1000)} 秒；如未完成，将显示可重试的提示。</p>`);
   if (reportId) {
     let r;
-    try {r=await readReportWithTimeout(`${base}/${encodeURIComponent(reportId)}`,readTimeoutMs);if(!r||r.report_id!==reportId)throw Error('REPORT_READ_INVALID');}
+    try {r=await readPage(`${base}/${encodeURIComponent(reportId)}`);if(!r||r.report_id!==reportId)throw Error('REPORT_READ_INVALID');}
     catch(error){
       if(!live())return dispose;
       const root=`#/projects/${encodeURIComponent(project.project_id)}/reports`;
-      showPage(`<div class="page-heading"><h1>测试报告预览</h1></div><p class="notice danger" role="alert">${esc(reportErrorMessage(error,'读取报告'))}</p><a class="button" data-nav href="${root}?report_id=${encodeURIComponent(reportId)}">重试读取报告</a> <a data-nav href="${root}">返回报告列表</a>`);
+      showPage(`<div class="page-heading"><h1>测试报告预览</h1></div><p class="notice danger" role="alert">${esc(reportErrorMessage(error,'读取报告'))}</p>${errorDetailsHtml(error)}<a class="button" data-nav href="${root}?report_id=${encodeURIComponent(reportId)}">重试读取报告</a> <a data-nav href="${root}">返回报告列表</a>`);
       return dispose;
     }
     if(!live())return dispose;
@@ -344,21 +353,22 @@ export async function renderReports({project,query,showPage,go,isCurrent=()=>tru
           ? `任务覆盖 ${n(r.counts,'requested')} 条用例，未执行 ${n(r.counts,'not_run')} 条；这是任务范围快照，不是指定用例的单次运行。`
         : `请求 ${n(r.counts,'requested')} 条，未执行 ${n(r.counts,'not_run')} 条。`;
     const htmlUrl=`${base}/${encodeURIComponent(r.report_id)}/html`;
-    showPage(`<div class="page-heading"><div><h1>测试报告预览</h1><p>固定快照 · ${label(r.scope)}${scopeDetail} · 创建 ${esc(formatReportTime(r.created_at))}</p></div><a id="report-download" class="button primary" href="${htmlUrl}?download=1" download>下载离线 HTML 报告</a></div><p id="report-download-status" class="report-download-status" role="status" aria-live="polite"></p><p class="notice">这是已保存快照；后续复测不更新此报告。${countNote}未携带的媒体会在报告中明确列出。</p><a data-nav href="#/projects/${encodeURIComponent(project.project_id)}/reports">返回报告列表</a> · <a href="${htmlUrl}" target="_blank" rel="noopener noreferrer">在新标签页打开完整报告</a><p id="report-frame-status" role="status" aria-live="polite">正在加载报告预览…</p><button id="report-frame-retry" class="button" type="button" hidden>重试加载预览</button><iframe class="report-preview" title="固定快照报告预览" sandbox="allow-same-origin allow-downloads"></iframe>`);
+    showPage(`<div class="page-heading"><div><h1>测试报告预览</h1><p>固定快照 · ${label(r.scope)}${scopeDetail} · 创建 ${esc(formatReportTime(r.created_at))}</p></div><button class="button" type="button" data-cg="${['run', 'batch'].includes(r.scope) ? 'report' : 'report-mixed'}" data-value="${esc(r.report_id)}">一键回传到 CodeGate</button><a id="report-download" class="button primary" href="${htmlUrl}?download=1" download>下载离线 HTML 报告</a><a class="button" href="${base}/${encodeURIComponent(r.report_id)}/json" download>下载结构化 JSON 报告（供 AIcode 导入）</a></div><p id="report-download-status" class="report-download-status" role="status" aria-live="polite"></p><p class="notice">这是已保存快照；后续复测不更新此报告。${countNote}未携带的媒体会在报告中明确列出。</p><a data-nav href="#/projects/${encodeURIComponent(project.project_id)}/reports">返回报告列表</a> · <a href="${htmlUrl}" target="_blank" rel="noopener noreferrer">在新标签页打开完整报告</a><p id="report-frame-status" role="status" aria-live="polite">正在加载报告预览…</p><button id="report-frame-retry" class="button" type="button" hidden>重试加载预览</button><iframe class="report-preview" title="固定快照报告预览" sandbox="allow-same-origin allow-downloads"></iframe>`);
     const frame=document.querySelector('.report-preview'),status=document.querySelector('#report-frame-status'),retry=document.querySelector('#report-frame-retry'),download=document.querySelector('#report-download'),downloadStatus=document.querySelector('#report-download-status');
     const onDownload=()=>{if(live()&&downloadStatus)downloadStatus.textContent='已发起下载，请查看浏览器下载列表';};
     download?.addEventListener('click',onDownload);
     const unbind=frame&&status&&retry?bindReportFrame({frame,status,retry,url:htmlUrl,isCurrent:live}):()=>{};
     return ()=>{dispose();unbind();download?.removeEventListener('click',onDownload);};
   }
-  const read=path=>readReportWithTimeout(path,readTimeoutMs).then(value=>({value}),error=>({error}));
-  const [savedResult,batchResult,recordResult,latest,nativeData]=await Promise.all([
+  const read=path=>readPage(path).then(value=>({value}),error=>({error}));
+  const [savedResult,batchResult,recordResult,latest]=await Promise.all([
     read(base), read(`/api/case-library/projects/${encodeURIComponent(project.project_id)}/batches`),
     read(`/api/case-library/projects/${encodeURIComponent(project.project_id)}/execution-records`),
     read(`${base}/latest-preview?group_key=latest_per_case`),
-    read(`/api/case-library/projects/${encodeURIComponent(project.project_id)}/native-dsh/console?view=summary`),
   ]);
   if(!live())return dispose;
+  const nativeData = { error: latest.error, value: { project_id: latest.value?.project_id,
+    records: latest.value?.native_records, tasks: latest.value?.native_tasks } };
   // An incomplete response is unknown, not an empty result or evidence that a
   // previously selected batch/run/task no longer exists.
   for (const [result,key] of [[savedResult,'reports'],[batchResult,'batches'],[recordResult,'records']]) {
@@ -390,9 +400,9 @@ export async function renderReports({project,query,showPage,go,isCurrent=()=>tru
   const options=(latest.value?.group_options||[]).filter(o=>!['all','latest_per_case'].includes(o.group_key)), initialGroup='latest_per_case';
   const targetControl=`<details><summary>高级筛选：按被测范围或展开历史范围</summary><label class="field">结果选择<select id="report-group"><option value="latest_per_case" selected>全项目（每条用例最新一次）</option>${options.map((o,index)=>`<option value="${esc(o.group_key)}">仅范围 ${index+1} · ${esc(scopeOptionTitle(o.scope))}</option>`).join('')}<option value="all">所有历史范围展开（含重复用例）</option></select><small>测试时间和配置版本帮助区分同地址的历史范围；不同登记、配置、角色和软件版本仍分别保留。展开历史范围会重复列出用例，分组计数不能相加。</small></label></details>`;
   const latestControl=latest.error
-    ? `<p class="notice danger">${esc(reportErrorMessage(latest.error,'读取全项目最新结果'))}</p><button class="button" id="report-reload-preview" type="button">重试加载预览</button>`
+    ? `<p class="notice danger">${esc(reportErrorMessage(latest.error,'读取全项目最新结果'))}</p>${errorDetailsHtml(latest.error)}<button class="button" id="report-reload-preview" type="button">重试加载预览</button>`
     : targetControl;
-  showPage(`<div class="page-heading report-heading"><div><h1>测试报告</h1><p>选择测试范围，保存可预览、可导出的结果快照。</p></div><a class="button" data-nav href="#/projects/${encodeURIComponent(project.project_id)}/batches">查看测试记录</a></div>${unavailableSelection}<div class="report-layout"><section class="panel"><div class="panel-body"><h2>创建固定快照报告</h2><label class="field">报告范围<select id="report-scope"><option value="project_latest" ${runId||batchId||nativeTaskId?'':'selected'}>全项目（每条用例最新一次）</option><option value="batch" ${batchId?'selected':''}>指定测试批次</option><option value="run" ${runId?'selected':''}>单用例指定运行</option><option value="native_task" ${nativeTaskId?'selected':''}>指定前端测试任务</option></select></label><div id="report-latest-controls"><p>默认每条当前用例只展示最新一次结果；结果可能来自不同时间、被测系统、角色或软件版本，不能当作同一版本的一轮全量验证。</p>${latestControl}</div><label class="field" id="report-batch-field">测试批次<select id="report-batch"><option value="">请选择</option>${batches.filter(b=>['FINISHED','CANCELLED','INTERRUPTED'].includes(b.state)).map(b=>`<option value="${esc(b.batch_id)}" ${batchId===b.batch_id?'selected':''}>${esc(formatReportTime(b.created_at))} · ${esc(b.software_version||'版本未提供')} · ${b.items.length} 条 · ${esc(stateLabel(b.state))}</option>`).join('')}</select>${batchResult.error?`<small>测试批次暂未读取，不能选择或生成该范围。${retryLink}</small>`:''}</label><label class="field" id="report-run-field">具体运行<select id="report-run"><option value="">请选择</option>${records.map(row=>runOption(row,runId)).join('')}</select>${recordResult.error?`<small>普通运行暂未读取；已读取的前端运行仍可选择。${retryLink}</small>`:''}${nativeData.error?`<small>前端 DSH 运行暂未读取；已读取的普通运行仍可选择。${retryLink}</small>`:''}</label><label class="field" id="report-native-task-field">前端测试任务<select id="report-native-task"><option value="">请选择</option>${nativeTasks.map(task=>nativeTaskOption(task,nativeTaskId)).join('')}</select><small>这是前端测试任务范围，不是普通测试批次；请选择已结束的任务；如无法生成，请根据提示核对任务状态后重试。</small>${nativeData.error?`<small>前端任务列表暂未读取，不能选择或替代任务。${retryLink}</small>`:''}</label><details class="workflow-details"><summary>附件选项：视频与 Trace</summary><p>截图默认内嵌；可选择原始录像、中文回放和 Trace。附件合计上限 80 MB；超限或缺失项明确标记，不输出本机链接冒充离线附件。</p><label><input type="checkbox" id="report-video">携带视频（可能较大）</label><label><input type="checkbox" id="report-trace">携带 Trace（请确认无敏感业务资料）</label></details><p id="report-message" role="status" aria-live="polite"></p><button class="button primary" id="report-create" type="button">生成快照并预览</button><button class="button" id="report-cancel" type="button" hidden>取消生成</button></div></section><section class="panel report-saved"><div class="panel-header"><h2>已保存报告</h2></div>${savedContent}</section></div><section class="panel" id="report-latest-panel"><div class="panel-body"><h2>全项目最新结果预览</h2><div id="report-latest-preview" aria-live="polite"><p class="notice">正在加载每条用例的最新结果…</p></div></div></section>`);
+  showPage(`<div class="page-heading report-heading"><div><h1>测试报告</h1><p>选择测试范围，保存可预览、可导出的结果快照。</p></div><a class="button" data-nav href="#/projects/${encodeURIComponent(project.project_id)}/batches">查看测试记录</a></div>${unavailableSelection}<div class="report-layout"><section class="panel"><div class="panel-body"><h2>创建固定快照报告</h2><label class="field">报告范围<select id="report-scope"><option value="project_latest" ${runId||batchId||nativeTaskId?'':'selected'}>全项目（每条用例最新一次）</option><option value="batch" ${batchId?'selected':''}>指定测试批次</option><option value="run" ${runId?'selected':''}>单用例指定运行</option><option value="native_task" ${nativeTaskId?'selected':''}>指定前端测试任务</option></select></label><div id="report-latest-controls"><p>默认每条当前用例只展示最新一次结果；结果可能来自不同时间、被测系统、角色或软件版本，不能当作同一版本的一轮全量验证。</p>${latestControl}</div><label class="field" id="report-batch-field">测试批次<select id="report-batch"><option value="">请选择</option>${batches.filter(b=>['FINISHED','CANCELLED','INTERRUPTED'].includes(b.state)).map(b=>`<option value="${esc(b.batch_id)}" ${batchId===b.batch_id?'selected':''}>${esc(formatReportTime(b.created_at))} · ${esc(b.software_version||'版本未提供')} · ${b.items.length} 条 · ${esc(stateLabel(b.state))}</option>`).join('')}</select>${batchResult.error?`<small>测试批次暂未读取，不能选择或生成该范围。${retryLink}</small>`:''}</label><label class="field" id="report-run-field">具体运行<select id="report-run"><option value="">请选择</option>${records.map(row=>runOption(row,runId)).join('')}</select>${recordResult.error?`<small>普通运行暂未读取；已读取的前端运行仍可选择。${retryLink}</small>`:''}${nativeData.error?`<small>前端 DSH 运行暂未读取；已读取的普通运行仍可选择。${retryLink}</small>`:''}</label><label class="field" id="report-native-task-field">前端测试任务<select id="report-native-task"><option value="">请选择</option>${nativeTasks.map(task=>nativeTaskOption(task,nativeTaskId)).join('')}</select><small>这是前端测试任务范围，不是普通测试批次；请选择已结束的任务；如无法生成，请根据提示核对任务状态后重试。</small>${nativeData.error?`<small>前端任务列表暂未读取，不能选择或替代任务。${retryLink}</small>`:''}</label><details class="workflow-details"><summary>附件选项：视频与 Trace</summary><p>截图默认内嵌；可选择原始录像、中文回放和 Trace。附件合计上限 80 MB；超限或缺失项明确标记，不输出本机链接冒充离线附件。</p><label><input type="checkbox" id="report-video">携带视频（可能较大）</label><label><input type="checkbox" id="report-trace">携带 Trace（请确认无敏感业务资料）</label></details><div id="report-message" role="status" aria-live="polite"></div><button class="button primary" id="report-create" type="button">生成快照并预览</button><button class="button" id="report-cancel" type="button" hidden>取消生成</button></div></section><section class="panel report-saved"><div class="panel-header"><h2>已保存报告</h2></div>${savedContent}</section></div><section class="panel" id="report-latest-panel"><div class="panel-body"><h2>全项目最新结果预览</h2><div id="report-latest-preview" aria-live="polite"><p class="notice">正在加载每条用例的最新结果…</p></div></div></section>`);
   if(!live())return dispose;
   // Capture this page's controls so a late reply cannot select another page's DOM.
   const controls=new Map(['scope','group','message','create','cancel','latest-controls','latest-panel','batch-field','run-field','native-task-field','latest-preview','reload-preview','video','trace','batch','run','native-task'].map(id=>[`#report-${id}`,document.querySelector(`#report-${id}`)]));
@@ -408,20 +418,20 @@ export async function renderReports({project,query,showPage,go,isCurrent=()=>tru
   const selectedGroup=()=>$('#report-group')?.value||initialGroup;
   const scope=()=>$('#report-scope').value;
   const toggle=()=>{ if(!livePage())return; $('#report-latest-controls').hidden=scope()!=='project_latest'; $('#report-latest-panel').hidden=scope()!=='project_latest'; $('#report-batch-field').hidden=scope()!=='batch'; $('#report-run-field').hidden=scope()!=='run'; $('#report-native-task-field').hidden=scope()!=='native_task'; button.disabled=sending||scope()==='project_latest'&&(!ready||!selectedGroup())||scope()==='batch'&&Boolean(batchResult.error)||scope()==='native_task'&&Boolean(nativeData.error)||scope()==='run'&&records.length===0&&Boolean(recordResult.error||nativeData.error); };
-  const load=async group=>{
+  const load=async (group, initialPreview)=>{
     if(!livePage())return;
     const token=++sequence;ready=false;toggle();
     if (!group) { $('#report-latest-preview').innerHTML='<p class="notice">请选择被测范围以查看最新结果。</p>'; return; }
     $('#report-latest-preview').innerHTML='<p class="notice">正在加载最新结果…</p>';
     try {
-      const preview=await readReportWithTimeout(`${base}/latest-preview?group_key=${encodeURIComponent(group)}`,readTimeoutMs);
+      const preview=initialPreview ?? await readPage(`${base}/latest-preview?group_key=${encodeURIComponent(group)}`);
       if (!livePage()||token!==sequence) return;
       $('#report-latest-preview').innerHTML=renderLatestPreview(preview);
       ready=preview.group_key===group&&n(preview,'case_count')>0;
       if(!sending&&scope()==='project_latest')message.textContent=ready?recoveryNotice():n(preview,'case_count')?'预览范围与所选范围不一致，请重新加载。':'项目当前没有用例，无法生成全项目最新结果报告。';
     } catch (error) {
       if (!livePage()||token!==sequence) return;
-      $('#report-latest-preview').innerHTML=`<p class="notice danger">${esc(reportErrorMessage(error,'读取最新结果预览'))}</p><button class="button" type="button" id="report-preview-retry">重试加载预览</button>`;
+      $('#report-latest-preview').innerHTML=`<p class="notice danger">${esc(reportErrorMessage(error,'读取最新结果预览'))}</p>${errorDetailsHtml(error)}<button class="button" type="button" id="report-preview-retry">重试加载预览</button>`;
       if(!sending&&scope()==='project_latest')message.textContent='未取得最新结果预览，暂不能生成报告。';
     }
     toggle();
@@ -430,14 +440,14 @@ export async function renderReports({project,query,showPage,go,isCurrent=()=>tru
   $('#report-group')?.addEventListener('change',event=>{if(!livePage()||sending)return;message.textContent=recoveryNotice();load(event.target.value);});
   $('#report-latest-preview').addEventListener('click',event=>{if(livePage()&&!sending&&event.target.closest('#report-preview-retry'))load(selectedGroup());});
   $('#report-reload-preview')?.addEventListener('click',()=>{if(livePage())go(`#/projects/${encodeURIComponent(project.project_id)}/reports`);});
-  if (!latest.error) load(initialGroup);
+  if (!latest.error) load(initialGroup, latest.value);
   else $('#report-latest-preview').innerHTML='<p class="notice danger">暂时无法取得全项目最新结果；请点击上方“重试加载预览”。</p>';
   toggle();
   cancel.onclick=async()=>{
     if (!livePage()||!pendingId||cancel.disabled) return;
     cancel.disabled=true;const cancellingId=pendingId;
     try {const result=await api(base+'/cancel',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({request_id:cancellingId})});if(!livePage()||pendingId!==cancellingId)return;message.textContent=result.state==='FINISHED'?'快照已先完成，保留已生成结果。':result.state==='CANCEL_REQUESTED'?'已请求取消，等待服务端确认。':'未找到待取消的生成请求。请核对已保存报告列表；不会据此新建快照。';}
-    catch(error){if(!livePage()||pendingId!==cancellingId)return;message.textContent=reportErrorMessage(error,'取消生成');cancel.disabled=false;}
+    catch(error){if(!livePage()||pendingId!==cancellingId)return;renderErrorBox(message, error, { message: reportErrorMessage(error,'取消生成') });cancel.disabled=false;}
   };
   button.onclick=async()=>{
     if (!livePage()||sending) return;
@@ -451,9 +461,9 @@ export async function renderReports({project,query,showPage,go,isCurrent=()=>tru
     sending=true;lockForm();button.disabled=true;cancel.hidden=false;cancel.disabled=false;message.textContent=`正在核对证据并保存快照；范围和附件暂不可更改。${storageWarning()}`;
     const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),120000);
     try {const report=await api(base,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(payload),signal:controller.signal});if(!report?.report_id)throw Error('REPORT_RESPONSE_INCOMPLETE');if(!livePage())return;tracker.reset();pendingId=null;go(`#/projects/${encodeURIComponent(project.project_id)}/reports?report_id=${encodeURIComponent(report.report_id)}`);}
-    catch(error){if(!livePage())return;const cancelled=error.message==='REPORT_CANCELLED',preSaveRejections=new Set(['REPORT_SCOPE_INVALID','REPORT_TASK_NOT_IN_PROJECT','REPORT_TASK_NOT_FINISHED','REPORT_BATCH_NOT_FINISHED','REPORT_RUN_NOT_IN_PROJECT','REPORT_RUN_IDENTITY_MISMATCH','REPORT_RUN_NOT_FINISHED','NATIVE_DSH_TASK_NOT_FOUND']);
-      const definite=Number.isInteger(error.status)&&error.status>=400&&error.status<500&&preSaveRejections.has(error.message);
-      message.textContent=definite?reportErrorMessage(error,'生成报告'):`${cancelled?'本次请求已取消。':'生成结果暂未确认。'}报告可能已保存；请先查看已保存报告，或用相同范围和附件重试：已有报告会返回，未保存时会继续生成。${storageWarning()}${error.status>=500?`（${reportErrorMessage(error,'生成报告')}）`:''}`;
+    catch(error){if(!livePage())return;const code=errorCode(error),cancelled=code==='REPORT_CANCELLED',preSaveRejections=new Set(['REPORT_SCOPE_INVALID','REPORT_TASK_NOT_IN_PROJECT','REPORT_TASK_NOT_FINISHED','REPORT_BATCH_NOT_FINISHED','REPORT_RUN_NOT_IN_PROJECT','REPORT_RUN_IDENTITY_MISMATCH','REPORT_RUN_NOT_FINISHED','NATIVE_DSH_TASK_NOT_FOUND']);
+      const definite=Number.isInteger(error.status)&&error.status>=400&&error.status<500&&preSaveRejections.has(code);
+      renderErrorBox(message, error, { message: definite?reportErrorMessage(error,'生成报告'):`${cancelled?'本次请求已取消。':'生成结果暂未确认。'}报告可能已保存；请先查看已保存报告，或用相同范围和附件重试：已有报告会返回，未保存时会继续生成。${storageWarning()}${error.status>=500?`（${reportErrorMessage(error,'生成报告')}）`:''}` });
       if(definite)tracker.reset();pendingId=null;sending=false;cancel.hidden=true;unlockForm();toggle();}
     finally {clearTimeout(timer);}
   };

@@ -1,3 +1,4 @@
+import { describeError, errorCode } from '../web-v2/error-messages.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -167,7 +168,7 @@ test('connection timeout is reported as an incomplete check and disables restart
   assert.ok(start>=0 && end>start);
   const nodes=new Map();
   const document={querySelector(selector){if(!nodes.has(selector))nodes.set(selector,{textContent:'',disabled:false,dataset:{},classList:{toggle(){}}});return nodes.get(selector);}};
-  const state=new Function('document','projectProgress',`let serviceHealth=null,restartInProgress=false;${app.slice(start,end)};return {set:setService,healthy(h){serviceHealth=h;setService(true)}};`)(document,{health(){}});
+  const state=new Function('document','projectProgress','errorCode','messageFor',`let serviceHealth=null,restartInProgress=false;${app.slice(start,end)};return {set:setService,healthy(h){serviceHealth=h;setService(true)}};`)(document,{health(){}},errorCode,describeError);
   state.healthy({status:'ready',restart:{managed:true,available:true}});
   assert.equal(nodes.get('#service-restart').disabled,false);
   state.set(false,new Error('HEALTH_CHECK_TIMEOUT'));

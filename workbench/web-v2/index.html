@@ -16,6 +16,7 @@
   <link rel="stylesheet" href="/workspace/premium-workbench.css">
   <link rel="stylesheet" href="/workspace/test-progress.css">
   <link rel="stylesheet" href="/workspace/test-history.css">
+  <link rel="stylesheet" href="/workspace/codegate.css">
 </head>
 <body>
   <a class="skip-link" href="#main">跳到主要内容</a>
@@ -40,11 +41,13 @@
       <div class="workspace-header">
         <header class="topbar">
           <div id="breadcrumbs" class="breadcrumbs"></div>
-          <div class="top-status"><span id="service-dot"></span><span id="service-label">正在连接服务…</span><button class="button small" id="service-restart" type="button" disabled title="正在读取服务状态">重启工作台</button><span id="service-restart-status" role="status" aria-live="polite"></span></div>
+          <div class="top-status"><button class="button small" id="codegate-connection" data-cg="settings" type="button">连接 CodeGate</button><span id="service-dot"></span><span id="service-label">正在连接服务…</span><button class="button small" id="service-restart" type="button" disabled title="正在读取服务状态">重启工作台</button><span id="service-restart-status" role="status" aria-live="polite"></span></div>
         </header>
+        <div id="codegate-alert" role="status" hidden></div>
         <nav id="project-stage-nav" aria-label="项目测试流程" hidden></nav>
       </div>
       <main id="main" class="content" tabindex="-1">
+        <div id="codegate-project" class="panel" hidden></div>
         <div id="project-test-progress" hidden></div>
         <div id="page-loading" class="loading-panel"><span class="spinner"></span>正在读取真实后端数据…</div>
         <div id="app" hidden></div>
@@ -52,6 +55,8 @@
     </section>
   </div>
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  <dialog id="codegate-dialog" aria-label="CodeGate 联动"></dialog>
+  <script src="/workspace/codegate.js" type="module"></script>
   <div id="modal-root"></div>
   <script src="/workspace/app.js" type="module"></script>
   <script src="/workspace/diagnostics-ui.js" type="module"></script>

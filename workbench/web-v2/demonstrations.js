@@ -1,3 +1,4 @@
+import { describeError, errorCode, renderErrorBox } from './error-messages.js';
 import { api } from './api.js';
 import { esc, batchReasons, bindModalFocus } from './workflow.js';
 
@@ -36,7 +37,10 @@ const messages = {
   DEMONSTRATION_FLOATING_START_FAILED: '未能启动 Windows 悬浮控制条；仍可使用网页控制窗。',
   DEMONSTRATION_FLOATING_READY_TIMEOUT: '悬浮控制条启动超时；请检查任务栏，或使用网页控制窗。',
 };
-const message = error => messages[error?.message] || batchReasons[error?.message] || String(error?.message || error);
+const message = error => {
+  const code = errorCode(error);
+  return messages[code] || batchReasons[code] || describeError(error);
+};
 export function eventSummary(event) {
   const hint = event?.locator_hint || {};
   const path = [hint.css_path, hint.row_path].filter(value => typeof value === 'string').join(' ');
@@ -111,7 +115,7 @@ export async function openDemonstrationDialog({ project, item, onClose = () => {
   const reviewed = new Set();
   const selectedTargets = new Map();
   const safeSteps = () => recording?.steps?.length === caseSteps.length ? recording.steps : caseSteps;
-  const notice = text => { const node = root.querySelector('#demonstration-error'); if (node) node.textContent = text || ''; };
+  const notice = (text, error) => renderErrorBox(root.querySelector('#demonstration-error'), error || text, { message: text });
   const setBusy = value => {
     busy = value;
     root.querySelectorAll('[data-demo-action],#demonstration-close,#demonstration-close-footer,#demonstration-existing').forEach(node => {
@@ -139,7 +143,7 @@ export async function openDemonstrationDialog({ project, item, onClose = () => {
       try {
         const next = unwrap(await api(`${base}/${encodeURIComponent(recordId(recording))}`));
         if (!closed && token === sequence && !busy && JSON.stringify(next) !== JSON.stringify(recording)) { recording = next; render(); }
-      } catch (error) { if (!closed) notice(`状态刷新失败：${message(error)}`); }
+      } catch (error) { if (!closed) notice(`状态刷新失败：${message(error)}`, error); }
       schedulePoll();
     }, 1500);
   };
@@ -189,7 +193,7 @@ export async function openDemonstrationDialog({ project, item, onClose = () => {
         ${recording ? `<p class="muted">已记录 ${events.length} 个脱敏事件。断言标记按原预期选择检查对象，完成后保持暂停；不读取页面实际值作为预期。</p>` : ''}
         ${status === 'STOPPED' && events.length === 0 ? '<p class="notice warning">未记录任何操作，请关闭后重新录制。</p>' : ''}
         <div class="step-list">${stepRows}</div>
-        <p id="demonstration-error" role="alert"></p>
+        <div id="demonstration-error" role="alert"></div>
       </div><footer>${status === 'STOPPED' ? `<button class="button primary" data-demo-action="confirm" ${canConfirmDemonstration(recording) ? '' : 'disabled'}>确认示范</button>` : ''}
         <button class="button" id="demonstration-close-footer">关闭${active.has(status) ? '并停止录制（保留草稿）' : ''}</button></footer>`;
     if (!ownedDialog) {
@@ -242,7 +246,7 @@ export async function openDemonstrationDialog({ project, item, onClose = () => {
       await refresh();
       if (action === 'floating-open') notice('Windows 悬浮控制条已请求打开；它由工作台启动，不是网页弹窗。');
       return true;
-    } catch (error) { notice(message(error)); schedulePoll(); return false; }
+    } catch (error) { notice(message(error), error); schedulePoll(); return false; }
     finally { if (!closed) { setBusy(false); if (closeRequested) void close(); } }
   };
   const action = async name => {
@@ -252,7 +256,7 @@ export async function openDemonstrationDialog({ project, item, onClose = () => {
       if (!history.some(value => recordId(value) === id)) return notice('请选择已有示范。');
       setBusy(true);
       try { recording = unwrap(await api(`${base}/${encodeURIComponent(id)}`)); reviewed.clear(); selectedTargets.clear(); render(); schedulePoll(); }
-      catch (error) { notice(message(error)); }
+      catch (error) { notice(message(error), error); }
       finally { if (!closed) { setBusy(false); if (closeRequested) void close(); } }
       return;
     }
@@ -263,7 +267,7 @@ export async function openDemonstrationDialog({ project, item, onClose = () => {
       try {
         recording = unwrap(await api(base, post({ case_id: item.case_id, case_version: version.version, environment_id })));
         await refresh();
-      } catch (error) { notice(message(error)); }
+      } catch (error) { notice(message(error), error); }
       finally { if (!closed) { setBusy(false); if (closeRequested) void close(); } }
       return;
     }
@@ -278,7 +282,7 @@ export async function openDemonstrationDialog({ project, item, onClose = () => {
         recording = unwrap(await api(`${base}/${encodeURIComponent(recordId(recording))}/confirm`,
           post({ recording_sha256: recording.recording_sha256, assertion_reviews })));
         render();
-      } catch (error) { notice(message(error)); }
+      } catch (error) { notice(message(error), error); }
       finally { if (!closed) { setBusy(false); if (closeRequested) void close(); } }
       return;
     }
@@ -301,7 +305,7 @@ export async function openDemonstrationDialog({ project, item, onClose = () => {
     if (recording && active.has(recording.status)) {
       setBusy(true);
       try { await api(`${base}/${encodeURIComponent(recordId(recording))}/control`, post({ action: 'stop' })); }
-      catch (error) { setBusy(false); if (root.firstElementChild === ownedDialog) notice(`未能停止专用浏览器，窗口保持打开：${message(error)}`); else onError(error); schedulePoll(); return; }
+      catch (error) { setBusy(false); if (root.firstElementChild === ownedDialog) notice(`未能停止专用浏览器，窗口保持打开：${message(error)}`, error); else onError(error); schedulePoll(); return; }
     }
     closed = true; clearTimeout(timer); ownership.disconnect(); window.removeEventListener('hashchange', onRouteChange);
     if (popupWindow && !popupWindow.closed) popupWindow.close();

@@ -1,3 +1,4 @@
+import { describeError, renderErrorBox } from './error-messages.js';
 const esc=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const labels={READY:'已准备',PASSED:'符合预期',FAILED:'不符合预期',UNABLE:'无法确认',TIMED_OUT:'等待超时',CANCELLED:'已取消',INTERRUPTED:'服务中断',WAITING:'等待确认'};
 export function manualStepSummary(step,run){
@@ -16,20 +17,20 @@ export function manualRecordsHtml(project,row){
 }
 
 export function manualCheckController(api){
-  let current=null, key='', dismissed='', dialog=null, timer;
+  let current=null, key='', dismissed='', dialog=null, timer, retrying=false;
   const close=()=>{clearInterval(timer);dialog?.close();dialog?.remove();dialog=null;};
   function open(){
     if(!current)return;
     close();const check=current.check,ready=check.phase==='READY';
     dialog=document.createElement('dialog');dialog.id='manual-check-dialog';dialog.className='manual-check-dialog';
-    dialog.innerHTML=`<form><header><div><p class="eyebrow">${ready?'操作前 · 准备观察':'操作后 · 人工断言'}</p><h2>${ready?'请先准备观察实物':'实物是否符合预期？'}</h2></div><button type="button" data-minimize class="button" aria-label="收起人工确认">收起</button></header><p>${esc(check.executed_external_id)} · 第 ${esc(check.order)} 步</p><dl><dt>${ready?'即将执行':'已执行的操作'}</dt><dd>${esc(check.action)}</dd><dt>请观察</dt><dd>${esc(check.expected)}</dd></dl><p class="notice warning">${ready?'确认准备后才会执行本步，请到设备旁准备观察。':'测试停在当前步骤，后续操作尚未执行。请依据现场实际反馈判断。'}</p><label class="field"><span>确认人（姓名或工号）</span><input name="actor" required maxlength="120" autocomplete="name"></label>${ready?'':`<label class="field"><span>实际观察（必填）</span><textarea name="actual" maxlength="4000" rows="3" required placeholder="例如：指示灯亮起；或现场无人，无法确认"></textarea></label><label class="field"><span>现场照片 / 视频（选填，最多3个、合计15MB）</span><input name="attachments" type="file" accept="image/png,image/jpeg,video/mp4,video/webm" multiple></label>`}<p class="muted" data-deadline></p><p class="notice danger" data-error hidden></p><footer>${ready?'<button class="button primary" type="submit" value="READY">已准备，执行本步</button><button class="button" type="submit" value="UNABLE">无法准备，结束本例</button>':'<button class="button primary" type="submit" value="PASSED">符合预期</button><button class="button danger" type="submit" value="FAILED">不符合预期</button><button class="button" type="submit" value="UNABLE">无法确认</button>'}</footer></form>`;
+    dialog.innerHTML=`<form><header><div><p class="eyebrow">${ready?'操作前 · 准备观察':'操作后 · 人工断言'}</p><h2>${ready?'请先准备观察实物':'实物是否符合预期？'}</h2></div><button type="button" data-minimize class="button" aria-label="收起人工确认">收起</button></header><p>${esc(check.executed_external_id)} · 第 ${esc(check.order)} 步</p><dl><dt>${ready?'即将执行':'已执行的操作'}</dt><dd>${esc(check.action)}</dd><dt>请观察</dt><dd>${esc(check.expected)}</dd></dl><p class="notice warning">${ready?'确认准备后才会执行本步，请到设备旁准备观察。':'测试停在当前步骤，后续操作尚未执行。请依据现场实际反馈判断。'}</p><label class="field"><span>确认人（姓名或工号）</span><input name="actor" required maxlength="120" autocomplete="name"></label>${ready?'':`<label class="field"><span>实际观察（必填）</span><textarea name="actual" maxlength="4000" rows="3" required placeholder="例如：指示灯亮起；或现场无人，无法确认"></textarea></label><label class="field"><span>现场照片 / 视频（选填，最多3个、合计15MB）</span><input name="attachments" type="file" accept="image/png,image/jpeg,video/mp4,video/webm" multiple></label>`}<p class="muted" data-poll-retry role="status" ${retrying?'':'hidden'}>状态正在重试确认，已填内容已保留</p><p class="muted" data-deadline></p><div class="notice danger" data-error hidden></div><footer>${ready?'<button class="button primary" type="submit" value="READY">已准备，执行本步</button><button class="button" type="submit" value="UNABLE">无法准备，结束本例</button>':'<button class="button primary" type="submit" value="PASSED">符合预期</button><button class="button danger" type="submit" value="FAILED">不符合预期</button><button class="button" type="submit" value="UNABLE">无法确认</button>'}</footer></form>`;
     document.body.append(dialog);
     dialog.querySelector('[name=actor]').value=sessionStorage.getItem('manual-check-actor')||'';
     const update=()=>{if(dialog)dialog.querySelector('[data-deadline]').textContent=`剩余等待 ${Math.max(0,Math.ceil((Date.parse(check.deadline)-Date.now())/1000))} 秒 · 超时记为未完成，不会自动重复操作。`;};update();timer=setInterval(update,1000);
     dialog.querySelector('[data-minimize]').onclick=()=>{dismissed=key;close();};
     dialog.oncancel=()=>{dismissed=key;close();};
     dialog.querySelector('form').onsubmit=async event=>{
-      event.preventDefault();const form=event.currentTarget,submitted=event.submitter.value;
+      event.preventDefault();const owner=current, origin=dialog, form=event.currentTarget,submitted=event.submitter.value;
       const actor=form.elements.actor.value.trim(),actual=ready?(submitted==='UNABLE'?'观察人员无法准备。':'观察人员已准备。'):form.elements.actual.value.trim();
       if(!actor||!actual)return;
       const buttons=[...form.querySelectorAll('button')];buttons.forEach(b=>b.disabled=true);
@@ -39,14 +40,19 @@ export function manualCheckController(api){
         const attachments=await Promise.all(files.map(file=>new Promise((resolve,reject)=>{
           const reader=new FileReader();reader.onload=()=>resolve({name:file.name,mime:file.type,base64:String(reader.result).split(',')[1]});reader.onerror=()=>reject(Error('附件读取失败'));reader.readAsDataURL(file);
         })));
-        await api(`/api/case-library/projects/${encodeURIComponent(current.projectId)}/native-dsh/tasks/${encodeURIComponent(current.taskId)}/manual-checks/${check.id}`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({status:submitted,actor,actual,attachments})});
+        if(dialog!==origin)return;
+        await api(`/api/case-library/projects/${encodeURIComponent(owner.projectId)}/native-dsh/tasks/${encodeURIComponent(owner.taskId)}/manual-checks/${check.id}`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({status:submitted,actor,actual,attachments})});
+        if(dialog!==origin)return;
         sessionStorage.setItem('manual-check-actor',actor);dismissed=key;close();
         window.dispatchEvent(new Event('workbench-manual-check-settled'));
-      }catch(error){if(dialog){const notice=dialog.querySelector('[data-error]');notice.hidden=false;notice.textContent=`未提交成功：${error.message}。请核对当前状态；不会重发设备操作。`;buttons.forEach(b=>b.disabled=false);}}
+      }catch(error){if(dialog===origin){const notice=dialog.querySelector('[data-error]');notice.hidden=false;renderErrorBox(notice, error, { message: `未提交成功：${describeError(error)} 请核对当前状态；不会重发设备操作。` });buttons.forEach(b=>b.disabled=false);}}
     };
     dialog.showModal();
   }
-  return {open,update(task){
+  return {open,update(task, pollFailed=false){
+    retrying=pollFailed;
+    if(dialog)dialog.querySelector('[data-poll-retry]').hidden=!pollFailed;
+    if(pollFailed)return Boolean(current);
     const check=task?.manual_checks?.findLast(c=>c.status==='WAITING');
     if(!check){current=null;key='';close();return false;}
     current={projectId:task.project_id||check.project_id,taskId:task.id||task.task_id,check};

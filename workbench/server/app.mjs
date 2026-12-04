@@ -4,6 +4,7 @@ import {createModelSettings} from './model-settings.mjs';
 import { backendRoute } from './backend-routes.mjs';
 import { demonstrationRoute } from './demonstration-routes.mjs';
 import { scriptEnvironments } from './build/user-workflow.mjs';
+import { invalidateCatalog } from './project-target-access.mjs';
 import { projectRecords } from './execution-records.mjs';
 import { ExecutionNotes } from './execution-notes.mjs';
 import { mediaType } from './build/candidate-trials.mjs';
@@ -11,7 +12,8 @@ import http from 'node:http';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { resolveInside, sha256File } from './integrity.mjs';
+import { pipeline } from 'node:stream/promises';
+import { resolveInside, sha256File, verifyMedia } from './integrity.mjs';
 import { developmentAuthorizations } from './build/development-authorization.mjs';
 import { requirementsRoute } from './requirements-routes.mjs';
 import { caseAssistantRoute } from './case-assistant/routes.mjs';
@@ -19,9 +21,12 @@ import { exportCasesWorkbook } from './cases/design.mjs';
 import { importedScriptFile } from './cases/script-package.mjs';
 import { frontendHandoffRoute } from './frontend-handoffs.mjs';
 import { nativeDshRoute } from './native-dsh/routes.mjs';
+import {CodeGateError} from './codegate-client.mjs';
+import {codegateRoute} from './codegate-routes.mjs';
 import { changeCaseLifecycle } from './cases/lifecycle.mjs';
 import {diagnostics,diagnosticValue} from './diagnostics.mjs';
 import {randomUUID} from 'node:crypto';
+import {assessServiceActivity} from './service-activity.mjs';
 import {projectAutomation} from './project-automation.mjs';
 
 const defaultWebRoot = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'web');
@@ -51,12 +56,14 @@ async function sendStatic(response, workspaceRoot, pathname) {
   if(['/', '/index.html'].includes(pathname)){response.writeHead(308,{location:'/workspace/','cache-control':'no-store'});response.end();return true;}
   if(['/app.js','/styles.css'].includes(pathname)){sendJson(response,410,{error:'LEGACY_UI_REMOVED',entry:'/workspace/'});return true;}
   const workspaceFiles = new Map([
+    ['/workspace/error-messages.js', ['error-messages.js', 'text/javascript; charset=utf-8']],
     ['/workspace', ['index.html', 'text/html; charset=utf-8']],
     ['/workspace/', ['index.html', 'text/html; charset=utf-8']],
     ['/workspace/demonstration-control.html', ['demonstration-control.html', 'text/html; charset=utf-8']],
     ['/workspace/app.js', ['app.js', 'text/javascript; charset=utf-8']],
     ['/workspace/workflow.js', ['workflow.js', 'text/javascript; charset=utf-8']],
     ['/workspace/execution-media.js', ['execution-media.js', 'text/javascript; charset=utf-8']],
+    ['/workspace/workspace-sync.js', ['workspace-sync.js', 'text/javascript; charset=utf-8']],
     ['/workspace/api.js', ['api.js', 'text/javascript; charset=utf-8']],
     ['/workspace/local-document.js', ['local-document.js', 'text/javascript; charset=utf-8']],
     ['/workspace/model-settings.js', ['model-settings.js', 'text/javascript; charset=utf-8']],
@@ -66,8 +73,8 @@ async function sendStatic(response, workspaceRoot, pathname) {
     ['/workspace/styles.css', ['styles.css', 'text/css; charset=utf-8']],
     ['/workspace/premium-workbench.css', ['premium-workbench.css', 'text/css; charset=utf-8']],
   ]);
-  for (const name of ['manual-check-plan.js','manual-check-ui.js','backend.js','backend-bulk-review.js','test-blockers.js','test-accounts.js','test-progress.js','project-test-progress.js','test-progress.css','backend.css','script-actions.js','reports.js','history.js','product.css','requirements.js','requirements-api.js','requirements.css','execution-list.js','execution-list.css','project-target-access.js','project-setup.js','project-workflow.js','case-selection.js','project-workflow.css','project-setup.css','workspace-v2.css','batch-view.js','execution-notes.js','service-restart.js','demonstrations.js','demonstration-control.js','demonstration-control.css']) workspaceFiles.set('/workspace/'+name,[name,name.endsWith('.css')?'text/css; charset=utf-8':'text/javascript; charset=utf-8']);
-  for (const name of ['case-assistant.js', 'case-assistant-api.js', 'case-assistant.css', 'case-review.js', 'case-review.css', 'case-lifecycle.js', 'xlsx-coverage.js']) workspaceFiles.set('/workspace/' + name, [name, name.endsWith('.css') ? 'text/css; charset=utf-8' : 'text/javascript; charset=utf-8']);
+  for (const name of ['record-polling.js','manual-check-plan.js','manual-check-ui.js','backend.js','backend-bulk-review.js','test-blockers.js','test-accounts.js','test-progress.js','project-test-progress.js','test-progress.css','backend.css','script-actions.js','reports.js','history.js','product.css','requirements.js','requirements-api.js','requirements.css','execution-list.js','execution-list.css','project-target-access.js','project-setup.js','project-workflow.js','case-selection.js','project-workflow.css','project-setup.css','workspace-v2.css','batch-view.js','execution-notes.js','service-restart.js','demonstrations.js','demonstration-control.js','demonstration-control.css']) workspaceFiles.set('/workspace/'+name,[name,name.endsWith('.css')?'text/css; charset=utf-8':'text/javascript; charset=utf-8']);
+  for (const name of ['codegate.js', 'codegate.css', 'case-assistant.js', 'case-assistant-api.js', 'case-assistant.css', 'case-review.js', 'case-review.css', 'case-lifecycle.js', 'xlsx-coverage.js']) workspaceFiles.set('/workspace/' + name, [name, name.endsWith('.css') ? 'text/css; charset=utf-8' : 'text/javascript; charset=utf-8']);
   workspaceFiles.set('/workspace/frontend-handoffs.js', ['frontend-handoffs.js', 'text/javascript; charset=utf-8']);
   workspaceFiles.set('/workspace/native-dsh.js', ['native-dsh.js', 'text/javascript; charset=utf-8']);
   workspaceFiles.set('/workspace/native-console-view.js', ['native-console-view.js', 'text/javascript; charset=utf-8']);
@@ -80,7 +87,7 @@ async function sendStatic(response, workspaceRoot, pathname) {
   return true;
 }
 
-async function sendRegisteredMedia(request, response, root, media, errors = {}) {
+export async function sendRegisteredMedia(request, response, root, media, errors = {}) {
   const file = resolveInside(root, media.relative_path);
   let realRoot;
   let realFile;
@@ -92,31 +99,42 @@ async function sendRegisteredMedia(request, response, root, media, errors = {}) 
   if (realFile !== realRoot && !realFile.startsWith(`${realRoot}${path.sep}`)) {
     return sendJson(response, 403, { error: errors.outside || 'MEDIA_PATH_OUTSIDE_ROOT' });
   }
-  const stat = await fs.stat(realFile);
-  if (!stat.isFile() || stat.size !== media.bytes || await sha256File(realFile) !== media.sha256) {
-    return sendJson(response, 409, { error: errors.changed || 'MEDIA_FILE_CHANGED' });
-  }
-  const body = await fs.readFile(realFile);
-  const range = String(request.headers.range || '').match(/^bytes=(\d+)-(\d*)$/);
-  const disposition = media.kind === 'trace' ? 'attachment' : 'inline';
-  const headers = {
-    ...securityHeaders(media.content_type),
-    'content-disposition': `${disposition}; filename*=UTF-8''${encodeURIComponent(media.file_name)}`,
-    'accept-ranges': 'bytes',
-  };
-  if (range) {
-    const start = Number(range[1]);
-    const end = range[2] ? Math.min(Number(range[2]), body.length - 1) : body.length - 1;
-    if (!Number.isInteger(start) || start < 0 || start > end) {
-      response.writeHead(416, { 'content-range': `bytes */${body.length}` });
+  const handle = await fs.open(realFile, 'r');
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  response.once('close', abort);
+  request.once('aborted', abort);
+  try {
+    if (response.destroyed || request.aborted) return;
+    const stat = await handle.stat();
+    if (!stat.isFile() || stat.size !== media.bytes || !await verifyMedia(handle, realFile, stat, media.sha256, controller.signal)) {
+      return sendJson(response, 409, { error: errors.changed || 'MEDIA_FILE_CHANGED' });
+    }
+    if (controller.signal.aborted) return;
+    const range = String(request.headers.range || '').match(/^bytes=(\d*)-(\d*)$/);
+    const suffix = range && !range[1];
+    const start = suffix ? Math.max(0, stat.size - Number(range[2])) : Number(range?.[1] || 0);
+    const end = !suffix && range?.[2] ? Math.min(Number(range[2]), stat.size - 1) : stat.size - 1;
+    if (range && start > end) {
+      response.writeHead(416, { 'content-range': `bytes */${stat.size}` });
       return response.end();
     }
-    response.writeHead(206, { ...headers, 'content-range': `bytes ${start}-${end}/${body.length}`, 'content-length': end - start + 1 });
-    response.end(body.subarray(start, end + 1));
-    return;
+    response.writeHead(range ? 206 : 200, {
+      ...securityHeaders(media.content_type),
+      'content-disposition': `${media.kind === 'trace' ? 'attachment' : 'inline'}; filename*=UTF-8''${encodeURIComponent(media.file_name)}`,
+      'accept-ranges': 'bytes', 'content-length': end - start + 1,
+      ...(range ? {'content-range': `bytes ${start}-${end}/${stat.size}`} : {}),
+    });
+    if (!stat.size) return response.end();
+    await pipeline(handle.createReadStream({start, end}), response, {signal:controller.signal});
+  } catch (error) {
+    const disconnected = error.name === 'AbortError' || ['ERR_STREAM_PREMATURE_CLOSE','ECONNRESET'].includes(error.code);
+    if (!controller.signal.aborted || !disconnected) throw error;
+  } finally {
+    response.off('close', abort);
+    request.off('aborted', abort);
+    await handle.close();
   }
-  response.writeHead(200, { ...headers, 'content-length': body.length });
-  response.end(body);
 }
 
 async function sendMedia(request, response, store, runId, mediaId) {
@@ -202,6 +220,8 @@ function trustedMutation(request) {
 }
 
 export function errorStatus(error) {
+  if (error instanceof CodeGateError) return error.status;
+  if (error.message.startsWith('WORKSPACE_')) return error.message === 'WORKSPACE_DRAFT_INVALID' ? 400 : 409;
   if (error.message.startsWith('NATIVE_DSH_')) {
     if (error.message.endsWith('_NOT_AUTHORIZED')) return 403;
     if (error.message.endsWith('_NOT_FOUND')) return 404;
@@ -289,6 +309,7 @@ export function createWorkbenchServer(options = {}) {
     response.once?.('finish',()=>void journal.context({request_id:requestId},()=>journal.record('http','request.finished',{method:request.method,route,status:response.statusCode,elapsed_ms:Date.now()-started},response.statusCode>=500?'error':response.statusCode>=400?'warn':'info')));
     try {
       const url = new URL(request.url, 'http://127.0.0.1');
+      const probeOptions = { probe: url.searchParams.get('probe') !== '0', refresh: url.searchParams.get('refresh') === '1' };
       if(url.pathname.startsWith('/api/diagnostics')) {
         if(!/^(127\.0\.0\.1|localhost):4322$/.test(request.headers.host||''))return sendJson(response,403,{error:'UNTRUSTED_LOCAL_ORIGIN'});
         if(url.pathname==='/api/diagnostics/export'&&request.method==='GET'){
@@ -309,7 +330,7 @@ export function createWorkbenchServer(options = {}) {
         return sendJson(response,404,{error:'NOT_FOUND'});
       }
       const mutation = !['GET','HEAD','OPTIONS'].includes(request.method);
-      const stopping = /\/(?:stop|cancel)$/.test(url.pathname);
+      const stopping = /\/(?:stop|cancel|reconcile-stop)$/.test(url.pathname);
       if (mutation && caseLifecycleMutation) return sendJson(response,409,{error:'CASE_LIFECYCLE_BUSY'});
       if (mutation && serviceState.accepting === false) return sendJson(response,503,{error:'WORKBENCH_SHUTTING_DOWN'});
       if (mutation) {
@@ -343,7 +364,7 @@ export function createWorkbenchServer(options = {}) {
         }
         return sendJson(response,result.status,result.value || {error:result.error});
       }
-      if (mutation && !stopping && (buildManager?.storageFault || manager?.storageFault || backendManager?.storageFault)) return sendJson(response,503,{error:'BUILD_STORAGE_UNAVAILABLE'});
+      if (mutation && !stopping && (options.nativeDshManager?.storageFault || buildManager?.storageFault || manager?.storageFault || backendManager?.storageFault)) return sendJson(response,503,{error:options.nativeDshManager?.storageFault?'NATIVE_DSH_STORAGE_UNAVAILABLE':'BUILD_STORAGE_UNAVAILABLE'});
       if (mutation && !stopping && (options.nativeDshManager?.active || options.nativeDshManager?.starting) && !url.pathname.includes('/native-dsh/')) return sendJson(response,409,{error:'NATIVE_DSH_BUSY'});
       if((buildManager?.generationOwner||buildManager?.generationStarting) && !stopping && request.method==='POST' && (url.pathname==='/api/candidate-trials'||url.pathname==='/api/runs'||url.pathname.startsWith('/api/build/tasks')))return sendJson(response,409,{error:'GENERATION_EXECUTOR_BUSY'});
       if((batchManager?.active||batchManager?.starting)&&!stopping&&request.method==='POST'&&(url.pathname==='/api/runs'||url.pathname.startsWith('/api/build/tasks')))return sendJson(response,409,{error:'BATCH_EXECUTOR_BUSY'});
@@ -354,16 +375,17 @@ export function createWorkbenchServer(options = {}) {
           authorization = buildStore?.getRevalidationAuthorization ? await buildStore.getRevalidationAuthorization() : null;
         } catch (error) { buildManager?.reportStorageFault?.(error,'health_storage_read'); }
         const buildDiagnostics = buildManager?.diagnostics?.() || null;
-        sendJson(response, 200, {
-          service: 'approved-test-workbench', status: serviceState.accepting === false ? 'stopping' : (buildDiagnostics?.storage_status === 'FAILED'||manager?.storageFault||backendManager?.storageFault) ? 'degraded' : 'ready',
+        const health = {
+          service: 'approved-test-workbench', status: serviceState.accepting === false ? 'stopping' : (buildDiagnostics?.storage_status === 'FAILED'||manager?.storageFault||backendManager?.storageFault||options.nativeDshManager?.storageFault) ? 'degraded' : 'ready',
           service_identity: serviceIdentity,
           restart: {managed:serviceRestart?.isManaged() === true,available:serviceRestart?.available() === true},
-          accepting: serviceState.accepting !== false && !buildManager?.storageFault && !manager?.storageFault && !backendManager?.storageFault,
-          preparing: Boolean(manager?.starting || buildManager?.starting || batchManager?.starting || scriptOperations?.starting || requirementsManager?.starting || requirementsManager?.documentReads > 0 || workbenchWindow?.starting || workbenchWindow?.documentReads > 0 || caseManager?.starting || demonstrations?.starting),
+          accepting: serviceState.accepting !== false && !options.nativeDshManager?.storageFault && !buildManager?.storageFault && !manager?.storageFault && !backendManager?.storageFault,
+          preparing: Boolean(buildManager?.generationOwner || buildManager?.generationStarting || backendManager?.starting || options.nativeDshManager?.starting || manager?.starting || buildManager?.starting || batchManager?.starting || scriptOperations?.starting || requirementsManager?.starting || requirementsManager?.documentReads > 0 || workbenchWindow?.starting || workbenchWindow?.documentReads > 0 || caseManager?.starting || demonstrations?.starting),
           active_demonstration_id: demonstrations?.active?.recording?.demonstration_id || demonstrations?.active?.demonstration_id || null,
           active_run_id: manager?.active?.runId || buildManager?.active?.runId || null,
           active_build_task_id: buildManager?.active?.taskId || null,
           active_batch_id: batchManager?.active?.id || null,
+          active_batch_project_id: batchManager?.active?.batch?.project_id || null,
           active_script_operation_id: scriptOperations?.active?.operation.operation_id || null,
           requirements: requirementsManager?.diagnostics?.() || null,
           case_import: caseManager?.diagnostics?.() || null,
@@ -377,7 +399,9 @@ export function createWorkbenchServer(options = {}) {
           build_authorization: authorization,
           build_diagnostics: buildDiagnostics,
           run_storage_error: manager?.storageFault || null,
-        });
+          storage_fault: Boolean(buildManager?.storageFault || manager?.storageFault || backendManager?.storageFault || options.nativeDshManager?.storageFault),
+        };
+        sendJson(response, 200, {...health, activity:assessServiceActivity(health)});
         return;
       }
       if (buildManager && request.method === 'GET' && url.pathname === '/api/build/templates') {
@@ -411,6 +435,7 @@ export function createWorkbenchServer(options = {}) {
           if (scope.account && projectAuth[2] === 'check' && body.confirm_login && body.confirmed_account !== scope.account) return sendJson(response, 400, { error: 'AUTH_ACCOUNT_CONFIRMATION_REQUIRED' });
           const result = ['open','focus'].includes(projectAuth[2]) ? await authSessions.open(scope, { reuseExisting: projectAuth[2] === 'focus' })
             : projectAuth[2] === 'check' ? await authSessions.check(scope, { confirmLogin: body.confirm_login === true }) : await authSessions.clear(scope);
+          invalidateCatalog(buildManager);
           return sendJson(response, 200, result);
         }
       }
@@ -444,7 +469,11 @@ export function createWorkbenchServer(options = {}) {
         return;
       }
       const projectExport = url.pathname.match(/^\/api\/case-library\/projects\/([^/]+)\/export$/);
-      if (await backendRoute({request,response,url,manager:backendManager,sendJson,readJsonBody,trustedMutation})) return;
+      if (await codegateRoute({request,response,url,sync:options.codegate,sendJson,readJsonBody,trustedMutation})) return;
+      if (await backendRoute({request,response,url,manager:backendManager,sendJson,readJsonBody,trustedMutation})) {
+        if (mutation && url.pathname.endsWith('/backend/environments')) invalidateCatalog(buildManager);
+        return;
+      }
       if (await demonstrationRoute({request,response,url,demonstrations,sendJson,readJsonBody,trustedMutation})) return;
       if (await requirementsRoute({request,response,url,manager:requirementsManager,sendJson,readJsonBody,readBinaryBody,trustedMutation,trustedLocalOrigin})) return;
       if (await caseAssistantRoute({request,response,url,manager:caseAssistantManager,sendJson,readJsonBody,trustedMutation})) return;
@@ -454,7 +483,7 @@ export function createWorkbenchServer(options = {}) {
       const projectEnvironmentRoute = url.pathname.match(/^\/api\/case-library\/projects\/([^/]+)\/environment$/);
       if (projectEnvironmentRoute && projectEnvironments) {
         const projectId = decodeURIComponent(projectEnvironmentRoute[1]);
-        if (request.method === 'GET') return sendJson(response,200,await projectEnvironments.describe(projectId));
+        if (request.method === 'GET') return sendJson(response,200,await projectEnvironments.describe(projectId, probeOptions));
         if (request.method === 'POST') {
           if (!trustedMutation(request)) return sendJson(response,403,{error:'UNTRUSTED_LOCAL_ORIGIN'});
           return sendJson(response,200,await projectEnvironments.set(projectId,await readJsonBody(request)));
@@ -466,7 +495,7 @@ export function createWorkbenchServer(options = {}) {
         if (!await caseStore?.getProject(projectId)) return sendJson(response,404,{error:'CASE_PROJECT_NOT_FOUND'});
         const targetManager = targetRoute[2] === 'targets' ? projectTargetAccess : projectTrialAuthorization;
         if (!targetManager) return sendJson(response,503,{error:'PROJECT_TARGET_ACCESS_UNAVAILABLE'});
-        if (request.method === 'GET') return sendJson(response,200,await targetManager.list(projectId));
+        if (request.method === 'GET') return sendJson(response,200,await targetManager.list(projectId, probeOptions));
         if (request.method === 'POST') {
           if (!trustedMutation(request)) return sendJson(response,403,{error:'UNTRUSTED_LOCAL_ORIGIN'});
           const body = await readJsonBody(request);
@@ -537,6 +566,12 @@ export function createWorkbenchServer(options = {}) {
         catch (error) { return sendJson(response,/CONFLICT/.test(error.message)?409:error.message === 'CASE_LIFECYCLE_NOT_FOUND'?404:400,{error:error.message}); }
         finally { caseLifecycleMutation = false; }
       }
+      const createCase = url.pathname.match(/^\/api\/case-library\/projects\/([^/]+)\/cases$/);
+      if (caseManager && request.method === 'POST' && createCase) {
+        if (!trustedMutation(request)) return sendJson(response, 403, {error: 'UNTRUSTED_LOCAL_ORIGIN'});
+        const {content} = await readJsonBody(request, 64 * 1024);
+        return sendJson(response, 201, await caseManager.createCase(decodeURIComponent(createCase[1]), {content}));
+      }
       const projectContentConfirm = url.pathname.match(/^\/api\/case-library\/projects\/([^/]+)\/cases\/confirm-content$/);
       if (caseManager && request.method === 'POST' && projectContentConfirm) {
         if (!trustedMutation(request)) return sendJson(response, 403, { error: 'UNTRUSTED_LOCAL_ORIGIN' });
@@ -563,8 +598,8 @@ export function createWorkbenchServer(options = {}) {
         return;
       }
 
-      const productRoute=url.pathname.match(/^\/api\/case-library\/projects\/([^/]+)\/(script-operations|reports)(?:\/([^/]+)(?:\/(start|stop|html))?)?$/);
-      if(productRoute){
+      const productRoute=url.pathname.match(/^\/api\/case-library\/projects\/([^/]+)\/(script-operations|reports)(?:\/([^/]+)(?:\/(start|stop|html|json))?)?$/);
+      if(productRoute && (productRoute[4]!=='json' || productRoute[2]==='reports' && request.method==='GET' && reportSnapshots)){
         const [,rawProject,kind,rawId,action]=productRoute,projectId=decodeURIComponent(rawProject),id=rawId&&decodeURIComponent(rawId);
         if(!await caseStore?.getProject(projectId))return sendJson(response,404,{error:'CASE_PROJECT_NOT_FOUND'});
         if(kind==='reports'&&reportSnapshots){
@@ -576,6 +611,11 @@ export function createWorkbenchServer(options = {}) {
               const html=await reportSnapshots.html(snapshot.report_id,projectId);
               response.writeHead(200,{'content-type':'text/html; charset=utf-8','cache-control':'no-store','x-content-type-options':'nosniff','content-disposition':url.searchParams.has('download')?reportDownloadDisposition(snapshot):'inline'});
               return response.end(html);
+            }
+            if(action==='json'){
+              const json=reportSnapshots.structuredJson(snapshot);
+              response.writeHead(200,{'content-type':'application/json; charset=utf-8','cache-control':'no-store','x-content-type-options':'nosniff','content-disposition':reportDownloadDisposition(snapshot,'.json')});
+              return response.end(JSON.stringify(json));
             }
             return sendJson(response,200,snapshot);
           }
@@ -594,14 +634,18 @@ export function createWorkbenchServer(options = {}) {
         }
         return sendJson(response,404,{error:'PRODUCT_OPERATION_NOT_FOUND'});
       }
-      if(request.method==='GET'&&url.pathname==='/api/script-environments')return sendJson(response,200,await scriptEnvironments(buildManager,url.searchParams.get('project_id')));
+      if(request.method==='GET'&&url.pathname==='/api/script-environments')return sendJson(response,200,await scriptEnvironments(buildManager,url.searchParams.get('project_id'),probeOptions));
+      const receipt=url.pathname.match(/^\/api\/case-library\/projects\/([^/]+)\/batches\/requests\/([^/]+)$/);
+      if(batchManager && receipt && request.method==='GET') {
+        sendJson(response,200,await batchManager.requestReceipt(decodeURIComponent(receipt[1]),decodeURIComponent(receipt[2])));return;
+      }
       const batches=url.pathname.match(/^\/api\/case-library\/projects\/([^/]+)\/batches(?:\/([^/]+)(?:\/(start|stop))?)?$/);
       if(batchManager&&batches){
         const [projectId,id,action]=batches.slice(1).map(v=>v&&decodeURIComponent(v));
-        if(request.method==='GET'){sendJson(response,200,id?await batchManager.get(id,projectId):{batches:await batchManager.list(projectId)});return;}
+        if(request.method==='GET'){sendJson(response,200,id?await batchManager.get(id,projectId,true):{batches:await batchManager.list(projectId)});return;}
         if(request.method==='POST'){
           if(!trustedMutation(request))return sendJson(response,403,{error:'UNTRUSTED_LOCAL_ORIGIN'});
-          const body=await readJsonBody(request);
+          const body=await readJsonBody(request, !id || id==='preflight' && !action ? 8 * 1024 * 1024 : undefined);
           const value=id==='preflight'&&!action?await batchManager.preview({...body,project_id:projectId},{persist:false}):!id?await batchManager.preview({...body,project_id:projectId}):action==='start'?await batchManager.start(id,projectId,body):action==='stop'?await batchManager.stop(id,projectId):null;
           if(!value)throw Error('BATCH_REQUEST_INVALID');sendJson(response,200,value);return;
         }
@@ -797,7 +841,9 @@ export function createWorkbenchServer(options = {}) {
       sendJson(response, 404, { error: 'NOT_FOUND' });
     } catch (error) {
       await journal.record('http','request.failed',{method:request.method,route,error},'error');
-      sendJson(response, errorStatus(error), { error: error.message.split(':')[0] });
+      const details = Object.fromEntries(['reader_owner','read_id','current_revision','current_epoch','blocking_task','disk_budget']
+        .filter(key => Object.hasOwn(error, key)).map(key => [key, error[key]]));
+      sendJson(response, errorStatus(error), { error: error.message.split(':')[0], ...details });
     }
     });
   });

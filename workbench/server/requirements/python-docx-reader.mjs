@@ -27,20 +27,21 @@ export async function readPythonDocxSegments(body,{signal,environment=process.en
   if (signal?.aborted) fail('REQUIREMENT_PYTHON_READ_CANCELLED');
   const executable=pythonPath||await resolveDocxPython({environment});
   return new Promise((resolve,reject)=>{
-    let child,settled=false,total=0;const chunks=[];
+    let child,stopCode,settled=false,total=0;const chunks=[];
     const finish=(error,value)=>{if(settled)return;settled=true;clearTimeout(timer);signal?.removeEventListener('abort',abort);error?reject(error):resolve(value);};
-    const stop=code=>{try{child?.kill();}catch{}finish(Error(code));};
+    const stop=code=>{if(stopCode)return;stopCode=code;if(child)child.kill();else finish(Error(code));};
     const abort=()=>stop('REQUIREMENT_PYTHON_READ_CANCELLED');
     const timer=setTimeout(()=>stop('REQUIREMENT_PYTHON_READ_TIMEOUT'),timeoutMs);
     signal?.addEventListener('abort',abort,{once:true});
     if(signal?.aborted){abort();return;}
     try {child=spawnImpl(executable,['-I','-B',worker],{windowsHide:true,stdio:['pipe','pipe','ignore'],env:safeEnv(environment)});}
     catch {finish(Error('REQUIREMENT_PYTHON_RUNTIME_MISSING'));return;}
-    child.on('error',()=>finish(Error('REQUIREMENT_PYTHON_RUNTIME_MISSING')));
+    child.on('error',()=>{if(!stopCode)finish(Error('REQUIREMENT_PYTHON_RUNTIME_MISSING'));});
     child.stdout.on('data',chunk=>{total+=chunk.length;if(total>MAX_OUTPUT)return stop('REQUIREMENT_PYTHON_OUTPUT_LIMIT');chunks.push(chunk);});
     child.stdin.on('error',()=>{});
     child.on('close',code=>{
       if(settled)return;
+      if(stopCode)return finish(Error(stopCode));
       if(code!==0)return finish(Error('REQUIREMENT_PYTHON_READ_FAILED'));
       let result;try{result=JSON.parse(Buffer.concat(chunks).toString('utf8'));}catch{return finish(Error('REQUIREMENT_PYTHON_READ_FAILED'));}
       if(result?.status==='ERROR'&&typeof result.code==='string'&&/^REQUIREMENT_[A-Z0-9_]+$/.test(result.code))return finish(Error(result.code));

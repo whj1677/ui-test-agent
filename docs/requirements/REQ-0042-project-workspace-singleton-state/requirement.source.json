@@ -1,0 +1,314 @@
+{
+  "schema": "ai-engineering-context/requirement-source-v1",
+  "req_id": "REQ-0042",
+  "title": "单项目单实例工作台与本机读取状态继承",
+  "metadata": {
+    "requirement_status": "已完成实现与正式4322验收（待用户人工确认与提交）",
+    "governance_level": "G2",
+    "version": 2,
+    "last_updated": "2026-11-30"
+  },
+  "original_input": "需求助手有个问题，每次进去后再界面操作了什么后续进去就找不到了，一个项目只能有一个实例，应该每次进去都继承状态（附截图：AI 用例助手页面报 REQUIREMENT_LOCAL_READER_BUSY）。用户补充确认：1) 每项目固定唯一 1 个助手实例，取消“新对话”，仅保留显式重置/清空；2) 后端全量持久化工作台态，刷新/换标签/重开窗口都完整继承；3) 本机文档选择/读取后台保留，重进可见状态并提供取消按钮，读完自动挂回本项目；4) AI 用例助手与旧版需求分析（?view=legacy）两套入口统一改造，并与 REQ-0043 合并打包为面向 0.1.1-native.20261118.assistant-transfer 的统一轻量增量升级包。",
+  "user_requirements": [
+    {
+      "id": "UN-0042-01",
+      "status": "已确认",
+      "goal": "将同一项目的 AI 用例助手与旧版需求分析统一为单项目唯一工作台实例，后端全量持久化工作台态，并使本机 Word/Excel 选择与读取支持跨页恢复、页面取消及读完自动挂载。",
+      "constraints": "兼容正式工作台 fresh25-b 存量多对话/多设计数据且不静默删除历史资产与资料库；遵循单入口 4322 规则；优先复用现有 local-python-reader.exe；不自动 commit/push。",
+      "success_criteria": "离开、刷新、换标签或重开窗口回到任一入口均完整继承当前项目工作态；本机选择窗在后台等待时重进可见状态且可取消释放锁，读完自动挂回本项目已选资料；显式重置清空当前工作态并保留历史只读与资料库。"
+    }
+  ],
+  "confirmed_facts": [
+    "截图对应 AI 用例助手（#/projects/:id/requirements），与旧版需求分析（?view=legacy）共用项目资料库与同一本机读取器锁。",
+    "现网本机读取原在 local-python-reader.mjs 持有进程级 reading 布尔锁且未按项目暴露阶段/取消接口，现已升级为单一占用对象并纳入 documentReads。",
+    "app.mjs 在 nativeDshManager 运行期间会拦截所有非 GET 写请求返回 409 NATIVE_DSH_BUSY，页面入口已改为 GET /workspace 只读优先并按需 POST /workspace/open。",
+    "旧版已确认需求用例修订（case-revisions）和协议冲突修订（binding-revisions）及分批计划（batch_plan）均纳入 active_design_ids 可写判定。",
+    "本轮与 REQ-0043 合并交付至正式 4322 工作台与同一轻量增量升级补丁包 artifacts/UITestAgent-Patch-NativeCaseAssistant.zip。"
+  ],
+  "inferences_and_open_questions": [
+    "已在正式 4322 真浏览器实测点击“添加本机 Word/Excel”后跨页到 ?view=legacy 并点击“取消本次读取”，原生选择窗与锁彻底释放（reader_owner 恢复 FREE，document_reads 归 0），无需重编 local-python-reader.exe。企业透明加密 WPS/Word 实机自动挂载仍以离线单测覆盖为主，未在第二台加密电脑实测。"
+  ],
+  "development_requirements": [
+    {
+      "id": "DR-0042-01",
+      "status": "已实现",
+      "requirement": "建立每项目唯一的 requirements/<project_id>/workspace.json 持久化模型（含 schema、revision、epoch、conversation_id、current_design_id、active_design_ids、selected_source_ids、assistant、legacy、local_read），支持存量项目首次迁移（合并对话 source_ids 与旧版设计 source_refs[].snapshot_id）与项目级最外层串行写队列。",
+      "acceptance_criteria": "单项目存在且仅存在一份 workspace.json；存量仅有旧版设计的项目升级后资料勾选不丢失；同项目并发写入串行原子落盘无死锁，revision/epoch 冲突准确返回 409。",
+      "constraints": "保持既有 conversation/designs/sources/bindings 目录结构、原 ID 和 publicConversation 脱敏过滤不变；workspaceQueue 恒在 storeQueue 外层。"
+    },
+    {
+      "id": "DR-0042-02",
+      "status": "已实现",
+      "requirement": "提供 GET /workspace（只读优先）、POST /workspace/open、PATCH /workspace/draft（512 KiB 上限）与 POST /workspace/reset 接口；统一 AI 助手单对话幂等、取消勾选生效、历史只读，统一旧版 active_design_ids（覆盖普通设计、case-revisions、binding-revisions 与 batch_plan）可写判定，并在提交/保存时按指纹条件清理草稿缓冲、资料上传经自定义请求头原子挂载。",
+      "acceptance_criteria": "自动化测试运行期间（NATIVE_DSH_BUSY）页面通过 GET /workspace 正常只读打开；非当前历史对话/设计写接口返回 409 WORKSPACE_HISTORY_READ_ONLY；修订稿与当前分批项可正常编辑确认；发送或显式保存不误删另一标签已自动保存的新缓冲；运行中或 CONFIRMING 时重置返回 409 WORKSPACE_TASK_BUSY。",
+      "constraints": "不减弱既有本机同源校验、模型授权与预算检查；客户端不可通过 draft PATCH 直接修改指针、active_design_ids 或任务状态。"
+    },
+    {
+      "id": "DR-0042-03",
+      "status": "已实现",
+      "requirement": "将本机文档读取锁升级为单一占用对象并提供 POST /requirements/local-reads、GET /requirements/local-reads/current、POST /requirements/local-reads/:readId/cancel 异步闭环，统一纳入 documentReads 计数，后台读完自动挂入同 epoch 工作台，取消等子进程退出清理后再解锁，重启按 committing 标记对账。",
+      "acceptance_criteria": "切页/刷新后重进可查回 WAITING_SELECTION / READING / CANCELLING / COMPLETED / CANCELLED / FAILED / INTERRUPTED；跨项目与用例导入占锁返回明确 reader_owner 且不泄露对方 ID；页面取消后原生窗与子进程退出并释放锁，立即允许重新选择；离开后选完文件自动挂回本项目 selected_source_ids。",
+      "constraints": "兼容既有同步 /sources/local、/sources/office 与用例导入 /uploads/local 共用同一锁；取消类错误码统一归类为 CANCELLED。"
+    },
+    {
+      "id": "DR-0042-04",
+      "status": "已实现",
+      "requirement": "抽出前端项目级共享工作台同步器（await flush() 串行切页、localStorage 待确认 outbox + pagehide keepalive、409 异字段自动合并/同字段轻选择），将 AI 用例助手接入单实例工作台与共享本机读取横幅，移除“新建对话”与 ?new，Markdown/截图选中即原子上传挂载，并提供显式“重置当前工作台”。",
+      "acceptance_criteria": "AI 用例助手输入/勾选/未保存编辑在 300ms 内立即 F5 或切页重进仍可恢复；发送成功后清除本地 outbox 不回填；页面展示本机读取阶段横幅及取消按钮；旧对话深链只读查看并可一键返回当前工作台。",
+      "constraints": "renderRequirements 正式接入 installProjectPage / activeProjectDispose；api.js 透传结构化错误字段；app.mjs 静态白名单注册 /workspace/workspace-sync.js。"
+    },
+    {
+      "id": "DR-0042-05",
+      "status": "已实现",
+      "requirement": "将旧版需求分析（?view=legacy）统一接入同一项目工作台同步器、共享已选资料、共享本机读取横幅与显式重置，恢复阶段/范围/上传元数据/未保存编辑缓冲与分批计划暂停点，并修复 binding-revisions 跳转缺少 view=legacy。",
+      "acceptance_criteria": "在 AI 助手与旧版需求分析之间快速切换无 PATCH/GET 竞态，已选资料与本机读取横幅实时共享；旧版未保存编辑、分批计划和修订稿均可跨刷新恢复；点击重置同步清空两页工作态且保留历史与资料库。",
+      "constraints": "页面加载恢复分批计划本身不自动触发新的模型调用。"
+    }
+  ],
+  "design_decisions": [
+    {
+      "id": "DD-0042-01",
+      "dr_ids": ["DR-0042-01"],
+      "status": "已落地",
+      "summary": "每项目单一份 workspace.json 作为工作台态唯一事实源，配合 epoch/revision 与最外层 workspaceQueue 串行原子落盘。",
+      "rationale": "不改动既有 conversation/designs/sources 磁盘布局即可平滑兼容 fresh25-b 存量数据，且以单一锁顺序消除 AB-BA 死锁。"
+    },
+    {
+      "id": "DD-0042-02",
+      "dr_ids": ["DR-0042-02"],
+      "status": "已落地",
+      "summary": "入口改为 GET /workspace 纯只读优先（未初始化返回 initialized=false 内存投影），仅按需调 POST /workspace/open 落盘，409/503 降级只读展示。",
+      "rationale": "规避 app.mjs 在自动化测试运行期间对所有非 GET 请求的 NATIVE_DSH_BUSY 拦截，保证测试运行中仍可随时查看工作台。"
+    },
+    {
+      "id": "DD-0042-03",
+      "dr_ids": ["DR-0042-02"],
+      "status": "已落地",
+      "summary": "后端维护 active_design_ids 统一判定旧版可写设计（覆盖普通设计、case-revisions、binding-revisions、batch_plan），并在提交/保存时按指纹条件清理编辑缓冲。",
+      "rationale": "既保证历史只读边界，又不打断用例修订、协议冲突修订和分批生成主链路，且避免多标签并发显式保存误清较新自动保存。"
+    },
+    {
+      "id": "DD-0042-04",
+      "dr_ids": ["DR-0042-03"],
+      "status": "已落地",
+      "summary": "复用现有 local-python-reader.exe，在 Node 层将布尔锁升级为单一占用对象并计入 documentReads，取消等待进程清理后再解锁，重启按 committing 补挂。",
+      "rationale": "最小改动闭环取消、跨项目提示、优雅停机与崩溃恢复，避免无必要重编与重签 C# 二进制。"
+    },
+    {
+      "id": "DD-0042-05",
+      "dr_ids": ["DR-0042-04", "DR-0042-05"],
+      "status": "已落地",
+      "summary": "前端抽出共享项目同步器（切页前 await flush()）+ localStorage 待确认 outbox；AI 助手 Markdown/截图通过自定义请求头原子上传并挂入已选资料。",
+      "rationale": "消除双视图快速切换竞态与 F5 300ms 防抖窗口丢字，同时免去第二套临时附件二进制存储。"
+    }
+  ],
+  "interfaces_and_data_flow": [
+    "GET/POST /api/case-library/projects/:projectId/workspace(/open)、PATCH .../workspace/draft（512 KiB）、POST .../workspace/reset",
+    "POST /api/case-library/projects/:projectId/requirements/local-reads、GET .../local-reads/current、POST .../local-reads/:readId/cancel",
+    "POST /api/case-library/projects/:projectId/requirements/sources 支持 x-workspace-attach / x-workspace-epoch / x-workspace-request-id 原子入库并挂载",
+    "POST .../case-assistant/conversations 幂等返回当前唯一对话；POST .../messages 按本轮勾选冻结快照并按指纹条件清空输入缓冲",
+    "POST .../requirements/designs 支持 batch_plan 登记；case-revisions / binding-revisions（含幂等命中）自动登记进 active_design_ids"
+  ],
+  "module_document_impact": [
+    "workbench/server/requirements/（新增 workspace-store.mjs，调整 store.mjs、local-python-reader.mjs、python-docx-reader.mjs、python-xlsx-reader.mjs、manager.mjs）与 workbench/server/requirements-routes.mjs",
+    "workbench/server/case-assistant/（调整 manager.mjs、store.mjs）与 workbench/server/（index.mjs、app.mjs、cases/manager.mjs、workbench-window.mjs）",
+    "workbench/web-v2/（新增 workspace-sync.js，调整 api.js、requirements-api.js、app.js、case-assistant.js、requirements.js、requirements.css）"
+  ],
+  "risks_and_rollback": [
+    "风险 1：原生选择窗取消后在当前本机正式 4322 实测锁彻底释放；跨机透明加密 WPS/Word 实机读取未另机复测。",
+    "风险 2：多标签并发同字段冲突保留“保留当前/使用最新”明确选择，不静默覆盖用户输入。",
+    "回滚：workspace.json 为新增独立状态文件，不改写既有 conversation/designs/sources 原格式；增量补丁包支持一键回退至 0.1.1-native.20261118.assistant-transfer。"
+  ],
+  "tasks": [
+    {
+      "id": "TK-0042-01",
+      "dr_ids": ["DR-0042-01"],
+      "dd_ids": ["DD-0042-01"],
+      "status": "已完成",
+      "task": "实现后端项目工作台存储与首次迁移模块（workspace-store.mjs）并在 index.mjs 注入最外层 workspaceQueue。",
+      "verification_ids": ["VT-0042-01"]
+    },
+    {
+      "id": "TK-0042-02",
+      "dr_ids": ["DR-0042-03"],
+      "dd_ids": ["DD-0042-04"],
+      "status": "已完成",
+      "task": "升级 local-python-reader.mjs 单占用对象、补齐 python-docx-reader.mjs / python-xlsx-reader.mjs 退出等待，在 requirements/manager.mjs、cases/manager.mjs、workbench-window.mjs 打通异步读取、取消释放、后台自动挂载与重启对账。",
+      "verification_ids": ["VT-0042-02"]
+    },
+    {
+      "id": "TK-0042-03",
+      "dr_ids": ["DR-0042-02"],
+      "dd_ids": ["DD-0042-02", "DD-0042-03"],
+      "status": "已完成",
+      "task": "在 requirements-routes.mjs、app.mjs、case-assistant/manager.mjs 与 requirements/manager.mjs 实现工作台 API、512 KiB 限额、历史只读与 active_design_ids 判定、条件指纹清缓冲及上传请求头原子挂载。",
+      "verification_ids": ["VT-0042-01", "VT-0042-04"]
+    },
+    {
+      "id": "TK-0042-04",
+      "dr_ids": ["DR-0042-04"],
+      "dd_ids": ["DD-0042-05"],
+      "status": "已完成",
+      "task": "实现前端共享工作台同步器（workspace-sync.js）与共享本机读取横幅，扩展 api.js/requirements-api.js/app.js 及 app.mjs 静态白名单，并将 AI 用例助手（case-assistant.js）改造为单实例工作台与显式重置。",
+      "verification_ids": ["VT-0042-03", "VT-0042-05"]
+    },
+    {
+      "id": "TK-0042-05",
+      "dr_ids": ["DR-0042-05"],
+      "dd_ids": ["DD-0042-05"],
+      "status": "已完成",
+      "task": "将旧版需求分析（requirements.js）接入统一工作台同步器、读取横幅、分批计划恢复与重置，补齐全套测试并在正式 4322 重启验收。",
+      "verification_ids": ["VT-0042-03", "VT-0042-04", "VT-0042-05"]
+    }
+  ],
+  "verification_items": [
+    {
+      "id": "VT-0042-01",
+      "dr_ids": ["DR-0042-01", "DR-0042-02"],
+      "confirmation_status": "用户已确认计划",
+      "execution_status": "已通过",
+      "item": "后端单项目工作台存储、首次迁移（含 source_refs[].snapshot_id）、GET 只读优先、revision/epoch 冲突、条件清缓冲、历史只读与 active_design_ids、取消勾选生效、忙态拒重置等单元与接口测试。",
+      "evidence_standard": "node --test 命令、退出码 0、零跳过及断言覆盖统计",
+      "current_evidence": "node --test workbench/tests/workspace-singleton-store.test.mjs 与 25 文件后端回归（283/283 通过，0 失败，0 跳过）。"
+    },
+    {
+      "id": "VT-0042-02",
+      "dr_ids": ["DR-0042-03"],
+      "confirmation_status": "用户已确认计划",
+      "execution_status": "已通过",
+      "item": "本机文档读取异步状态机、同 request_id 幂等、跨项目/用例导入占锁提示、页面取消等待子进程清理再解锁、提交与取消竞态、离开后自动挂入同 epoch 工作台及重启 committing 对账测试。",
+      "evidence_standard": "node --test 命令、退出码 0、全量通过日志",
+      "current_evidence": "node --test workbench/tests/requirements-local-reads.test.mjs、local-python-reader.test.mjs、python-docx-reader.test.mjs（纳入 283/283 通过）；workbench-window.test.mjs（沙盒外实测 5/5 通过）。"
+    },
+    {
+      "id": "VT-0042-03",
+      "dr_ids": ["DR-0042-04", "DR-0042-05"],
+      "confirmation_status": "用户已确认计划",
+      "execution_status": "已通过",
+      "item": "前端共享同步器（AI↔旧版切页 await flush 串行）、300ms 内 F5 借 outbox 恢复、发送后清 outbox、双标签同/异字段 409 冲突处理、NATIVE_DSH_BUSY 下只读打开、Markdown/截图原子上传挂载及 binding-revisions 跳转测试。",
+      "evidence_standard": "node --test 前端/模块测试命令、退出码 0、通过统计",
+      "current_evidence": "node --test workbench/tests/workspace-frontend-sync.test.mjs、case-assistant-view.test.mjs、requirements-view.test.mjs 等 22 文件联测（272/272 通过，0 失败，0 跳过）。"
+    },
+    {
+      "id": "VT-0042-04",
+      "dr_ids": ["DR-0042-01", "DR-0042-02", "DR-0042-03", "DR-0042-04", "DR-0042-05"],
+      "confirmation_status": "用户已确认计划",
+      "execution_status": "已通过",
+      "item": "运行 workbench/tests 下与 case-assistant、requirements、local-python-reader、python-docx-reader、python-xlsx-reader、service-restart 相关的既有回归测试（确认均不另起 4322 工作台）。",
+      "evidence_standard": "实际测试命令、退出码与逐文件通过统计（注明本机透明加密环境既有限制）",
+      "current_evidence": "25 文件后端回归 283/283 通过 + 22 文件前后端联测 272/272 通过 + workbench-window.test.mjs 5/5 通过 + incremental-upgrade.test.mjs 13/13 通过，均未另起 4322 实例。"
+    },
+    {
+      "id": "VT-0042-05",
+      "dr_ids": ["DR-0042-01", "DR-0042-02", "DR-0042-03", "DR-0042-04", "DR-0042-05"],
+      "confirmation_status": "用户已确认计划",
+      "execution_status": "已通过",
+      "item": "在唯一正式工作台 http://127.0.0.1:4322/workspace/ 受控重启加载改动，保持原数据与模型配置，通过真实浏览器完成刷新/切页/新标签状态继承、本机选择跨页展示与取消释放锁、读完自动挂载、显式重置保留历史与资料库端到端验收。",
+      "evidence_standard": "4322 /api/health 实例指纹、真实浏览器操作验证记录与截图/状态核对",
+      "current_evidence": "正式 4322 受控重启（service-2384d58f -> service-d2e16e94-ee78-44de-b957-b8467460e20b，data_root_sha256 b8914f6d... 不变，workspace-sync.js HTTP 200）。真浏览器在隔离项目 project-8db5b788-64dc-4a10-be87-667e0c771a85 完成 4 阶段全通过：无“新建对话”、输入草稿刷新与 ?view=legacy 双向继承、点击添加本机 Word/Excel 跨页展示并点击“取消本次读取”彻底释锁（reader_owner=FREE, document_reads=0）、重置当前工作台后 epoch 升至 2 且历史对话只读可回看、已上传资料保留，原用户项目 project-79a0af46 零改动。"
+    }
+  ],
+  "verification_environment": {
+    "working_directory": "d:\\01_项目\\ui-test-agent",
+    "commands": [
+      "node --test workbench/tests/workspace-singleton-store.test.mjs workbench/tests/requirements-local-reads.test.mjs workbench/tests/workspace-frontend-sync.test.mjs（纳入 25 文件后端 283/283 与 22 文件前后端 272/272 回归）",
+      "node --test workbench/tests/workbench-window.test.mjs（5/5）",
+      "workbench/scripts/start-workbench.ps1 -Restart（于原 4322 入口受控重启）",
+      "正式 4322 真浏览器 4 阶段 UI 验收（隔离项目 project-8db5b788-64dc-4a10-be87-667e0c771a85）"
+    ],
+    "environment": [
+      "唯一正式工作台：http://127.0.0.1:4322/workspace/（实例 service-d2e16e94-ee78-44de-b957-b8467460e20b，数据根 fresh25-b，data_root_sha256 b8914f6d57a0ff5f4fb22290b29e856648d8372a5b17dc22eb471886ce6eaf49）"
+    ],
+    "conclusion": [
+      "全部 5 项验证（VT-0042-01 至 VT-0042-05）已执行并通过；改动已合并编入面向 0.1.1-native.20261118.assistant-transfer 的轻量增量补丁包 artifacts/UITestAgent-Patch-NativeCaseAssistant.zip 并通过克隆目录升级/校验/回退演练。当前保留本地未提交状态（按 AGENTS.md 不自动 commit/push）。"
+    ]
+  },
+  "trace_current": [
+    {
+      "un_id": "UN-0042-01",
+      "dr_id": "DR-0042-01",
+      "dd_id": "DD-0042-01",
+      "tk_id": "TK-0042-01",
+      "vt_id": "VT-0042-01",
+      "status": "已通过"
+    },
+    {
+      "un_id": "UN-0042-01",
+      "dr_id": "DR-0042-02",
+      "dd_id": "DD-0042-02",
+      "tk_id": "TK-0042-03",
+      "vt_id": "VT-0042-01",
+      "status": "已通过"
+    },
+    {
+      "un_id": "UN-0042-01",
+      "dr_id": "DR-0042-02",
+      "dd_id": "DD-0042-03",
+      "tk_id": "TK-0042-03",
+      "vt_id": "VT-0042-04",
+      "status": "已通过"
+    },
+    {
+      "un_id": "UN-0042-01",
+      "dr_id": "DR-0042-03",
+      "dd_id": "DD-0042-04",
+      "tk_id": "TK-0042-02",
+      "vt_id": "VT-0042-02",
+      "status": "已通过"
+    },
+    {
+      "un_id": "UN-0042-01",
+      "dr_id": "DR-0042-04",
+      "dd_id": "DD-0042-05",
+      "tk_id": "TK-0042-04",
+      "vt_id": "VT-0042-03",
+      "status": "已通过"
+    },
+    {
+      "un_id": "UN-0042-01",
+      "dr_id": "DR-0042-05",
+      "dd_id": "DD-0042-05",
+      "tk_id": "TK-0042-05",
+      "vt_id": "VT-0042-05",
+      "status": "已通过"
+    }
+  ],
+  "trace_history": [
+    {
+      "version": 1,
+      "link": "无",
+      "status": "待实现",
+      "notes": "阶段 2/3 双模型评审收敛后建包，待确认测试集"
+    },
+    {
+      "version": 2,
+      "link": "artifacts/UITestAgent-Patch-NativeCaseAssistant.zip",
+      "status": "已通过",
+      "notes": "完成全量前后端实现、283+272+5 自动化回归、正式 4322 受控重启与真浏览器 4 阶段验收，并与 REQ-0043 合并产出轻量增量补丁包"
+    }
+  ],
+  "open_questions": [
+    "无阻塞项；按 AGENTS.md 约定当前未自动 git commit/push，待用户确认后续是否提交。"
+  ],
+  "prohibited_implementation": [
+    "不得另起端口或影子工作台替代 4322；不得自动 commit/push；不得改动用户真实项目 project-79a0af46-b2cd-4e12-9e4d-2abc2182861b。"
+  ],
+  "changes": [
+    {
+      "date": "2026-11-30",
+      "version": 1,
+      "type": "新建",
+      "description": "创建 REQ-0042，完成需求对齐、技术方案与双模型务实评审，形成 5 项开发任务与 5 项验证计划",
+      "impact": "AI 用例助手与旧版需求分析前后端、本机文档读取链路",
+      "confirmed_by": "用户已确认需求与方案方向"
+    },
+    {
+      "date": "2026-11-30",
+      "version": 2,
+      "type": "实现与验收",
+      "description": "完成单项目单实例工作台全量前后端实现、异步本机读取取消闭环、正式 4322 真浏览器 4 阶段验收及统一轻量增量升级包合并演练",
+      "impact": "workbench/server/requirements、case-assistant、web-v2、增量升级包",
+      "confirmed_by": "自动化回归 + 正式 4322 真浏览器验收通过，待用户人工确认"
+    }
+  ]
+}

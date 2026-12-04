@@ -1,3 +1,4 @@
+import { describeError, renderErrorBox } from './error-messages.js';
 import { api } from './api.js';
 import { renderFrontendHandoffs } from './frontend-handoffs.js';
 
@@ -56,18 +57,6 @@ export function setupRequests(values, initial, environment) {
   };
 }
 
-const errors = {
-  PROJECT_ENVIRONMENT_REVISION_CONFLICT:'环境已在其他页面修改。当前输入保留，请刷新核对后再保存。',
-  PROJECT_ENVIRONMENT_BUSY:'有任务正在使用环境。请等任务结束后再保存，当前输入已保留。',
-  PROJECT_TARGET_AUTH_ORIGIN_INVALID:'登录页面需与 Base URL 同源；支持 HTTPS、本机和内网 IP 的 HTTP 地址。',
-  PROJECT_TARGET_ENTRY_URL_INVALID:'请填写有效的 HTTP(S) 地址，地址中不能含账号或密码。',
-  PROJECT_TARGET_UNREACHABLE:'目标暂时无法访问，请确认被测系统已启动。',
-  GENERATION_TARGET_UNREACHABLE:'工作台未能连通被测地址。请在这台电脑上直接打开前端 Base URL，检查地址、端口、内网/VPN及被测服务；如果会跳转登录页，请选择需要登录后重新保存。当前输入已保留。',
-  BACKEND_ENVIRONMENT_INVALID:'后端 Base URL 应是 HTTP(S) 根地址，例如 http://127.0.0.1:4401。',
-  BACKEND_ENVIRONMENT_SCOPE_INVALID:'请填写有效的接口路径前缀，例如 /api/，每行一个。',
-  BACKEND_NAMESPACE_PREFIX_INVALID:'运行编号前缀限 1–26 位小写字母、数字或连字符，首尾须为字母或数字。',
-};
-
 const validTimestamp = text => {
   const parts=/^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?)?(?:Z|[+-]\d{2}:?\d{2})?$/i.exec(text);
   if(!parts)return false;
@@ -100,11 +89,16 @@ const savedAuthDescription = session => {
   return `${scope}；检查时间：${checked}；${account}；${role}。`;
 };
 
+function readinessText(ui) {
+  if (ui.readiness_deferred || ui.ready == null) return '配置已保存 · 未探测（点击重新检查或运行时自动核验）';
+  return ui.ready ? '配置已保存 · 目标就绪' : describeError(ui.reason || 'GENERATION_TARGET_UNREACHABLE');
+}
+
 export function projectSetupHtml(project, environment, v) {
   const pid=encodeURIComponent(project.project_id), configured=Boolean(environment.ui_environment_id || environment.backend_environment_id);
   return `<div class="project-setup-page"><div class="page-heading"><div><h1>${configured?'项目设置':'配置测试环境'}</h1><p>设置一次，后续生成与运行沿用本项目环境。${configured?'':' 尚未保存时可返回全部项目，稍后从此项目继续配置。'}</p></div><a class="button" data-nav href="${configured?`#/projects/${pid}`:'#/projects'}">${configured?'返回工作台':'返回全部项目'}</a></div>
     <ol class="setup-steps" aria-label="项目测试流程"><li aria-current="step"><span>1</span>配置环境</li><li><span>2</span>准备测试用例</li><li><span>3</span>生成脚本</li><li><span>4</span>运行与结果</li></ol>
-    ${configured?`<section class="panel setup-saved" aria-label="已保存的项目环境"><h2>当前项目环境</h2><p>已保存 · 下方修改仅在保存后生效</p><dl>${environment.ui_environment_id?`<div><dt>前端 Base URL</dt><dd>${esc(v.base_url || '运行时准备，详见高级环境设置')}</dd></div>`:''}${environment.backend_environment_id?`<div><dt>后端 Base URL</dt><dd>${esc(v.backend_url)}</dd></div>`:''}<div><dt>登录方式</dt><dd>${environment.ui_environment_id?(v.login_required?'由你在被测系统中登录，登录状态需单独检查':'当前前端环境无需登录'):'未配置前端环境'}</dd></div></dl></section>`:''}
+    ${configured?`<section class="panel setup-saved" aria-label="已保存的项目环境"><h2>当前项目环境</h2>${environment.ui ? `<p id="setup-readiness" role="status">${esc(readinessText(environment.ui))}</p><button class="button" type="button" id="setup-recheck">重新检查</button>` : ''}<p>已保存 · 下方修改仅在保存后生效</p><dl>${environment.ui_environment_id?`<div><dt>前端 Base URL</dt><dd>${esc(v.base_url || '运行时准备，详见高级环境设置')}</dd></div>`:''}${environment.backend_environment_id?`<div><dt>后端 Base URL</dt><dd>${esc(v.backend_url)}</dd></div>`:''}<div><dt>登录方式</dt><dd>${environment.ui_environment_id?(v.login_required?'由你在被测系统中登录，登录状态需单独检查':'当前前端环境无需登录'):'未配置前端环境'}</dd></div></dl></section>`:''}
     <div class="setup-layout"><section class="panel project-setup"><div class="panel-body"><form id="project-setup-form">
       <h2>基本设置</h2>
       <label class="field setup-name"><span>环境名称</span><input name="name" maxlength="100" value="${esc(v.name.slice(0,100))}"></label>
@@ -125,16 +119,17 @@ export function projectSetupHtml(project, environment, v) {
       </div>
       <details class="setup-advanced"><summary>高级操作与记录</summary><div class="form-grid"><label class="field wide"><span>页面允许路径</span><input name="path_prefix" value="${esc(v.path_prefix)}"></label><label class="field wide" data-setup-namespace><span>测试运行编号前缀（可选）</span><input name="run_id_prefix" maxlength="26" value="${esc(v.run_id_prefix || '')}" placeholder="backend-run"><small>仅用于练习台账；每次会追加唯一编号。留空使用默认前缀。</small></label></div><p><a data-nav href="#/projects/${pid}/environment-advanced">已登记环境、历史配置与登录会话</a></p><p><a data-nav href="#/projects/${pid}/cases">人工示范与浏览器跟踪：切换工作台的“用例”页签选择用例</a></p><p><a data-nav href="#/projects/${pid}/execution-records">查看测试记录与技术日志</a></p></details>
       <div class="form-grid setup-authorization"><label class="field wide"><span>本机操作者</span><input name="operator" maxlength="100" value="${esc(v.operator)}" placeholder="用于环境授权记录"><small>登记或修改环境时必填，用于记录本次测试授权。</small></label><label class="setup-consent wide"><input name="authorized" type="checkbox"> 我确认已获准测试此非生产环境及上面的访问范围。</label></div>
-      <p id="project-setup-status" role="status" aria-live="polite"></p>
+      <div id="project-setup-status" role="status" aria-live="polite"></div>
       <div class="setup-footer"><span class="muted">保存后在工作台继续准备测试用例</span><button class="button primary" type="submit">保存并继续 →</button></div>
     </form></div></section>
     <aside class="panel setup-account"><div class="panel-body"><span class="setup-account-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg></span><h2>账号由你登录</h2><p>需要登录时，在工作台打开专用浏览器，由你完成账号、密码、验证码或多因素认证，再回到工作台检查登录。</p><p class="muted">这里不收集账号或密码。</p><h3>环境准备情况</h3><dl><div><dt>项目环境</dt><dd id="setup-binding-status">${configured?'已保存':'尚未保存'}</dd></div><div><dt>已保存环境的前端登录</dt><dd id="setup-auth-status">${!environment.ui_environment_id?'未配置前端':v.login_required?'正在读取状态…':'无需登录'}</dd></div></dl><p id="setup-auth-scope-note" class="muted">以下状态仅属于当前已保存环境；未保存的表单修改不在检查范围内。</p><p id="setup-auth-detail" class="muted" role="status" aria-live="polite"></p>${environment.ui_environment_id?`<p><a class="button" data-nav href="#/projects/${pid}/native-dsh">前往前端测试页登录与检查</a></p>`:''}<p class="muted">环境保存和登录验证分别检查。生成或运行时仍以当前环境与登录检查结果为准。</p></div></aside></div>
     <details class="setup-handoffs"><summary><span><strong>前端技术交接资料</strong><small>可选：导入页面定位、控件和等待条件</small></span><span class="setup-handoff-action">展开高级设置</span></summary><section id="project-frontend-handoffs"></section></details></div>`;
 }
 
-export async function renderProjectSetup({project,showPage,go,isCurrent=()=>true,onDirty=()=>{}}) {
+export async function renderProjectSetup({project,initialEnvironment,signal,showPage,go,isCurrent=()=>true,onDirty=()=>{}}) {
   const pid=encodeURIComponent(project.project_id), base=`/api/case-library/projects/${pid}`;
-  const [environment, targetData] = await Promise.all([api(`${base}/environment`),api(`${base}/targets`)]);
+  const read = url => api(url, { signal: AbortSignal.any([signal, AbortSignal.timeout(15000)].filter(Boolean)) });
+  const [environment, targetData] = await Promise.all([initialEnvironment ?? read(base + '/environment?probe=0'), read(base + '/targets?probe=0')]);
   if (!isCurrent()) return;
   const initial=setupValues(project,environment,targetData.targets || []);
   showPage(projectSetupHtml(project,environment,initial));
@@ -147,6 +142,16 @@ export async function renderProjectSetup({project,showPage,go,isCurrent=()=>true
     if (!handoffDetails.open || handoffsLoaded || !isCurrent()) return;
     handoffsLoaded = true;
     void renderFrontendHandoffs({projectId:project.project_id,container:handoffs,isCurrent});
+  });
+  const recheck = document.querySelector('#setup-recheck');
+  recheck?.addEventListener('click', async () => {
+    const status = document.querySelector('#setup-readiness');
+    recheck.disabled = true;
+    try {
+      const fresh = await read(base + '/environment?refresh=1');
+      if (isCurrent()) status.textContent = fresh.ui ? readinessText(fresh.ui) : '未配置前端环境';
+    } catch (error) { if (isCurrent()) status.textContent = describeError(error); }
+    finally { if (isCurrent()) recheck.disabled = false; }
   });
   const form=document.querySelector('#project-setup-form');
   if (!form) return;
@@ -170,7 +175,7 @@ export async function renderProjectSetup({project,showPage,go,isCurrent=()=>true
       return;
     }
     try {
-      const result=await api(`${base}/auth?environment_id=${encodeURIComponent(environment.ui_environment_id)}&role=${encodeURIComponent(environment.ui.auth_role || '')}`);
+      const result=await read(`${base}/auth?environment_id=${encodeURIComponent(environment.ui_environment_id)}&role=${encodeURIComponent(environment.ui.auth_role || '')}`);
       if(!isCurrent()||!form.isConnected)return;
       const candidate=result?.session;
       const session=candidate?.project_id===project.project_id&&candidate?.environment_id===environment.ui_environment_id&&candidate?.role===environment.ui.auth_role?candidate:null;
@@ -179,7 +184,7 @@ export async function renderProjectSetup({project,showPage,go,isCurrent=()=>true
     } catch(error) {
       if(!isCurrent()||!form.isConnected)return;
       if(status)status.textContent='读取失败，未取得有效状态';
-      if(detail)detail.textContent=`登录状态读取失败：${error.message || '请前往前端测试页重新检查。'} 不沿用旧状态作为成功结论。`;
+      if(detail)detail.textContent=`登录状态读取失败：${describeError(error)} 不沿用旧状态作为成功结论。`;
     }
   };
   void loadSavedAuth();
@@ -215,7 +220,7 @@ export async function renderProjectSetup({project,showPage,go,isCurrent=()=>true
         await api(`${base}/environment`,post(plan.binding));
       onDirty(false);if (isCurrent()) go(`#/projects/${pid}`);
     } catch(error) {
-      status.textContent=errors[error.code || error.message] || error.message || '保存失败，请核对后重试。';
+      renderErrorBox(status, error);
       status.className='notice danger';
     } finally {saving=false;for(const control of form.querySelectorAll('input,select,textarea,button'))control.disabled=false;refresh();}
   });

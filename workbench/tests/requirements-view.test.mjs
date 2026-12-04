@@ -1,3 +1,5 @@
+import { workspaceFacade } from './fixtures/workspace-frontend.mjs';
+const assistantApi = { list: async () => ({ conversations: [] }) };
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { caseType, candidateBlockers, bindingMissingSteps, editableMapping, copyPreviousInterfaceMapping, candidateDetail, caseCorrectionContent, correctionInitialSelection, candidateEditContent, candidateContentFromPanel, formatSourceLocation, parseRequirementsScopePlan, startNextRequirementsScope, finishRequirementsScope, modelProposalDetail, qualityCandidateDetail, qualityDesignDetail, qualityRequestLimit, qualityProgressLabel, qualityConfirmationPending, generationNeedsReconciliation, generationTerminalMessage, generationStatusHtml, cacheBindingDraft, restoreBindingDraft, persistBindingFormEvent, renderRequirements, generationFailureHtml, disposeRequirementsPolling } from '../web-v2/requirements.js';
@@ -314,6 +316,7 @@ test('generation failure keeps technical usage and diagnosis inside closed detai
   assert.match(main, /不会自动重试/);
   assert.doesNotMatch(main, /token|费用|额度|DEEPSEEK|unsafe/);
   assert.match(html, /<details><summary>技术详情/);
+  assert.match(html.slice(main.length), /<code>DEEPSEEK_CONNECTION_FAILED<\/code>/);
   assert.match(html, /token：合计 42/);
   assert.doesNotMatch(html, /<details open>|<unsafe>/);
   assert.match(generationFailureHtml(task, 2), /已产出的用例草稿已保留/);
@@ -328,6 +331,7 @@ test('explicit generate action submits selected text without a second consent an
   const project = { project_id: 'tester-simple-generation', name: 'Test' };
   const capabilities = { accepting: true, active: false, model_available: true, image_model_available: true, model: 'hidden-provider', quality_modes: ['CHECKED'] };
   const facade = {
+    ...workspaceFacade({ active_design_ids: ['new-design'] }),
     listSources: async () => ({ sources: [{ snapshot_id: 'prd', kind: 'PRD', file_name: 'req.md', embedded_images: [{ id: 'image' }] }], capabilities }),
     createDesign: async (_project, body) => { calls.push(['create', body]); return { design_id: 'new-design', revision: 1 }; },
     startGeneration: async (_project, _design, body) => { calls.push(['start', body]); return { task_id: 'new-task' }; },
@@ -345,7 +349,7 @@ test('explicit generate action submits selected text without a second consent an
   globalThis.document = { querySelector: () => root };
   t.after(() => { disposeRequirementsPolling(); globalThis.document = oldDocument; });
   const flush = () => new Promise(resolve => setImmediate(resolve));
-  await renderRequirements({ project, showPage, toast() {}, go() {}, requirementsApi: facade });
+  await renderRequirements({ assistantApi, project, showPage, toast() {}, go() {}, requirementsApi: facade });
   assert.equal(root.generate.disabled, true);
   assert.deepEqual(calls, []);
   root.listeners.change({ target: { dataset: { reqSource: 'prd' }, checked: true } });
@@ -375,14 +379,14 @@ test('explicit generate action submits selected text without a second consent an
   assert.equal(calls[3][1].allowModelImages, true);
   for (const [key, blocked, allowed] of [['active', true, false], ['model_available', false, true], ['accepting', false, true]]) {
     capabilities[key] = blocked;
-    await renderRequirements({ project, showPage, toast() {}, go() {}, requirementsApi: facade });
+    await renderRequirements({ assistantApi, project, showPage, toast() {}, go() {}, requirementsApi: facade });
     assert.equal(root.generate.disabled, true);
     root.listeners.click({ target: root.generate });
     await flush();
     assert.equal(calls.length, 4);
     capabilities[key] = allowed;
   }
-  await renderRequirements({ project, showPage, toast() {}, go() {}, requirementsApi: facade });
+  await renderRequirements({ assistantApi, project, showPage, toast() {}, go() {}, requirementsApi: facade });
   root.listeners.change({ target: { dataset: { reqQualityMode: '' }, checked: true } });
   await flush();
   assert.equal(root.generate.disabled, true); // Enhanced review still requires a selected scope.
@@ -399,6 +403,7 @@ async function requirementsHarness(t, projectId, overrides = {}, isCurrent = () 
   const design = { design_id: 'design-1', revision: 2, issues: [], candidates: { UI: [1, 2, 3].map(index => ({ candidate_id: `candidate-${index}`, case_type: 'UI', confirmation_status: 'PENDING', issues: [], content: { external_id: `UI-00${index}`, title: `业务场景 ${index}`, steps: [{ order: 1, action: '读取', expected: '符合来源', source_refs: [] }] } })), BACKEND: [] } };
   const calls = [];
   const api = {
+    ...workspaceFacade({ current_design_id: 'design-1', active_design_ids: ['design-1'] }),
     listSources: async () => ({ sources, capabilities }),
     listDesigns: async () => ({ designs: [design] }), getDesign: async () => design,
     createDesign: async (_project, body) => { calls.push({ kind: 'create', body }); return { design_id: 'design-1', revision: 2 }; },
@@ -419,7 +424,7 @@ async function requirementsHarness(t, projectId, overrides = {}, isCurrent = () 
   globalThis.document = { querySelector: () => root };
   t.after(() => { disposeRequirementsPolling(); globalThis.document = previousDocument; });
   const flush = () => new Promise(resolve => setImmediate(resolve));
-  const render = () => renderRequirements({ project, showPage, go() {}, toast() {}, requirementsApi: api, isCurrent });
+  const render = () => renderRequirements({ assistantApi, project, showPage, go() {}, toast() {}, requirementsApi: api, isCurrent });
   await render();
   return { calls, sources, design, capabilities, render,
     get html() { return html; }, get root() { return root; },
@@ -578,9 +583,9 @@ test('V2 delayed old-project render cannot bind handlers to the next project roo
   let root, releaseFirst, current = 'A';
   const delayed = new Promise(resolve => { releaseFirst = resolve; });
   const goCalls = [];
-  const render = id => renderRequirements({ project: { project_id: `v2-race-${id}`, name: id },
+  const render = id => renderRequirements({ assistantApi, project: { project_id: `v2-race-${id}`, name: id },
     isCurrent: () => current === id, toast() {}, go: path => goCalls.push(path),
-    requirementsApi: { listSources: async () => { if (id === 'A') await delayed; return { sources: [] }; } },
+    requirementsApi: { ...workspaceFacade(), listSources: async () => { if (id === 'A') await delayed; return { sources: [] }; } },
     showPage() {
       if (current !== id) return;
       root = { dataset: { reqProject: `v2-race-${id}` }, isConnected: true, listeners: {},

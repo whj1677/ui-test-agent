@@ -27,3 +27,16 @@ test('用户取消会终止本任务拥有的进程且不重启', async () => {
   assert.equal(result.termination, 'cancelled');
   assert.notEqual(result.exitCode, 0);
 });
+
+test('the grace deadline resolves even while termination is still pending', async t => {
+  let child;
+  t.after(() => child?.kill());
+  const result = await runOwnedProcess(process.execPath, [fixture, 'sleep'], {
+    timeoutMs:50, terminationGraceMs:30,
+    terminate(process) { child = process; return new Promise(() => {}); },
+  });
+  assert.equal(result.termination, 'timeout');
+  assert.equal(result.pid, child.pid);
+  assert.equal(result.exitObserved, false);
+  assert.equal(result.outputComplete, false);
+});

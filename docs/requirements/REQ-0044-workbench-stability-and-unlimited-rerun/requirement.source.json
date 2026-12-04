@@ -1,0 +1,332 @@
+{
+  "schema": "ai-engineering-context/requirement-source-v1",
+  "req_id": "REQ-0044",
+  "title": "工作台本机选档修复、不限条数复跑与全量稳定性治理",
+  "metadata": {
+    "requirement_status": "六阶段已通过工程测试与正式 4322 验收。双基线累计升级器和打包脚本已实现并通过工程验证，待用户确认。",
+    "governance_level": "G2",
+    "version": 3,
+    "last_updated": "2026-12-01"
+  },
+  "original_input": "用户反映：1) 读取本机 Word/Excel 老失败（日志实锤为选档弹窗被压在浏览器/IDE 后未点选，120s 触发超时误报为 Python 读取失败）；2) 已有脚本再复跑会卡住且只能选 20 条；3) 要求对工作台做一轮全量扫描并把发现的全部问题一并修复。用户已确认：全量收口本机弹窗与超时 + 复跑 7 类卡死根因 + 放开已有脚本复跑至不限固定条数（单父任务串行执行并带磁盘与回放预算）+ 6 项 P1 + 4 项 P2；本轮先在源码与正式 4322 验证完，暂不出 v2 补丁包。",
+  "user_requirements": [
+    {
+      "id": "UN-0044-01",
+      "status": "已确认",
+      "goal": "根治本机 Word/Excel 选档窗口被遮挡与超时误报，消除已有脚本复跑全链路卡死并放开 20 条上限至按项目全量可复跑脚本，同时一并收口全量扫描发现的 6 项 P1 与 4 项 P2 稳定性/性能缺陷。",
+      "constraints": "保持正式 4322 单入口规则与现有 fresh25-b 数据兼容；保持既有回放断言时长与关键单测契约；不自动 commit/push；本轮暂不制作 v2 补丁包；全轮验收 0 真实模型调用。",
+      "success_criteria": "本机选档窗前台可见不遮挡且选档/读取/取消超时明确区分；已有脚本支持超过 20 条及整项目单父任务串行复跑且不卡死、可随时可靠停止并带回放与磁盘预算保护；全部 P1/P2 与 5 组测试集通过。"
+    },
+    {
+      "id": "UN-0044-02",
+      "status": "已确认",
+      "goal": "以同一个 workspace-stability-v2 离线累计包升级 1118 原版或已安装 +native-ca.1 的工作台，覆盖 REQ-0042、REQ-0043 和 REQ-0044。",
+      "constraints": "覆盖指定 76 个运行文件，保留旧增量包兼容性和一键回退流程。不自动提交或推送。",
+      "success_criteria": "两个基线都能通过同一 ZIP 升级、校验、重复执行及回退。两个 Windows 可执行文件保持字节完整。"
+    }
+  ],
+  "confirmed_facts": [
+    "诊断日志证实 4 次本机 Word/Excel 失败均在 0.35s 到达 LOCAL_SELECTION_FORM_VISIBLE 后静置 120s 超时（REQUIREMENT_LOCAL_PYTHON_TIMEOUT），主因是 local-python-reader.cs 未置顶导致弹窗压在浏览器/IDE 后面且两阶段共用 120s 时钟；另证实 Agent 终端启动的 4322 运行于隔离桌面 WinSta0\\exebox-*，用户使用本机交互弹窗时应由用户交互桌面快捷方式启动 4322。",
+    "全量扫描定位 7 类复跑卡死机制：前端启动失败 phase=unknown 死锁、step-replay 无期限与 recorder.stop 监听器顺序死锁、两处 BACKEND 停止按钮误调 /batches/:id/cancel、reruns.mjs 每次调用全量 manager.console 重扫 SHA、Windows taskkill 无期限导致 STOP_UNCONFIRMED 锁死、普通批次/历史资产缺外层期限、终态双写吞错与关停排空遗漏原生准备态。",
+    "冻结复跑 20 条上限为前后两端硬校验（model_calls=0），且 /native-dsh/tasks、/reruns、/batches 受默认 16 KiB 请求体隐性截断。",
+    "v2 技术方案已完成两轮双模型务实评审（Codex gpt-6.2-astra/xhigh + Antigravity CLI Gemini 4 Neon/XHigh），全部阻塞项与既有单测契约已收口。",
+    "唯一正式 4322 源码实例（service-865f087e-90b5-4fe4-9648-ecc69cb9231a，保留原 fresh25-b 数据根指纹 b8914f6d...，真实用户项目 project-79a0af46 零改动）已完成全部 0 模型调用实机与真浏览器端到端验收。"
+  ],
+  "inferences_and_open_questions": [
+    "待用户人工确认本次全量治理验收结论，并决定是否需要后续制作 v2 增量补丁包及何时提交本地 git commit。",
+    "用户桌面交互式点选本机 Word/Excel 弹窗时，需由用户交互桌面快捷方式（WinSta0\\Default）启动 4322，避免在 Agent 隔离桌面（WinSta0\\exebox-*）中弹出不可见窗口。"
+  ],
+  "development_requirements": [
+    {
+      "id": "DR-0044-01",
+      "status": "已实现",
+      "requirement": "修复本机 Word/Excel 选档窗口置顶与三段独立超时：local-python-reader.cs 保持 TopMost=true（点浏览前后临时切换）并重编 .exe/.build.json；local-python-reader.mjs 改字节游标读完整 trace、拆 5 分钟选档 / 30 秒读取 / 3 秒取消超时，经 lease.reaping 移交后台收割推进工作区终态并覆盖 Excel 导入入口；同步修 C1 拖入 waiting 必结算与助手 >20 来源前置提示。",
+      "acceptance_criteria": "选档窗前台可见且浏览框不被遮挡；选档超时与读取超时文案与错误码分离；3 秒未确认退出后不并开第二窗，后台确认退出后自动解除 workspace 阻塞；drag-drop 刷新失败不卡死。",
+      "constraints": "兼容 mock reader 单测与正常提交后释放 lease 时序。"
+    },
+    {
+      "id": "DR-0044-02",
+      "status": "已实现",
+      "requirement": "建设预编译 Windows Job Supervisor（owned-process.exe，run/mutex 双模式）并根治停止、回执、轮询与关停竞态：修 process-control.mjs 并行停止计时与崩溃恢复；NativeDshManager.stop 先 abort 再写盘；修两处 /batches/:id/cancel 为 /stop 与 4 处页面轮询退避清理；修冻结复跑与普通批次启动失败锁死及只读回执对账（预览改 preview_request_id）；修终态原子写盘、service-shutdown 原生排空与 C4 批次取消零新启动。",
+      "acceptance_criteria": "停止请求写盘失败仍中止子进程且下一条零启动；owned-process.exe 透传 stdin/stdout/stderr 与根退出码并清零孤儿进程；两处 BACKEND 停止按钮返回 200；启动拒绝解锁、超时可按原 request_id 对账。",
+      "constraints": "不使用运行时 PowerShell Add-Type；旧无包装记录保持保守 STOP_UNCONFIRMED。"
+    },
+    {
+      "id": "DR-0044-03",
+      "status": "已实现",
+      "requirement": "确立 businessVerdictSettled 边界并落地可取消回放子进程与磁盘预算：先完成快照/账号/人工断言业务判定再跑可选 step-replay-worker.mjs（修复 recorder.stop 监听器死锁、120s 预估跳过、150s 总期限、64 MiB 停录）；ContinuousRecording/window-recorder 内置 192 MiB 自停；父进程起跑前查 1 GiB+256 MiB、运行中每 1 秒查单条总增量 256 MiB 与 1 GiB 卷余量；历史资产 executor 补父期限与 10 秒 FINALIZING。",
+      "acceptance_criteria": "回放超时/取消保留原 PASSED/FAILED 业务结论并记证据 INCOMPLETE；既有失败断言 >=1.75s 与 3s 章节跳转测试通过；低磁盘/超量触发有序降级或停止。",
+      "constraints": "保留单步 1.2s/1.8s 画面停留时间与 collectArtifacts 符号链接校验。"
+    },
+    {
+      "id": "DR-0044-04",
+      "status": "已实现",
+      "requirement": "放开已有冻结脚本复跑 20 条上限至按项目全量单父任务串行执行：路由放宽至 8 MiB（原生生成 256 KiB）并支持 scope:'project'；重构 reruns.mjs 去掉全量 manager.console 重扫并按 (projectId, environmentId, accountId) 去重预检 + 8 路并发哈希；落地零读盘内存进度接口 GET /native-dsh/tasks/:id?view=progress（保留 manual_checks 与终态回退）并将前端轮询切换至轻量接口，优化 projectResults 为 O(N)。",
+      "acceptance_criteria": "支持 1/20/21/500+ 条与 scope:'project' 预检及单父任务串行运行；console?view=summary 篡改检测单测保持通过；运行中人工核对操作按钮完整可用；500 条共用账号预检不重复探活。",
+      "constraints": "保留单执行槽、model_calls=0 与每条起跑前 O(1) 来源重验。"
+    },
+    {
+      "id": "DR-0044-05",
+      "status": "已实现",
+      "requirement": "收口剩余 4 项 P1（C2/C3/C5/C6）与全部 4 项 P2（D1–D4）：C2 手动回滚先落 ROLLING_BACK 且坚持两阶段零写入预检；C3 抽出 service-activity.mjs 统一忙闲判定；C5 DSH 轮询加 5 分钟无进度超时（豁免审批/受控执行/人工检查）+ 总期限 + 独立 15s 取消超时；C6 host-lock.mjs 接入 owned-process.exe mutex（处理 AbandonedMutexException）；D1 Range 流式校验 + racy-clean 缓存；D2 终态刷新顶栏（不覆写复跑卡）+ 单遍分组；D3 下载通知 500ms 超时且弹窗时跳过；D4 completions Map 容量淘汰 64。",
+      "acceptance_criteria": "全部 P1/P2 专项单测与既有契约测试（incremental-upgrade、media、workbench-window、runtime-reliability、project-workflow-view）全通过。",
+      "constraints": "media.test.mjs Range 单测改为直调处理函数，避免另起端口。"
+    },
+    {
+      "id": "DR-0044-06",
+      "status": "已实现",
+      "requirement": "支持重复传入 --baseline 生成工作台累计补丁，在两个受支持基线上安装或替换 76 个运行文件，并恢复原安装的文件与清单。",
+      "acceptance_criteria": "按清单验证旧字节，按 SHA-256 和大小验证 ZIP 中的二进制及其他目标文件，篡改包在写盘前拒绝，内容相同的文件保留校验记录且不重写。",
+      "constraints": "ZIP 不含 runtime 或 node_modules，保留 office-docx-read-v1 和 workspace-native-assistant-v1 行为。"
+    }
+  ],
+  "design_decisions": [
+    {
+      "id": "DD-0044-01",
+      "dr_ids": ["DR-0044-01"],
+      "status": "已确认",
+      "summary": "选档窗常驻 TopMost（点浏览临时关闭）+ 字节游标 Trace + lease.reaping 显式移交后台收割协程",
+      "rationale": "同时解决弹窗被浏览器与拖拽资源管理器遮挡，且在 3 秒取消回执、mock 单测与工作区提交原子性之间无冲突。"
+    },
+    {
+      "id": "DD-0044-02",
+      "dr_ids": ["DR-0044-02", "DR-0044-05"],
+      "status": "已确认",
+      "summary": "预编译单一 C# Helper（owned-process.exe，run/mutex 双模式）+ Win32 Stop Event + --meta 旁路文件",
+      "rationale": "规避 PowerShell Add-Type 企业拦截与 Job 句柄短命缺陷，零污染透传子进程 stdio 并可靠捕获 AbandonedMutexException。"
+    },
+    {
+      "id": "DD-0044-03",
+      "dr_ids": ["DR-0044-03"],
+      "status": "已确认",
+      "summary": "businessVerdictSettled 边界 + step-replay-worker 独立子进程 + 生产者内自检叠加父进程 1 秒磁盘与目录总量熔断",
+      "rationale": "确保可选证据回放既可彻底强杀又不覆写已确定的业务结论，同时弥补无跨进程中途停录通道的缺口。"
+    },
+    {
+      "id": "DD-0044-04",
+      "dr_ids": ["DR-0044-04"],
+      "status": "已确认",
+      "summary": "固定 8 MiB + scope:'project' + 预检去重 + 保留 summary 校验并将高频轮询迁移至内存 ?view=progress",
+      "rationale": "以最小复杂度支持任意规模项目复跑且兼容 native-dsh-console 篡改检测与人工核对 UI 契约。"
+    },
+    {
+      "id": "DD-0044-05",
+      "dr_ids": ["DR-0044-05"],
+      "status": "已确认",
+      "summary": "C2 两阶段 ROLLING_BACK 预检 + D1 racy-clean 缓存 + D3 500ms 弹窗跳过通知 + D4 64 容量淘汰",
+      "rationale": "全部 P1/P2 修复与既有单元测试契约（零写入回滚、瞬时覆写 409、确定性下载通知与即时 completions 读取）零冲突。"
+    },
+    {
+      "id": "DD-0044-06",
+      "dr_ids": ["DR-0044-06"],
+      "status": "已确认",
+      "summary": "每个文件只打包一份目标字节，变体以旧 SHA-256 或空值匹配基线，复用原有事务日志与回滚。",
+      "rationale": "同时支持缺失文件、二进制替换和已匹配目标的文件，旧包继续使用原文本补丁。"
+    }
+  ],
+  "interfaces_and_data_flow": [
+    "GET /api/case-library/projects/:id/native-dsh/tasks/:taskId?view=progress（内存态轻量进度含待确认 manual_check 与终态回退）",
+    "GET /api/case-library/projects/:id/native-dsh/requests/:requestId 与 GET .../batches/requests/:requestId（只读启动回执对账，含 STARTING/FOUND/NOT_FOUND）",
+    "POST .../native-dsh/reruns/preflight、POST .../native-dsh/reruns、POST .../batches/preflight、POST .../batches 放宽至 8 MiB 并支持 scope:'project' 与 preview_request_id；POST .../native-dsh/tasks 放宽至 256 KiB",
+    "frontend backend.js / app.js 统一调用 POST /api/case-library/projects/:id/batches/:batchId/stop",
+    "owned-process.exe run --stop-event <name> --meta <path> -- <cmd...> / owned-process.exe mutex --name <name>"
+  ],
+  "module_document_impact": [
+    "新增：workbench/server/windows/owned-process.{cs,exe,build.json,mjs}、workbench/scripts/build-owned-process.mjs、workbench/server/build/{step-replay-worker.mjs,evidence-budget.mjs}、workbench/server/{service-activity.mjs,request-receipts.mjs,track-completion.mjs}、workbench/web-v2/record-polling.js、workbench/tests/{owned-process.test.mjs,evidence-budget.test.mjs,service-activity.test.mjs,fixtures/local-reader-process.mjs}",
+    "修改：harness-probe/src/process-control.mjs 及 workbench/{server,web-v2,scripts,tests} 相关文件（详见方案 v2 清单）"
+  ],
+  "risks_and_rollback": [
+    "风险 1：重编 local-python-reader.exe 与新增 owned-process.exe 依赖本机 .NET Framework64 v4.0.30319 csc.exe -> 已完成重编并核验产物（owned-process.exe 10,752 B，local-python-reader.exe 28,672 B）；后续若制作便携包或 v2 补丁包需同步将 owned-process.exe/.build.json 纳入清单。",
+    "风险 2：本机交互桌面隔离（WinSta0\\exebox-*）会导致 Agent 终端拉起的 4322 所弹 WinForms 选档窗不可见 -> 已实测同桌面 Win32 TopMost 样式正常（visible=True, ws_ex_topmost=True），用户日常使用应经桌面快捷方式在交互桌面启动 4322。",
+    "回滚：全量改动增量兼容现有 fresh25-b 数据结构，未自动 commit，可直接按 git 回退任意文件。"
+  ],
+  "tasks": [
+    {
+      "id": "TK-0044-01",
+      "dr_ids": ["DR-0044-01", "DR-0044-02"],
+      "dd_ids": ["DD-0044-01", "DD-0044-02"],
+      "status": "已实现",
+      "task": "实现并编译 owned-process.exe，完成 Track A（local-python-reader.cs 置顶重编、三段超时、字节游标 trace、lease.reaping 移交覆盖 Excel 导入）与 C1 拖入等待修复及助手 >20 来源提示。",
+      "verification_ids": ["VT-0044-01"]
+    },
+    {
+      "id": "TK-0044-02",
+      "dr_ids": ["DR-0044-02"],
+      "dd_ids": ["DD-0044-02"],
+      "status": "已实现",
+      "task": "落地 Track B 核心停止、回执对账与轮询修复（process-control 接入 owned-process、NativeDshManager 先 abort 后写盘、修复两处 /cancel URL 与 4 处轮询退避、启动失败解锁与只读回执接口、终态原子落盘、关停排空与 C4 批次取消零启动）。",
+      "verification_ids": ["VT-0044-02", "VT-0044-03"]
+    },
+    {
+      "id": "TK-0044-03",
+      "dr_ids": ["DR-0044-03"],
+      "dd_ids": ["DD-0044-03"],
+      "status": "已实现",
+      "task": "落地业务结论与可选回放解耦（businessVerdictSettled、step-replay-worker.mjs、recorder.stop 死锁修复、evidence-budget.mjs 生产者自检与父进程磁盘/总量熔断、历史资产父期限与 10s FINALIZING）。",
+      "verification_ids": ["VT-0044-02"]
+    },
+    {
+      "id": "TK-0044-04",
+      "dr_ids": ["DR-0044-04"],
+      "dd_ids": ["DD-0044-04"],
+      "status": "已实现",
+      "task": "放开冻结复跑 20 条上限（8 MiB + scope:'project' + 256 KiB 原生生成），消除 reruns.mjs 全项目重扫并实现预检去重、8 路并发哈希、内存 ?view=progress 与 O(N) projectResults。",
+      "verification_ids": ["VT-0044-03"]
+    },
+    {
+      "id": "TK-0044-05",
+      "dr_ids": ["DR-0044-05"],
+      "dd_ids": ["DD-0044-05"],
+      "status": "已实现",
+      "task": "完成剩余 P1（C2/C3/C5/C6）与全部 P2（D1–D4）修复，跑通全量单元/集成测试并在唯一正式 4322 工作台完成 0 模型调用实机与真浏览器端到端验收。",
+      "verification_ids": ["VT-0044-04", "VT-0044-05"]
+    },
+    {
+      "id": "TK-0044-06",
+      "dr_ids": ["DR-0044-06"],
+      "dd_ids": ["DD-0044-06"],
+      "status": "已实现",
+      "task": "扩展离线升级器和打包脚本，更新升级说明，补齐二进制、双基线和篡改回归测试。",
+      "verification_ids": ["VT-0044-06"]
+    }
+  ],
+  "verification_items": [
+    {
+      "id": "VT-0044-01",
+      "dr_ids": ["DR-0044-01"],
+      "confirmation_status": "人工待确认",
+      "execution_status": "通过",
+      "item": "Track A + C1 单元测试（选档 5 分钟与读取 30 秒超时分离、>100 行 trace 不丢 SELECTION_COMPLETE、3 秒 STOP_UNCONFIRMED 后台收割更新 workspace 终态并拦截 Excel 导入与需求页、拖入刷新失败仍结算 waiting、助手 >20 来源提示）。",
+      "evidence_standard": "node --test 退出码 0 及通过统计。",
+      "current_evidence": {
+        "command": "node --test workbench/tests/owned-process.test.mjs workbench/tests/local-python-reader.test.mjs workbench/tests/requirements-local-python.test.mjs workbench/tests/requirements-local-reads.test.mjs workbench/tests/workspace-frontend-sync.test.mjs workbench/tests/case-upload-snapshot.test.mjs workbench/tests/case-assistant-view.test.mjs",
+        "exit_code": 0, "test_count": 93, "failure_count": 0, "skipped_count": 0,
+        "log_path": "docs/requirements/REQ-0044-workbench-stability-and-unlimited-rerun/VT-0044-01.txt"
+      }
+    },
+    {
+      "id": "VT-0044-02",
+      "dr_ids": ["DR-0044-02", "DR-0044-03"],
+      "confirmation_status": "人工待确认",
+      "execution_status": "通过",
+      "item": "Windows 进程树托管、停止确认、回放子进程与磁盘预算测试（owned-process.exe 透传 stdio 与退出码/清零孤儿/Stop Event、step-replay recorder.stop 修复与 120s 跳过、回放超时取消保业务结论、>=1.75s 与 3s 章节既有测试、64/192/256 MiB 与 1 GiB 故障注入、历史资产父期限与 10s FINALIZING）。",
+      "evidence_standard": "node --test 退出码 0 及通过统计。",
+      "current_evidence": "Phase 2 扩展回归 348/348（见 TK-0044-02-tests.txt）+ 定向复验 71/71；Phase 3（evidence-budget / step-replay-browser.integration / native-dsh-evidence / native-dsh-executor / native-dsh-reruns / window-recorder / executor / candidate-trials / batches）129/129，全部退出码 0、0 失败、0 跳过。"
+    },
+    {
+      "id": "VT-0044-03",
+      "dr_ids": ["DR-0044-02", "DR-0044-04"],
+      "confirmation_status": "人工待确认",
+      "execution_status": "通过",
+      "item": "不限条数复跑、回执对账、停止 URL 与 C4 测试（1/20/21/500+ 条与 scope:'project'、>16 KiB 至 8 MiB / 256 KiB 请求体边界、预检账号环境去重、单条开跑零全量 console 扫描、console?view=summary 篡改仍报 SOURCE_FILE_MISMATCH、?view=progress 含 manual_checks、启动拒绝解锁与超时回执、Native stop 写盘失败仍中止、batches 取消零新启动、两处 BACKEND 停止调 /stop 与轮询退避）。",
+      "evidence_standard": "node --test 退出码 0 及通过统计。",
+      "current_evidence": "Phase 2 扩展回归 348/348（见 TK-0044-02-tests.txt）；Phase 4（native-dsh-reruns / native-dsh-console / native-dsh-manager / native-evidence-view / project-test-progress / batch-view / batches / manual-checks / execution-ux / backend-view）244/244，含 501 条单父任务串行与 8 MiB / 256 KiB +1B 边界校验，退出码 0、0 失败、0 跳过。"
+    },
+    {
+      "id": "VT-0044-04",
+      "dr_ids": ["DR-0044-05"],
+      "confirmation_status": "人工待确认",
+      "execution_status": "通过",
+      "item": "C2/C3/C5/C6 与 D1–D4 回归测试（ROLLING_BACK 重试与篡改零写入、service-activity 统一忙闲、DSH 5 分钟无进度超时与人工/受控执行豁免及 15s 独立取消超时、host-lock mutex AbandonedMutexException 恢复、Range 流式 + 小文件即时篡改 409、终态刷新不覆写复跑卡、弹窗下下载关闭不卡死、completions 64 容量淘汰）。",
+      "evidence_standard": "node --test 退出码 0 及通过统计（media.test.mjs 改直调处理函数不另起端口）。",
+      "current_evidence": "Phase 5 宿主机直跑 10 个测试文件（incremental-upgrade / service-activity / native-dsh-client / native-dsh-host-lock / media / project-workflow-view / workbench-window / runtime-reliability / native-dsh-manager / service-restart）173/173，退出码 0、0 失败、0 跳过。"
+    },
+    {
+      "id": "VT-0044-05",
+      "dr_ids": ["DR-0044-01", "DR-0044-02", "DR-0044-03", "DR-0044-04", "DR-0044-05"],
+      "confirmation_status": "人工待确认",
+      "execution_status": "通过",
+      "item": "唯一正式 4322 工作台实机与真浏览器端到端验收（0 模型调用）：真实打开本机 Word/Excel 选档窗核验置顶与取消释锁；隔离项目可控冻结脚本验证单条、>20 条（25 条）与整项目（scope:'project'）复跑、证据子阶段、切页恢复、终态解锁顶栏与主动停止；两处 BACKEND 入口实测停止（HTTP 200 /stop 与 C4 零新启动）；视频 HTTP 206 Range 播放与 verify-official-workbench 忙闲校验。",
+      "evidence_standard": "4322 /api/health 指纹、真浏览器核验记录与关键截图，保留原 fresh25-b 数据与用户真实项目零改动。",
+      "current_evidence": "正式 4322（service-865f087e，原 fresh25-b 指纹 b8914f6d...，真实项目 project-79a0af46 零改动 revision=1/cases=0）在隔离项目 project-58c194a0 完成全量 0 模型验收：① 本机选档窗同桌面 Win32 实测 visible=True/ws_ex_topmost=True，读取期间 verify-official-workbench 报 busy=true([preparing,requirements.document_reads])，取消后 CANCELLED/FREE/busy=false；② 单条复跑 native-fb1b3065 COMPLETED(1/1 PASSED/COMPLETE/model_calls=0/receipt=FOUND) 且视频 HTTP 206 Range 两次通过；③ 25 条整项目（scope:'project'）复跑 native-db1b7d9f COMPLETED(25/25 PASSED/COMPLETE/model_calls=0/371s)，运行中 busy=true([native_dsh.active_task_id])，跨 /batches 切页恢复、终态自动解锁（D2）及真浏览器 <video> HTTP 206 播放（D1）全部通过；④ 前端 3 条复跑主动停止 native-0b8c526c POST /stop HTTP 202 -> CANCELLED；⑤ 两处后端停止按钮（#backend-cancel-batch / #stop-backend-batch，batch-598938fe 与 batch-4dd83a94）均发送 POST /batches/:id/stop HTTP 200 -> CANCELLED 且 BE-STOP-002 保持 NOT_RUN/BATCH_CANCELLED；⑥ 收尾 verify-official-workbench.mjs exit 0（active=false, busy=false, confirmable=true）。"
+    },
+    {
+      "id": "VT-0044-06",
+      "dr_ids": ["DR-0044-06"],
+      "confirmation_status": "用户已确认计划",
+      "execution_status": "通过",
+      "item": "原包回归、可执行文件安装与原子回退、同一 ZIP 双基线安装与回退，以及篡改拒绝。",
+      "evidence_standard": "定向测试零失败零跳过，打包脚本编译通过，从两个基线的程序文件副本验证全量 ZIP 内容和回退后的字节。",
+      "current_evidence": {
+        "command": "node --test workbench/tests/incremental-upgrade.test.mjs",
+        "exit_code": 0,
+        "test_count": 17,
+        "failure_count": 0,
+        "skipped_count": 0,
+        "log_path": "docs/requirements/REQ-0044-workbench-stability-and-unlimited-rerun/VT-0044-06.txt"
+      }
+    }
+  ],
+  "verification_environment": {
+    "working_directory": "d:\\01_项目\\ui-test-agent",
+    "commands": [
+      "node workbench/scripts/build-owned-process.mjs && node workbench/scripts/build-local-python-reader.mjs",
+      "node --test（VT-0044-01 93/93、Phase 2 348/348+71/71、VT-0044-02 129/129、VT-0044-03 244/244、VT-0044-04 173/173，全部 0 失败 0 跳过）",
+      "workbench/scripts/start-workbench.ps1 -EnableModel -ConfigPath $env:LOCALAPPDATA\\ui-test-agent\\runtime\\config\\start-workbench.json（于唯一正式入口 http://127.0.0.1:4322/workspace/ 完成 0 模型调用实机与真浏览器验收）"
+    ],
+    "environment": [
+      "Windows x64, Node.js v26.13.1, .NET Framework64 v4.0.30319 csc.exe, 唯一正式工作台 http://127.0.0.1:4322/workspace/ (service-865f087e-90b5-4fe4-9648-ecc69cb9231a)"
+    ],
+    "conclusion": [
+      "Phase 1–5 全部自动化单元与集成测试通过（93/93、348/348+71/71、129/129、244/244、173/173，全部 0 失败 0 跳过）。",
+      "Phase 6（VT-0044-05）在唯一正式 4322 工作台（service-865f087e）零真实模型调用下全量通过：本机选档窗 TopMost 与取消释锁、25 条（>20）及 scope:'project' 冻结脚本串行复跑 25/25 全部 PASSED 且证据 COMPLETE、切页恢复、终态解锁与主动停止、两处 BACKEND 停止按钮（#backend-cancel-batch / #stop-backend-batch）HTTP 200 /stop 且下一条零启动、视频 HTTP 206 Range 播放及 verify-official-workbench.mjs 忙闲校验全部通过。",
+      "累计升级包（artifacts/UITestAgent-Patch-WorkbenchUpgrade.zip，593,669 B，80 文件，SHA-256 939a4c2e...）通过 17/17 单测及 1118 原版/+native-ca.1 双基线克隆升级、幂等与逐字节回退演练；并在本机真实安装副本（C:\\Users\\demo-user\\AppData\\Local\\UITestAgent\\program）成功升级至 0.1.1-native.20261118.assistant-transfer+native-ca.1+stability.2，全目录 54,683 文件 verify-portable.mjs 通过。",
+      "升级后本机安装版 4322（service-1b6c26aa，原生 DSH 0.2.0-rc.2 RUNNING）全量功能实测通过：项目环境与 28 条用例导入/JSON+XLSX 导出、本机选档弹窗忙闲检测与取消释锁、原生 DSH AI 用例助手真实生成 2 条 UI 用例/Excel 导出/转入用例库及 ?view=legacy 单例继承、测试报告生成预览（BE-PATCH-001 PASSED）、两处后端停止按钮（HTTP 200 /stop 且 BE-PATCH-002 未开始）、25 条整项目复跑启动/切页恢复/推进至 4/25 后停止并解锁（D2）、视频 HTTP 206 播放（D1）及诊断导出全部通过。"
+    ]
+  },
+  "trace_current": [
+    { "un_id": "UN-0044-01", "dr_id": "DR-0044-01", "dd_id": "DD-0044-01", "tk_id": "TK-0044-01", "vt_id": "VT-0044-01", "status": "已实现，工程测试与正式 4322 验收通过（待人工确认）" },
+    { "un_id": "UN-0044-01", "dr_id": "DR-0044-02", "dd_id": "DD-0044-02", "tk_id": "TK-0044-02", "vt_id": "VT-0044-02", "status": "已实现，工程测试与正式 4322 验收通过（待人工确认）" },
+    { "un_id": "UN-0044-01", "dr_id": "DR-0044-03", "dd_id": "DD-0044-03", "tk_id": "TK-0044-03", "vt_id": "VT-0044-02", "status": "已实现，工程测试与正式 4322 验收通过（待人工确认）" },
+    { "un_id": "UN-0044-01", "dr_id": "DR-0044-04", "dd_id": "DD-0044-04", "tk_id": "TK-0044-04", "vt_id": "VT-0044-03", "status": "已实现，工程测试与正式 4322 验收通过（待人工确认）" },
+    { "un_id": "UN-0044-01", "dr_id": "DR-0044-05", "dd_id": "DD-0044-05", "tk_id": "TK-0044-05", "vt_id": "VT-0044-04", "status": "已实现，工程测试通过（待人工确认）" },
+    { "un_id": "UN-0044-01", "dr_id": "DR-0044-05", "dd_id": "DD-0044-05", "tk_id": "TK-0044-05", "vt_id": "VT-0044-05", "status": "已实现，唯一正式 4322 零模型验收通过（待人工确认）" },
+    { "un_id": "UN-0044-02", "dr_id": "DR-0044-06", "dd_id": "DD-0044-06", "tk_id": "TK-0044-06", "vt_id": "VT-0044-06", "status": "已实现，双基线离线升级工程验证通过" }
+  ],
+  "trace_history": [
+    {
+      "version": 1,
+      "link": "无",
+      "status": "已归档",
+      "notes": "完成全量扫描、两轮双模型评审收敛方案 v2、开发计划与测试集设计，并落地第一、二阶段实现与测试"
+    },
+    {
+      "version": 2,
+      "link": "无",
+      "status": "待人工确认",
+      "notes": "完成全部六阶段实现、全量单元/集成测试与唯一正式 4322 工作台 0 模型调用实机/真浏览器验收"
+    }
+  ],
+  "open_questions": [
+    "待用户人工确认全量修复与 4322 验收结论。"
+  ],
+  "prohibited_implementation": [
+    "不得另起端口或影子工作台替代 4322，不得自动 commit/push。"
+  ],
+  "changes": [
+    {
+      "date": "2026-12-01",
+      "version": 1,
+      "type": "新建",
+      "description": "基于全量扫描与两轮双模型务实评审创建 REQ-0044，定稿本机选档修复、复跑 7 类卡死与不限条数治理及 6 项 P1 / 4 项 P2 方案与测试集。",
+      "impact": "本机选档 helper、复跑/批次/证据与回放、原生 DSH 轮询与锁、媒体 Range、窗口下载及前端工作台视图",
+      "confirmed_by": "用户已确认全量修复范围与不限条数策略"
+    },
+    {
+      "date": "2026-12-01",
+      "version": 2,
+      "type": "验收更新",
+      "description": "完成全部 6 阶段实现与验证（Phase 1–5 工程测试全通过；Phase 6 唯一正式 4322 源码实例 service-865f087e 完成 0 模型调用实机与真浏览器验收，含 25/25 整项目冻结复跑、两处后端停止按钮、主动停止、视频 206 播放、本机选档窗 TopMost/取消释锁及忙闲识别）。",
+      "impact": "全量稳定运行，保留原 fresh25-b 数据根与用户真实项目零改动，未自动提交、本轮未制 v2 补丁包",
+      "confirmed_by": "工程与 4322 自动化/真浏览器验收完成，待用户人工确认"
+    },
+    {
+      "date": "2026-12-01",
+      "version": 3,
+      "type": "实现与验证",
+      "description": "支持双基线 workspace-stability-v2 离线累计升级及回退。",
+      "impact": "workbench/scripts/incremental-upgrade.mjs、package-workspace-upgrade.py、升级说明与升级器测试。",
+      "confirmed_by": "用户明确指定实施范围，工程验证通过。"
+    }
+  ]
+}

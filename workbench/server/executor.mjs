@@ -101,6 +101,18 @@ function capture(stream, chunks) {
   });
 }
 
+function executionDeadlineMs(asset) {
+  const count = asset.execution?.test_count ?? asset.configuration.summary.test_count;
+  return count > 0 ? count * asset.configuration.summary.timeout_ms + 60_000 : 10 * 60_000;
+}
+
+async function within(promise, ms, fallback) {
+  let timer;
+  try {
+    return await Promise.race([promise, new Promise(resolve => { timer = setTimeout(resolve, ms, fallback); })]);
+  } finally { clearTimeout(timer); }
+}
+
 export class WorkbenchRunManager extends EventEmitter {
   constructor(options) {
     super();
@@ -109,6 +121,10 @@ export class WorkbenchRunManager extends EventEmitter {
     this.spawnProcess = options.spawnProcess || spawn;
     this.killTree = options.killTree || defaultKillTree;
     this.verifySite = options.verifySite || defaultSiteVerifier;
+    this.deadlineMs = options.deadlineMs;
+    this.finalizeTimeoutMs = options.finalizeTimeoutMs ?? 10_000;
+    this.exitConfirmationMs = options.exitConfirmationMs ?? 3000;
+    this.removeRuntime = options.removeRuntime ?? (directory => fs.rm(directory, { recursive: true, force: true }));
     this.startFixture = options.startFixture || startFixtureServer;
     this.browserExecutable = options.browserExecutable || process.env.DSH_PROBE_BROWSER_EXECUTABLE || null;
     this.now = options.now || (() => new Date());
@@ -219,7 +235,7 @@ export class WorkbenchRunManager extends EventEmitter {
       capture(child.stdout, stdout);
       capture(child.stderr, stderr);
       this.active = { runId, child, stopRequested: false, phase: 'EXECUTING' };
-      const completion = this.finishOnChild(runId, child, { source, runtimeScript, runtimeRoot, fixtureServer, reportFile, consoleFile, stdout, stderr });
+      const completion = this.finishOnChild(runId, child, { source, runtimeScript, runtimeRoot, fixtureServer, reportFile, consoleFile, stdout, stderr, deadlineMs: this.deadlineMs ?? executionDeadlineMs(asset) });
       this.completions.set(runId, completion);
       void completion.catch(error => this.recordStorageFault(error, 'run_finalization'));
       void completion.finally(() => this.completions.delete(runId)).catch(() => {});
@@ -239,13 +255,10 @@ export class WorkbenchRunManager extends EventEmitter {
       // After spawn the completion owns evidence and cleanup, including failed starts.
       // Removing the runtime here could make its final hash check read deleted bytes.
       const completionOwnsCleanup = run?.run_id && this.completions.has(run.run_id);
-      if (!completionOwnsCleanup) {
-        await fixtureServer?.close().catch(() => {});
-        if (runtimeRoot) await fs.rm(runtimeRoot, { recursive: true, force: true }).catch(() => {});
-      }
+      const cleanup = completionOwnsCleanup ? [] : await this.cleanupRun({ fixtureServer, runtimeRoot });
       if (run?.run_id && !completionOwnsCleanup) {
         await this.store.updateRun(run.run_id, (current) => ({
-          ...current, finished_at: this.now().toISOString(), execution_status: 'START_FAILED',
+          ...current, ...(cleanup.length && { cleanup }), finished_at: this.now().toISOString(), execution_status: 'START_FAILED',
           process: { ...current.process, state: 'START_FAILED' }, evidence_status: 'INCOMPLETE',
           error: { code: error.message.split(':')[0], message: stripAnsi(error.message) },
         })).catch(writeError => this.recordStorageFault(writeError, 'persist_start_failure'));
@@ -256,68 +269,99 @@ export class WorkbenchRunManager extends EventEmitter {
     }
   }
 
-  finishOnChild(runId, child, context) {
-    return new Promise((resolve, reject) => {
-      let settled = false;
-      const finish = async (exitCode, signal, startError) => {
-        if (settled) return;
-        settled = true;
-        const owned = this.active?.runId === runId ? this.active : null;
-        const stopped = Boolean(owned?.stopRequested);
-        if (owned) owned.phase = 'FINALIZING';
-        let result, failure;
-        try {
-        const consoleBytes = Buffer.concat([
-          ...context.stdout, Buffer.from('\n--- stderr ---\n'), ...context.stderr,
-        ]);
-        await fs.writeFile(context.consoleFile, consoleBytes);
-        let sourceAfter = null;
-        let runtimeAfter = null;
-        let integrityError = null;
-        try {
-          sourceAfter = await sha256File(context.source);
-          runtimeAfter = await sha256File(context.runtimeScript);
-          const current = await this.store.getRun(runId);
-          if (sourceAfter !== current.integrity.expected_sha256 || runtimeAfter !== current.integrity.expected_sha256) {
-            integrityError = 'SCRIPT_HASH_CHANGED';
-          }
-        } catch {
-          integrityError = 'SCRIPT_HASH_CHECK_FAILED';
-        }
-        const currentBeforeAnalysis = await this.store.getRun(runId);
-        const terminalStatus = integrityError ? 'INTEGRITY_FAILED' : stopped ? 'CANCELLED' : startError ? 'PROCESS_ERROR' : 'PROCESS_ENDED';
-        const analysis = await analyzeRunArtifacts({
-          runRoot: this.store.runDirectory(runId), reportFile: context.reportFile,
-          registeredSteps: currentBeforeAnalysis.steps.map(({ step_id, action, expected }) => ({ step_id, action, expected })),
-          exitCode: Number.isInteger(exitCode) ? exitCode : null, executionStatus: terminalStatus,
-        });
-        const next = await this.store.updateRun(runId, (current) => ({
-          ...current,
-          finished_at: this.now().toISOString(),
-          execution_status: terminalStatus,
-          report_status: analysis.report_status,
-          test_status: analysis.test_status,
-          evidence_status: analysis.evidence_status,
-          process: { pid: null, state: 'ENDED', exit_code: Number.isInteger(exitCode) ? exitCode : null, signal: signal || null },
-          integrity: { ...current.integrity, source_after_sha256: sourceAfter, runtime_after_sha256: runtimeAfter },
-          steps: analysis.steps, media: analysis.media, summary: analysis.summary,
-          error: integrityError
-            ? { code: integrityError, message: '批准脚本来源或本次运行副本的结束哈希不一致。' }
-            : startError ? { code: 'PROCESS_START_FAILED', message: stripAnsi(startError.message) } : analysis.error,
-        }));
-        this.emit('changed', runId);
-        result = next;
-        } catch (error) { failure = error; }
-        finally {
-          await context.fixtureServer?.close().catch(error => this.recordStorageFault(error, 'fixture_cleanup'));
-          await fs.rm(context.runtimeRoot, { recursive: true, force: true }).catch(error => this.recordStorageFault(error, 'runtime_cleanup'));
-          if (this.active?.runId === runId) this.active = null;
-        }
-        if (failure) reject(failure); else resolve(result);
-      };
-      child.once('error', (error) => finish(null, null, error));
-      child.once('exit', (code, signal) => finish(code, signal, null));
+  async finishOnChild(runId, child, context) {
+    const owned = this.active;
+    const exit = new Promise(resolve => {
+      child.once('exit', (exitCode, signal) => resolve({ exitCode, signal }));
+      child.once('error', startError => { if (!child.pid) resolve({ startError }); });
     });
+    let ended = await within(exit, context.deadlineMs, null);
+    if (!ended) {
+      owned.timedOut = true;
+      if (!owned.stopSignalSent && child.pid) {
+        this.killTree(child.pid).catch(error => { owned.stopError = error.message; });
+      }
+      ended = await within(exit, this.exitConfirmationMs, null);
+    }
+    if (ended) return this.finalizeRun(owned, context, ended);
+    owned.phase = 'STOP_UNCONFIRMED';
+    const pending = await this.store.updateRun(runId, run => ({ ...run, execution_status: 'STOP_UNCONFIRMED',
+      process: { ...run.process, state: 'STOP_UNCONFIRMED' }, error: { code: 'STOP_UNCONFIRMED', message: owned.stopError } }));
+    this.emit('changed', runId);
+    // Keep ownership until the original child actually signals exit.
+    void exit.then(event => this.finalizeRun(owned, context, event)).catch(error => this.recordStorageFault(error, 'run_finalization'));
+    return pending;
+  }
+
+  async finalizeRun(owned, context, ended) {
+    const { runId } = owned;
+    owned.phase = 'FINALIZING';
+    let cleanup;
+    try {
+      const result = await this.analyzeEndedRun(owned, context, ended)
+        .finally(async () => { cleanup = await this.cleanupRun(context); });
+      return await this.store.updateRun(runId, run => ({ ...run, ...result, ...(cleanup.length && { cleanup }) }));
+    } finally {
+      this.active = null;
+      this.emit('changed', runId);
+    }
+  }
+
+  async analyzeEndedRun(owned, context, { exitCode, signal, startError }) {
+    const { runId } = owned;
+    const current = await this.store.updateRun(runId, run => ({ ...run, execution_status: 'FINALIZING', process: { ...run.process, state: 'ENDED' } }));
+    this.emit('changed', runId);
+    const consoleBytes = Buffer.concat([
+      ...context.stdout, Buffer.from('\n--- stderr ---\n'), ...context.stderr,
+    ]);
+    await fs.writeFile(context.consoleFile, consoleBytes);
+    let sourceAfter = null;
+    let runtimeAfter = null;
+    let integrityError = null;
+    try {
+      sourceAfter = await sha256File(context.source);
+      runtimeAfter = await sha256File(context.runtimeScript);
+      if (sourceAfter !== current.integrity.expected_sha256 || runtimeAfter !== current.integrity.expected_sha256) {
+        integrityError = 'SCRIPT_HASH_CHANGED';
+      }
+    } catch {
+      integrityError = 'SCRIPT_HASH_CHECK_FAILED';
+    }
+    const terminalStatus = integrityError ? 'INTEGRITY_FAILED' : owned.timedOut ? 'TIMED_OUT' : owned.stopRequested ? 'CANCELLED' : startError ? 'PROCESS_ERROR' : 'PROCESS_ENDED';
+    const analysis = await analyzeRunArtifacts({
+      runRoot: this.store.runDirectory(runId), reportFile: context.reportFile,
+      registeredSteps: current.steps.map(({ step_id, action, expected }) => ({ step_id, action, expected })),
+      exitCode: Number.isInteger(exitCode) ? exitCode : null, executionStatus: terminalStatus,
+    });
+    return {
+      finished_at: this.now().toISOString(),
+      execution_status: terminalStatus,
+      report_status: analysis.report_status,
+      test_status: analysis.test_status,
+      evidence_status: analysis.evidence_status,
+      process: { pid: null, state: 'ENDED', exit_code: Number.isInteger(exitCode) ? exitCode : null, signal: signal || null },
+      integrity: { ...current.integrity, source_after_sha256: sourceAfter, runtime_after_sha256: runtimeAfter },
+      steps: analysis.steps, media: analysis.media, summary: analysis.summary,
+      error: integrityError
+        ? { code: integrityError, message: '批准脚本来源或本次运行副本的结束哈希不一致。' }
+        : startError ? { code: 'PROCESS_START_FAILED', message: stripAnsi(startError.message) } : analysis.error,
+    };
+  }
+
+  async cleanupRun(context) {
+    const pending = new Set();
+    const errors = [];
+    const attempt = async (name, operation) => {
+      pending.add(name);
+      try { await operation(); }
+      catch (error) { errors.push({ operation: name, reason: error.code || error.message }); }
+      finally { pending.delete(name); }
+    };
+    await within(Promise.all([
+      attempt('fixture_close', () => context.fixtureServer?.close()),
+      attempt('runtime_removal', () => context.runtimeRoot && this.removeRuntime(context.runtimeRoot)),
+    ]), this.finalizeTimeoutMs);
+    return [...errors, ...Array.from(pending, operation => ({ operation, reason: 'FINALIZING_TIMEOUT' }))];
   }
 
   async stop(runId) {
@@ -363,4 +407,4 @@ export class WorkbenchRunManager extends EventEmitter {
   async settle() { await Promise.allSettled([...this.completions.values()]); }
 }
 
-export const executorInternals = { childEnvironment, createRunId, runtimeConfig };
+export const executorInternals = { childEnvironment, createRunId, runtimeConfig, executionDeadlineMs };

@@ -1,0 +1,20 @@
+node:internal/modules/run_main:111
+    triggerUncaughtException(
+    ^
+
+AssertionError [ERR_ASSERTION]: Loaded service does not match current source files
++ actual - expected
+
++ 'dd61f7c0bdc0e58e573200cf22ccc3115fab75e6cfb4212d3b2f897f495e284b'
+- '49f88398d5b8557ae04f080181319a22f8fb12c3979e8ecc810764c51528be32'
+
+    at file:///D:/01_%E9%A1%B9%E7%9B%AE/ui-test-agent/workbench/scripts/verify-official-workbench.mjs:19:8 {
+  generatedMessage: false,
+  code: 'ERR_ASSERTION',
+  actual: 'dd61f7c0bdc0e58e573200cf22ccc3115fab75e6cfb4212d3b2f897f495e284b',
+  expected: '49f88398d5b8557ae04f080181319a22f8fb12c3979e8ecc810764c51528be32',
+  operator: 'strictEqual',
+  diff: 'simple'
+}
+
+Node.js v26.13.1

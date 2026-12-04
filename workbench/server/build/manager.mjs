@@ -1,3 +1,4 @@
+import {trackCompletion} from '../track-completion.mjs';
 import { submitCandidateTrial, stopCandidateTrial, caseAutomation } from './candidate-trials.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -959,7 +960,7 @@ export class BuildTaskManager {
           try { await finalizeLifecycle(this.store, task.task_id, attemptId); }
           finally { if (this.active?.attemptId === attemptId) this.active = null; }
         });
-      this.completions.set(task.task_id, completion);
+      trackCompletion(this.completions, task.task_id, completion);
       void completion.catch((error) => this.#tripStorageFault(error, 'background_completion'));
       return next;
     } finally {
@@ -1377,12 +1378,12 @@ export class BuildTaskManager {
   }
 
   caseAutomation(projectId, caseId, version, context) { return caseAutomation(this, projectId, caseId, version, context); }
-  startCandidateTrial(request) {
+  startCandidateTrial(request, signal) {
     const key = JSON.stringify([request?.project_id, request?.request_id]);
     const serialized = JSON.stringify(Object.fromEntries(Object.keys(request || {}).sort().map(k => [k, request[k]])));
     const pending = this.trialRequests.get(key);
     if (pending) return pending.serialized === serialized ? pending.promise : Promise.reject(new Error('TRIAL_REQUEST_CONFLICT'));
-    const promise = submitCandidateTrial(this, request).finally(() => this.trialRequests.delete(key));
+    const promise = submitCandidateTrial(this, request, signal).finally(() => this.trialRequests.delete(key));
     this.trialRequests.set(key, { serialized, promise });
     return promise;
   }

@@ -1,3 +1,5 @@
+import { describeError, errorCode } from './error-messages.js';
+import {createRecordPoller} from './record-polling.js';
 import { failureFeedbackHtml } from './execution-list.js';
 import { executionNotesHtml, mountExecutionNotes } from './execution-notes.js';
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -25,7 +27,7 @@ export const backendReasons = {
   BACKEND_CANCELLED: '运行已取消', BACKEND_ENVIRONMENT_UNAVAILABLE: '后端测试目标未就绪',
   BACKEND_HARNESS_SELF_TEST_REQUIRED: '计划内容与自动生成自测时的冻结哈希不一致，不能确认。请基于反馈重新启动脚本生成与自测，或在本页上方创建空白人工计划（不调用模型）后逐步核对。',
 };
-const reason = error => backendReasons[error?.code || error?.message || error] || error?.message || error?.code || error || '未知原因';
+const reason = error => backendReasons[errorCode(error)] || describeError(error);
 const badge = status => `<span class="badge ${status === 'PASSED' || status === 'CONFIRMED' ? 'success' : ['FAILED', 'ERROR', 'TIMED_OUT'].includes(status) ? 'danger' : 'warning'}">${esc(label(status))}</span>`;
 export const isBackendRun = run => run?.runner_kind === 'HTTP_JSON' || run?.selection?.kind === 'HTTP_JSON' || run?.schema === 'workbench/backend-run-v1';
 
@@ -155,7 +157,7 @@ export function backendGenerationEvidenceHtml(plan, caseSteps = []) {
       <dt>底层模型调用数</dt><dd>${usageText(session?.provider_requests)}</dd><dt>模型用量</dt><dd>${usageText(session?.provider_usage)}</dd>
       <dt>完成时间</dt><dd>${esc(session.finished_at || '未记录')}</dd></dl></details></section>`;
   const testsHtml = tests === null ? Object.hasOwn(session || {}, 'self_tests') ? '<p class="muted">自动生成自测记录未提供。</p>' : '' : `<section class="backend-self-tests"><h3>HTTP 自测记录（${tests.length}）</h3>${tests.map(row => backendSelfTestHtml(row, caseSteps)).join('')}</section>`;
-  const reviewsHtml = reviews === null ? '' : `<section class="backend-quality-reviews"><h3>独立质量审查（${reviews.length}）</h3>${reviews.map(row => `<details><summary>第 ${esc(row.number)} 次 · ${esc(row.status)} · 计划 ${esc(shortHash(row.candidate_sha256))} · 自测 ${esc(row.self_test_number ?? '未记录')}</summary><p>审查模式 ${esc(row.mode || session?.quality_review_mode || 'static-v1')} · 审查自动生成启动占额 ${esc(row.reviewer_harness_starts ?? 0)} · 实际启动 ${esc(row.harness_starts ?? '未知')} · 审查工具 ${esc(row.reviewer_tool_calls_used ?? 0)} · 模型调用 ${esc(row.model_calls ?? '未知')} · 用量 ${usageText(row.usage)} · 输入摘要 ${esc(shortHash(row.input_sha256))}</p>${row.error_code ? `<p class="notice warning">审查未能确定：${esc(row.error_code)}</p>` : ''}${Array.isArray(row.steps) ? `<p>逐步审查：${row.steps.map(step => `步骤 ${esc(step.order)} ${esc(step.implementation)}：${esc(step.explanation)}`).join('；') || '未记录'}</p>` : ''}${row.investigation ? `<details><summary>逐项审查及受控工具过程</summary><pre>${esc(JSON.stringify({ investigation: row.investigation, process_diagnostic: row.process_diagnostic || null }, null, 2))}</pre></details>` : ''}${Array.isArray(row.findings) && row.findings.length ? `<ol>${row.findings.map(item => `<li><strong>步骤 ${esc(item.step_order)} · ${esc(item.kind)}</strong> · 原用例 ${esc(item.source?.field || '字段未记录')} · 计划 ${esc(item.location?.pointer || '位置待分析')}<p>原文：“${esc(item.source?.quote || '')}”</p><p>${esc(item.message || '')}</p><p>建议：${esc(item.suggestion || '')}</p></li>`).join('')}</ol>` : '<p>未记录具体缺口；无发现不等于人工确认。</p>'}</details>`).join('')}</section>`;
+  const reviewsHtml = reviews === null ? '' : `<section class="backend-quality-reviews"><h3>独立质量审查（${reviews.length}）</h3>${reviews.map(row => `<details><summary>第 ${esc(row.number)} 次 · ${esc(row.status)} · 计划 ${esc(shortHash(row.candidate_sha256))} · 自测 ${esc(row.self_test_number ?? '未记录')}</summary><p>审查模式 ${esc(row.mode || session?.quality_review_mode || 'static-v1')} · 审查自动生成启动占额 ${esc(row.reviewer_harness_starts ?? 0)} · 实际启动 ${esc(row.harness_starts ?? '未知')} · 审查工具 ${esc(row.reviewer_tool_calls_used ?? 0)} · 模型调用 ${esc(row.model_calls ?? '未知')} · 用量 ${usageText(row.usage)} · 输入摘要 ${esc(shortHash(row.input_sha256))}</p>${row.error_code ? `<p class="notice warning">审查未能确定：${esc(reason(row.error_code))}</p>` : ''}${Array.isArray(row.steps) ? `<p>逐步审查：${row.steps.map(step => `步骤 ${esc(step.order)} ${esc(step.implementation)}：${esc(step.explanation)}`).join('；') || '未记录'}</p>` : ''}${row.investigation ? `<details><summary>逐项审查及受控工具过程</summary><pre>${esc(JSON.stringify({ investigation: row.investigation, process_diagnostic: row.process_diagnostic || null }, null, 2))}</pre></details>` : ''}${Array.isArray(row.findings) && row.findings.length ? `<ol>${row.findings.map(item => `<li><strong>步骤 ${esc(item.step_order)} · ${esc(item.kind)}</strong> · 原用例 ${esc(item.source?.field || '字段未记录')} · 计划 ${esc(item.location?.pointer || '位置待分析')}<p>原文：“${esc(item.source?.quote || '')}”</p><p>${esc(item.message || '')}</p><p>建议：${esc(item.suggestion || '')}</p></li>`).join('')}</ol>` : '<p>未记录具体缺口；无发现不等于人工确认。</p>'}</details>`).join('')}</section>`;
   const validationsHtml = validations === null ? '' : `<section class="backend-independent-validations"><h3>独立 HTTP 复验（${validations.length}）</h3>${validations.map(row => `<details><summary>第 ${esc(row.number)} 次 · ${esc(row.status)} · 计划 ${esc(shortHash(row.execution_sha256))} · 自测 ${esc(row.self_test_number ?? '未记录')}</summary><p>复验模式 ${esc(row.mode || session?.quality_review_mode || 'static-v1')}</p>${row.error ? `<p class="notice warning">${esc(reason(row.error))}</p>` : ''}${row.result ? `<p>结果 ${esc(row.result.status)} · 请求 ${esc(row.result.requests_sent ?? '未记录')} · 清理 ${esc(row.result.cleanup_status || (row.result.cleanup_error ? '失败' : '未记录'))}</p>` : ''}</details>`).join('')}</section>`;
   const candidateHtml = candidate === null ? Object.hasOwn(session || {}, 'candidate') ? '<p class="muted">自动生成候选状态未提供。</p>' : '' : `<section class="backend-candidate"><h3>待审阅计划</h3><p>${esc(candidateStatusLabels[candidate.status] || label(candidate.status))} · 计划哈希 ${esc(shortHash(candidate.execution_sha256))} · 提交时间 ${esc(candidate.submitted_at || '未记录')}</p><details><summary>候选技术身份</summary><p>执行计划 SHA-256：<code>${esc(candidate.execution_sha256 || '未记录')}</code></p></details><p class="notice warning">脚本生成、自测和提交不会自动确认计划；请逐条核对原业务步骤、预期、请求与断言。自测通过不等于业务验收通过。</p></section>`;
   return `<section class="backend-generation-evidence">${sessionHtml}${testsHtml}${reviewsHtml}${validationsHtml}${candidateHtml}</section>`;
@@ -262,10 +264,21 @@ export function backendCaseReturn(projectId, requested) {
   return fallback;
 }
 
-export async function renderBackendCase({ project, item, version, query, showPage, go, toast, api, launchBatch, onEdit, onDelete, onDirty = () => {} }) {
+export async function renderBackendCase(options) {
   ensureStyles();
   const expectedHash = location.hash;
-  const active = () => location.hash === expectedHash;
+  const current = () => globalThis.location?.hash === expectedHash;
+  let dirty = false;
+  const onDirty = value => { dirty = value; options.onDirty?.(value); };
+  const refresh = () => { onDirty(false); return poller.refresh(); };
+  const poller = createRecordPoller(signal => dirty || paintBackendCase(options, {
+    signal, active:() => current() && !signal.aborted, refresh, onDirty, isDirty:()=>dirty,
+  }), {signal:options.signal, isCurrent:current});
+  await poller.refresh();
+  return poller.dispose;
+}
+
+async function paintBackendCase({ project, item, version, query, showPage, go, toast, api, launchBatch, onEdit, onDelete }, {signal, active, refresh, onDirty, isDirty}) {
   const pid = encodeURIComponent(project.project_id), cid = encodeURIComponent(item.case_id);
   const endpoint = `/api/case-library/projects/${pid}/backend`;
   const base = `#/projects/${pid}/cases/${cid}`;
@@ -286,14 +299,15 @@ export async function renderBackendCase({ project, item, version, query, showPag
     return;
   }
   const [{ environments, plans, model_available, generation_limits }, automation, bindingData, runData, batchData, projectEnvironment] = await Promise.all([
-    api(`${endpoint}?case_id=${cid}`), api(`/api/case-library/projects/${pid}/cases/${cid}/automation?version=${version.version}`),
-    api(`/api/case-library/projects/${pid}/requirements/bindings?case_id=${cid}`), api(`/api/case-library/projects/${pid}/execution-records`), api(`/api/case-library/projects/${pid}/batches`),
-    api(`/api/case-library/projects/${pid}/environment`),
+    api(`${endpoint}?case_id=${cid}`,{signal}), api(`/api/case-library/projects/${pid}/cases/${cid}/automation?version=${version.version}`,{signal}),
+    api(`/api/case-library/projects/${pid}/requirements/bindings?case_id=${cid}`,{signal}), api(`/api/case-library/projects/${pid}/execution-records`,{signal}), api(`/api/case-library/projects/${pid}/batches`,{signal}),
+    api(`/api/case-library/projects/${pid}/environment`,{signal}),
   ]);
   const currentBackendId = projectEnvironment.backend_environment_id;
   const currentBackend = projectEnvironment.backend;
   const allBackendOptions = projectEnvironment.backend_options || [];
   if (!active()) return;
+  if (isDirty()) return true;
   const generationBudget = generationBudgetSummary(generation_limits);
   const canStartGeneration = model_available === true && generationBudget !== null;
   const generationBudgetHtml = generationBudget
@@ -332,8 +346,6 @@ export async function renderBackendCase({ project, item, version, query, showPag
   const returnContext = backendCaseReturn(project.project_id, query.get('return'));
   const back = returnContext.href;
   const workbenchReturn = returnContext.workbench ? back : `#/projects/${pid}?test_type=backend`;
-  let dirty = false;
-  const refresh = async () => { onDirty(false); await renderBackendCase({ project, item, version, query: new URLSearchParams(location.hash.split('?')[1] || ''), showPage, go, toast, api, launchBatch, onEdit, onDelete, onDirty }); };
   const operation = async action => {
     const buttons = [...document.querySelectorAll('.backend-case button')]; const previous = buttons.map(button => button.disabled); buttons.forEach(button => { button.disabled = true; });
     try { await action(); } catch (error) { toast(error instanceof SyntaxError ? 'JSON 格式无效，修改内容仍保留，请修正后重试。' : reason(error), 'error'); }
@@ -374,7 +386,7 @@ export async function renderBackendCase({ project, item, version, query, showPag
     form.querySelector('[name="feedback"]').value = revisionContext.feedback;
     form.insertAdjacentHTML('afterbegin', `<div class="notice wide">原运行 <a data-nav href="#/projects/${pid}/execution-records?run_id=${encodeURIComponent(revisionContext.run_id)}">${esc(revisionContext.run_id)}</a> · 用例 v${esc(version.version)} · 原计划 P${esc(selected.version)} · 原结果 ${esc(label(revisionContext.run.status))}。${failureFeedbackHtml(revisionContext.run)}<p>已绑定原运行和原反馈；请只补充实际观察，原用例预期不随反馈自动更改。</p></div>`);
     form.closest('details').open = true;
-    dirty = true; onDirty(true);
+    onDirty(true);
   } else if (revisionContext && !revisionContext.valid) {
     root.querySelector('.case-context').insertAdjacentHTML('afterend', '<p class="notice danger">原反馈的运行记录与当前计划不匹配，未填入或发送；请返回执行列表重新选择。</p>');
   }
@@ -389,9 +401,9 @@ export async function renderBackendCase({ project, item, version, query, showPag
   root.querySelector('#backend-refresh')?.addEventListener('click', () => void refresh());
   root.querySelector('#backend-batch-select')?.addEventListener('change', event => go(link('results', { batch_id: event.target.value || null, run_id: null })));
   root.querySelector('#backend-run-select')?.addEventListener('change', event => go(link('results', { run_id: event.target.value || null })));
-  root.querySelector('#backend-cancel-batch')?.addEventListener('click', () => void operation(async () => { await api(`/api/case-library/projects/${pid}/batches/${encodeURIComponent(batch.batch_id)}/cancel`, json({})); await refresh(); }));
+  root.querySelector('#backend-cancel-batch')?.addEventListener('click', () => void operation(async () => { await api(`/api/case-library/projects/${pid}/batches/${encodeURIComponent(batch.batch_id)}/stop`, json({})); await refresh(); }));
   root.querySelector('#backend-cancel-generation')?.addEventListener('click', () => void operation(async () => { await api(`${endpoint}/plans/${selected.plan_id}/cancel`, json({})); await refresh(); }));
-  const selectCreated = plan => { dirty = false; onDirty(false); go(link('scripts', { plan_id: plan.plan_id, script_task: null, candidate: null })); };
+  const selectCreated = plan => { onDirty(false); go(link('scripts', { plan_id: plan.plan_id, script_task: null, candidate: null })); };
   root.querySelector('#backend-create-form')?.addEventListener('submit', event => {
     event.preventDefault(); const form = new FormData(event.currentTarget), generate = event.submitter?.value === 'model';
     void operation(async () => {
@@ -401,7 +413,7 @@ export async function renderBackendCase({ project, item, version, query, showPag
     });
   });
   root.addEventListener('input', event => {
-    if (!event.target.readOnly && (event.target.closest('form') || event.target.id === 'backend-reviewer')) { dirty = true; onDirty(true); }
+    if (!event.target.readOnly && (event.target.closest('form') || event.target.id === 'backend-reviewer')) { onDirty(true); }
   });
   root.querySelector('#backend-rework-form')?.addEventListener('submit', event => {
     event.preventDefault(); const form = new FormData(event.currentTarget), request_mode = event.submitter?.value, feedback = String(form.get('feedback') || '').trim();
@@ -416,12 +428,12 @@ export async function renderBackendCase({ project, item, version, query, showPag
       selectCreated(plan);
     });
   });
-  root.querySelector('#backend-plan-json')?.addEventListener('input', event => { dirty = true; onDirty(true); const preview = root.querySelector('#backend-plan-summary'); if (!preview) return; try { preview.innerHTML = backendPlanSummaryHtml(executionForView(JSON.parse(event.target.value)), version.content.steps, { ...selected, state: 'DRAFT' }); } catch { preview.innerHTML = '<p class="notice warning">JSON 格式暂不完整，卡片预览已暂停；原输入保留。</p>'; } });
+  root.querySelector('#backend-plan-json')?.addEventListener('input', event => { onDirty(true); const preview = root.querySelector('#backend-plan-summary'); if (!preview) return; try { preview.innerHTML = backendPlanSummaryHtml(executionForView(JSON.parse(event.target.value)), version.content.steps, { ...selected, state: 'DRAFT' }); } catch { preview.innerHTML = '<p class="notice warning">JSON 格式暂不完整，卡片预览已暂停；原输入保留。</p>'; } });
   root.querySelector('#backend-confirm-plan')?.addEventListener('click', () => void operation(async () => {
     if (!root.querySelector('#backend-reviewed').checked) throw Error('请先逐步核对原预期、请求、断言和清理，并勾选核对声明。');
     const execution = JSON.parse(root.querySelector('#backend-plan-json').value);
     await api(`${endpoint}/plans/${selected.plan_id}/confirm`, json({ revision: selected.revision, reviewer: root.querySelector('#backend-reviewer').value.trim(), execution }));
-    dirty = false; onDirty(false); toast('计划已确认并冻结，可核对清单后运行。'); await refresh();
+    onDirty(false); toast('计划已确认并冻结，可核对清单后运行。'); await refresh();
     if (active()) {
       const action = document.querySelector('#backend-run-reviewed');
       action?.scrollIntoView?.({ block: 'center' });
@@ -432,7 +444,5 @@ export async function renderBackendCase({ project, item, version, query, showPag
     const plan = await api(`${endpoint}/plans`, json({ case_id: item.case_id, case_version: version.version, binding_version: selected.binding_version, environment_id: selected.environment_id, execution: selected.execution, generate: false, allow_model: false }));
     selectCreated(plan);
   }));
-  if (selected?.state === 'GENERATING' || tab === 'results' && (['RUNNING', 'QUEUED', 'STOPPING'].includes(batch?.state) || ['RUNNING', 'QUEUED', 'STOPPING'].includes(run?.execution_status))) {
-    setTimeout(() => { if (active() && !dirty) void refresh().catch(error => toast(reason(error), 'error')); }, 1500);
-  }
+  return selected?.state === 'GENERATING' || tab === 'results' && (['RUNNING', 'QUEUED', 'STOPPING'].includes(batch?.state) || ['RUNNING', 'QUEUED', 'STOPPING'].includes(run?.execution_status));
 }

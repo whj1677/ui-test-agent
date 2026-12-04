@@ -5,7 +5,7 @@ import path from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { developmentAuthorizations, registerDevelopmentAuthorization } from './build/development-authorization.mjs';
-import { loadCandidateBundle } from './build/candidate-trials.mjs';
+import { batchChecks, loadCandidateBundle } from './build/candidate-trials.mjs';
 import { writeAtomicJson } from './atomic-json.mjs';
 import { freezeSkill, normalizeSkillProfile, skillIdentity, verifyFrozenSkill } from './skills/loader.mjs';
 import { buildFailureFeedback } from './failure-feedback.mjs';
@@ -71,11 +71,12 @@ export class ScriptOperations {
     const project=await this.caseStore.getProject(projectId);if(!project)throw Error('CASE_PROJECT_NOT_FOUND');
     const m=this.buildManager, grants=await developmentAuthorizations(m.store), rows=[];
     const allTasks = typeof m.store.listTasks === 'function' ? await m.store.listTasks() : [];
+    const checks = batchChecks(project);
     const previousTasks = allTasks.filter(t => t.source?.project_id === projectId);
     const environment=m.developmentEnvironments.find(e=>e.id===request.environment_id);
     let environmentError=null;
     if(environment?.user_registered_target&&environment.project_id!==projectId)environmentError='PROJECT_TARGET_PROJECT_MISMATCH';
-    if(m.userInitiatedOperations || environment?.auth_requirement)try{await checkDevelopmentEnvironment(m,environment,projectId);}catch(e){environmentError=e.message;}
+    if(m.userInitiatedOperations || environment?.auth_requirement)try{await checkDevelopmentEnvironment(m,environment,projectId,{checks});}catch(e){environmentError=e.message;}
     for(const input of request.items){
       if (input.demonstration !== undefined) throw Error('GENERATION_DEMONSTRATION_SNAPSHOT_FORBIDDEN');
       const item=project.cases.find(c=>c.case_id===input.case_id),version=item?.versions.find(v=>v.version===input.case_version);
@@ -96,7 +97,7 @@ export class ScriptOperations {
         continue;
       }
       const technicalContext = await freezeTechnicalContext(m, projectId, version.content.module, request);
-      const candidates=(await m.caseAutomation(projectId,input.case_id,input.case_version,{allTasks})).candidates.filter(c=>c.applies_to_selected_version);
+      const candidates=(await m.caseAutomation(projectId,input.case_id,input.case_version,{allTasks, checks})).candidates.filter(c=>c.applies_to_selected_version);
       const usableCandidates=candidates.filter(c=>!failedGenerationCandidate(c,previousTasks));
       const failedScripts=previousTasks.filter(t=>t.source?.case_id===input.case_id&&t.source?.case_version===input.case_version&&failedTaskStates.has(t.task_status))
         .map(t=>({task_id:t.task_id,reason:generationFailureReason(t),candidate_version:t.candidates?.at(-1)?.version||null}));

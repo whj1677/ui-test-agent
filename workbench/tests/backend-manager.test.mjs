@@ -1,3 +1,4 @@
+import {trackCompletion} from '../server/track-completion.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -100,7 +101,12 @@ test('persistent run schema and id remain independent from HTTP namespace identi
   const f = await fixture(t, { execute: async args => { await args.onEvidence({ type: 'request-started', phase: 'setup', run_id: namespace }); return result(namespace); } });
   const plan = await f.confirmed();
   const selection = Object.fromEntries(Object.entries(f.manager.automationIdentity(plan)).reverse());
-  const run = await f.manager.start(selection); await f.manager.completions.get(run.run_id);
+  for(let i=0;i<64;i++)trackCompletion(f.manager.completions,i,Promise.resolve());
+  const run = await f.manager.start(selection);
+  assert.ok(f.manager.completions.get(run.run_id) instanceof Promise);
+  await f.manager.completions.get(run.run_id);
+  assert.equal(f.manager.completions.size,64);
+  assert.equal(f.manager.completions.has(0),false);
   const saved = f.runs.get(run.run_id);
   assert.equal(saved.schema, 'workbench/backend-run-v1'); assert.equal(saved.result_schema, 'workbench/backend-result-v1');
   assert.equal(saved.namespace_id, namespace); assert.notEqual(saved.run_id, namespace); assert.equal(saved.run_id, run.run_id);
@@ -188,4 +194,15 @@ test('rejected paid model plan preserves bounded redacted candidate without enab
   const p=await f.manager.create(f.projectId,{...f.createInput,generate:true,allow_model:true});await f.manager.completion;
   const saved=await f.manager.get(f.projectId,p.plan_id);assert.equal(saved.state,'FAILED');assert.equal(saved.model_requests[0].usage.total_tokens,7);
   assert.equal(saved.rejected_execution.headers.authorization,'[REDACTED]');await assert.rejects(f.manager.resolve(f.projectId,p.plan_id),/SCRIPT_GENERATION_FAILED/);
+});
+
+test('batch cancellation while the run receipt is saving prevents the first HTTP execution',async t=>{
+  let calls=0;
+  const f=await fixture(t,{execute:async()=>{calls++;return result();}});
+  const plan=await f.confirmed(), abort=new AbortController();
+  const store=f.manager.runStore, create=store.createRun.bind(store);
+  store.createRun=async run=>{await create(run);abort.abort();};
+  const run=await f.manager.start(f.manager.automationIdentity(plan),{batch_id:'batch-test',signal:abort.signal});
+  await f.manager.completions.get(run.run_id);
+  assert.equal(calls,0);assert.equal((await store.getRun(run.run_id)).execution_status,'CANCELLED');
 });

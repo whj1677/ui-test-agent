@@ -12,6 +12,8 @@ import { projectRecords } from './execution-records.mjs';
 import { BatchManager } from './batches.mjs';
 import path from 'node:path';
 import { frozenTrialEnvironment } from './build/trial-environment.mjs';
+import {CodeGateClient} from './codegate-client.mjs';
+import {CodeGateSync} from './codegate-sync.mjs';
 import { createWorkbenchServer } from './app.mjs';
 import { createPaths } from './paths.mjs';
 import { WorkbenchStore } from './store.mjs';
@@ -31,6 +33,9 @@ import { createServiceShutdown } from './service-shutdown.mjs';
 import { createServiceRestart } from './service-restart.mjs';
 import { CaseAssistantManager } from './case-assistant/manager.mjs';
 import { createCaseAssistantClient } from './case-assistant/dsh-client.mjs';
+import { WorkspaceStore, createWorkspaceQueue } from './requirements/workspace-store.mjs';
+import { RequirementsStore } from './requirements/store.mjs';
+import { CaseAssistantStore } from './case-assistant/store.mjs';
 import { RequirementsManager } from './requirements/manager.mjs';
 import { ManagedWorkbenchWindow } from './workbench-window.mjs';
 import { createRequirementsModel } from './requirements-model.mjs';
@@ -93,7 +98,12 @@ const buildAssessmentStore = new BuildSupplementalAssessmentStore(paths.buildAss
 await buildAssessmentStore.init();
 const caseStore = new CaseLibraryStore(paths.caseLibraryRoot);
 await caseStore.init();
-const caseManager = new CaseLibraryManager(caseStore);
+const workspaceQueue = createWorkspaceQueue();
+const requirementsStore = new RequirementsStore(RequirementsManager.defaultRoot(paths));
+const assistantStore = new CaseAssistantStore(path.join(paths.caseLibraryRoot,'case-assistant'));
+const workspaceStore = new WorkspaceStore({ requirementsStore, assistantStore, workspaceQueue,
+  activeGeneration: () => requirementsManager?.active, activeAssistant: () => caseAssistantManager?.active });
+const caseManager = new CaseLibraryManager(caseStore, { workspaceStore, workspaceQueue });
 const configuredAuthCatalog = process.env.WORKBENCH_AUTH_ENVIRONMENTS
   ? JSON.parse(await fs.readFile(process.env.WORKBENCH_AUTH_ENVIRONMENTS, 'utf8')) : null;
 const authSessions = new TargetAuthSessions({
@@ -160,7 +170,7 @@ buildManager.demonstrations = demonstrations;
 const scriptOperations = new ScriptOperations({root:path.join(paths.dataRoot,'script-operations'),buildManager,caseStore,records,demonstrations});
 await scriptOperations.init();
 const reportSnapshots = new ReportSnapshots({root:path.join(paths.dataRoot,'report-snapshots'),caseStore,batchManager,
-  records: async id => [...await records(id), ...await nativeReportRecords(nativeDshManager,id)],store,buildStore,
+  records, nativeRecords: (id, options) => nativeReportRecords(nativeDshManager, id, options), store,buildStore,
   nativeArtifact: (projectId,taskId,fileId) => nativeDshManager.artifact(projectId,taskId,fileId),
   nativeTask: (projectId,taskId) => nativeDshManager.get(projectId,taskId)});
 const requirementsModel = await createRequirementsModel({disabled:buildManager.generationDisabled,
@@ -174,8 +184,12 @@ const toolCandidateQualityReviewer = harnessDshHome ? createHarnessQualityReview
 buildManager.qualityReviewer = candidateQualityReviewer;
 buildManager.toolQualityReviewer = toolCandidateQualityReviewer;
 if(modelConfiguration) modelConfiguration.credential_source = buildManager.generationDisabled ? 'not-read-model-disabled' : requirementsModel?.credential_source || 'not-configured';
-requirementsManager = new RequirementsManager({root:RequirementsManager.defaultRoot(paths),projectStore:caseStore,
-  confirmCases:payload=>confirmDesignedCases(caseStore,payload),modelClient:requirementsModel,
+requirementsManager = new RequirementsManager({root:requirementsStore.root,store:requirementsStore,workspaceStore,workspaceQueue,projectStore:caseStore,
+  confirmCases:async payload => {
+    const receipt = await confirmDesignedCases(caseStore, payload);
+    caseManager.notify(payload.projectId, receipt.cases.map(c => c.case_id), 'confirm');
+    return receipt;
+  },modelClient:requirementsModel,
   accepting:()=>serviceState.accepting&&!manager.storageFault&&!buildManager.storageFault,
   otherActive:()=>Boolean(caseAssistantManager?.active||caseAssistantManager?.starting||manager.active||manager.starting||buildManager.active||buildManager.starting||scriptOperations.active||scriptOperations.starting||batchManager.active||batchManager.starting||backendManager?.active || backendManager?.generationBatchActive || backendManager?.storageFault||demonstrations?.active||demonstrations?.starting)});
 await requirementsManager.init();
@@ -187,11 +201,23 @@ backendManager = new BackendManager({root:path.join(paths.caseLibraryRoot,"backe
   accepting:()=>serviceState.accepting&&!manager.storageFault&&!buildManager.storageFault,
   otherActive:()=>Boolean(manager.active||manager.starting||buildManager.active||buildManager.starting||requirementsManager.active||requirementsManager.starting||caseAssistantManager?.active||caseAssistantManager?.starting||batchManager.active||batchManager.starting||scriptOperations.active||scriptOperations.starting||demonstrations?.active||demonstrations?.starting)});
 await backendManager.init();
-const caseAssistantClient = buildManager.generationDisabled ? null : createCaseAssistantClient({
-  config: { provider: modelConfiguration?.provider, model: modelConfiguration?.model, dshHome: harnessDshHome, credentialProvider: modelCredentialProvider },
+let managedNativeDsh = null;
+if (process.env.WORKBENCH_NATIVE_DSH_BIN) {
+  managedNativeDsh = await nativeDshPackage(paths.repoRoot);
+}
+const caseAssistantClient = buildManager.generationDisabled || !managedNativeDsh ? null : createCaseAssistantClient({
+  config: {
+    enabled: true,
+    binary: managedNativeDsh.binary,
+    nativeVersion: managedNativeDsh.version,
+    provider: 'deepseek-official',
+    model: 'deepseek-flash',
+    credentialProvider: modelCredentialProvider,
+    homeRoot: path.join(paths.dataRoot, 'native-dsh', 'case-assistant-home'),
+  },
   root: path.join(paths.caseLibraryRoot, 'case-assistant-harness'),
 });
-caseAssistantManager = new CaseAssistantManager({root:path.join(paths.caseLibraryRoot,'case-assistant'),
+caseAssistantManager = new CaseAssistantManager({store:assistantStore,workspaceStore,workspaceQueue,
   projectStore:caseStore,caseLibrary:caseManager,sourceStore:requirementsManager.store,client:caseAssistantClient,
   accepting:()=>serviceState.accepting&&!manager.storageFault&&!buildManager.storageFault,
   otherActive:()=>Boolean(manager.active||manager.starting||buildManager.active||buildManager.starting||buildManager.generationOwner||buildManager.generationStarting||
@@ -217,8 +243,7 @@ if (process.env.WORKBENCH_NATIVE_DSH_BIN || process.env.WORKBENCH_NATIVE_DSH_URL
   try { nativeWorkspaceRuntime = await startupPhase('NATIVE_WORKSPACE',()=>prepareNativeWorkspaceRuntime({ dataRoot: paths.dataRoot })); }
   catch (error) { nativeWorkspaceError = /^NATIVE_[A-Z_]+$/.test(error?.code || '') ? error.code : 'NATIVE_DSH_WORKSPACE_UNAVAILABLE'; }
 }
-if (process.env.WORKBENCH_NATIVE_DSH_BIN) {
-  const managedNativeDsh = await nativeDshPackage(paths.repoRoot);
+if (managedNativeDsh) {
   const workspace = path.join(nativeRuntimeRoot, 'host-workspace');
   await fs.mkdir(workspace, { recursive: true });
   nativeRuntime = createNativeDshRuntime({ dshBin: managedNativeDsh.binary,
@@ -247,10 +272,10 @@ caseManager.scriptExporter = (project, pkg) => exportNativeScriptPackages(native
 // Every existing admission path shares the same executor lease.
 for (const owner of [manager,buildManager,requirementsManager,backendManager,caseAssistantManager]) {
   const previous = owner.otherActive;
-  owner.otherActive = () => Boolean(nativeDshManager.active || nativeDshManager.starting || previous?.());
+  owner.otherActive = () => Boolean(nativeDshManager.storageFault || nativeDshManager.active || nativeDshManager.starting || previous?.());
 }
 const previousEnvironmentBusy = projectEnvironments.busy;
-projectEnvironments.busy = () => Boolean(nativeDshManager.active || nativeDshManager.starting || previousEnvironmentBusy());
+projectEnvironments.busy = () => Boolean(nativeDshManager.storageFault || nativeDshManager.active || nativeDshManager.starting || previousEnvironmentBusy());
 const serviceIdentity = await startupPhase('SERVICE_IDENTITY',()=>createServiceIdentity({repoRoot:paths.repoRoot,localRoot:paths.localRoot,instanceId:serviceInstanceId,
   configuration:{port,model:modelConfiguration,credential_policy:{use_stored_credentials:useStoredDshCredentials},development_environments:developmentEnvironments,trial:trialConfig,auth:authSessions.list(),
     native_dsh:{enabled:Boolean(nativeRuntime || process.env.WORKBENCH_NATIVE_DSH_URL),version:nativeClient.identity.version || nativeClient.identity.runtime?.expected_version || null},
@@ -259,23 +284,31 @@ store.serviceIdentity = serviceIdentity;
 buildStore.serviceIdentity = serviceIdentity;
 reportSnapshots.serviceIdentity = serviceIdentity;
 let drain;
-const workbenchWindow = new ManagedWorkbenchWindow({ requirementsManager,
+const workbenchWindow = new ManagedWorkbenchWindow({ requirementsManager, workspaceStore, workspaceQueue,
   profileDirectory:path.join(paths.dataRoot,'workbench-browser'), executablePath:process.env.DSH_PROBE_BROWSER_EXECUTABLE });
+const codegateClient = new CodeGateClient({dataRoot: paths.dataRoot});
+await codegateClient.init();
+const codegate = new CodeGateSync({client: codegateClient, caseManager, requirementsManager, reportSnapshots,
+  onError: message => void diagnostics.record('codegate', 'sync_failed', {message}, 'error')});
+caseManager.onCaseMutated = (id, key) => codegate.onCaseMutated(id, key);
+caseAssistantManager.codegate = batchManager.codegate = buildStore.codegate = store.codegate = nativeDshManager.codegate = codegate;
 const serviceRestart = createServiceRestart({serviceState,serviceIdentity,
-  managers:{workbenchWindow,nativeDsh:nativeDshManager,caseAssistant:caseAssistantManager,caseImport:caseManager,run:manager,build:buildManager,batch:batchManager,script:scriptOperations,requirements:requirementsManager,backend:backendManager,demonstrations},
+  managers:{codegate,workbenchWindow,nativeDsh:nativeDshManager,caseAssistant:caseAssistantManager,caseImport:caseManager,run:manager,build:buildManager,batch:batchManager,script:scriptOperations,requirements:requirementsManager,backend:backendManager,demonstrations},
   inFlightMutations:()=>serviceState.inFlightMutations || 0,onDrain:()=>drain()});
 manager.onStorageFault = (error,operation) => buildManager.reportStorageFault(error,operation);
-manager.otherActive = () => Boolean(nativeDshManager.active||nativeDshManager.starting||buildManager.active||buildManager.starting||buildManager.storageFault||scriptOperations.active||scriptOperations.starting||batchManager.active||batchManager.starting||requirementsManager.active||requirementsManager.starting||caseAssistantManager?.active||caseAssistantManager?.starting||backendManager?.active || backendManager?.generationBatchActive || backendManager?.storageFault||demonstrations?.active||demonstrations?.starting);
-const server = createWorkbenchServer({ workbenchWindow, nativeDshManager, frontendHandoffs, caseAssistantManager, demonstrations, projectEnvironments, projectTargetAccess, projectTrialAuthorization, backendManager, serviceState, serviceIdentity, serviceRestart, requirementsManager, scriptOperations, reportSnapshots, batchManager, store, manager, buildStore, buildManager, buildRevalidationStore, buildAssessmentStore, caseStore, caseManager, authSessions });
+manager.otherActive = () => Boolean(nativeDshManager.storageFault || nativeDshManager.active||nativeDshManager.starting||buildManager.active||buildManager.starting||buildManager.storageFault||scriptOperations.active||scriptOperations.starting||batchManager.active||batchManager.starting||requirementsManager.active||requirementsManager.starting||caseAssistantManager?.active||caseAssistantManager?.starting||backendManager?.active || backendManager?.generationBatchActive || backendManager?.storageFault||demonstrations?.active||demonstrations?.starting);
+const server = createWorkbenchServer({ codegate, workspaceStore, workspaceQueue, workbenchWindow, nativeDshManager, frontendHandoffs, caseAssistantManager, demonstrations, projectEnvironments, projectTargetAccess, projectTrialAuthorization, backendManager, serviceState, serviceIdentity, serviceRestart, requirementsManager, scriptOperations, reportSnapshots, batchManager, store, manager, buildStore, buildManager, buildRevalidationStore, buildAssessmentStore, caseStore, caseManager, authSessions });
 server.listen(port, host, () => {
   void diagnostics.record('service','ready',{service_instance_id:serviceIdentity.service_instance_id,source_sha256:serviceIdentity.source_sha256,configuration_sha256:serviceIdentity.configuration_sha256,data_root_sha256:serviceIdentity.data_root_sha256});
+  codegate.start();
+  server.once('close', () => codegate.stop());
   serviceRestart.markReady();
   console.log(`Approved test workbench http://${host}:${port}`);
   if (recovered.length) console.log(`Recovered interrupted runs: ${recovered.join(', ')}`);
   if (recoveredBuilds.length) console.log(`Recovered interrupted build tasks: ${recoveredBuilds.join(', ')}`);
 });
 
-drain = createServiceShutdown({workbenchWindow,nativeDshManager,caseAssistantManager,caseManager,demonstrations,backendManager,state:serviceState,server,runManager:manager,buildManager,batchManager,scriptOperations,authSessions,requirementsManager,requirementsModel,
+drain = createServiceShutdown({codegate,workbenchWindow,nativeDshManager,caseAssistantManager,caseManager,demonstrations,backendManager,state:serviceState,server,runManager:manager,buildManager,batchManager,scriptOperations,authSessions,requirementsManager,requirementsModel,
   onError:(error,operation)=>console.error(JSON.stringify({type:'shutdown_error',operation,code:error?.code||error?.message||'UNKNOWN'}))});
 function shutdown(signal) {
   void diagnostics.record('service','shutdown.requested',{signal});

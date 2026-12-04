@@ -1,8 +1,8 @@
 {
   "schema": "workbench/local-python-reader-build-v1",
   "framework": ".NET Framework 4.8 (existing package prerequisite)",
-  "source_sha256": "936fb5a595ffe0816c55c275bd08b31836528dc2c398b7c2cd31eb765a4e011b",
-  "sha256": "d290b12505b4a802adb87625ef93e5cb6c930bcf402e591e5cd0f1d5d70d9985",
+  "source_sha256": "0cc3bb6a9548ebdc519a0a1f625df757e6b8653066e902fc66985ef286bfd94e",
+  "sha256": "5acd13ac6f49ca9c718991a82c8a026fe8d0db40603c5678bec8811b0c038798",
   "bytes": 28672,
   "snapshot_sha256": "7720f63c6aae110004f4de8043c2a74a1896a93e86fb79657a094a72996eec7f",
   "target": "winexe",

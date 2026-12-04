@@ -19,7 +19,7 @@ const observation = object({ source_id: string, image_id: string,
   uncertainties: strings }, ['source_id', 'observations', 'uncertainties']);
 export const CASE_ASSISTANT_TOOLS = [
   { name: 'read_context', description: 'Read the saved conversation, current source manifest, previous complete draft and workbook check findings. Assistant text is not a business source.', inputSchema: object({}) },
-  { name: 'read_source', description: 'Read original extracted document segments, in pages of up to 40. Cite the returned short reference_id; the workbench resolves it to the frozen source. No paths or URLs.',
+  { name: 'read_source', description: 'Read original extracted document segments, in pages of up to 80. Cite the returned short reference_id; the workbench resolves it to the frozen source. No paths or URLs.',
     inputSchema: object({ source_id: string, offset: { type: 'integer', minimum: 0 } }, ['source_id']) },
   { name: 'read_image', description: 'Read the actual selected screenshot or an embedded Word image. Returns real image content and its frozen source identity. Read every image in the manifest.',
     inputSchema: object({ source_id: string, image_id: string }, ['source_id']) },
@@ -35,13 +35,19 @@ export const inject = ['tools'];
 const allowed = new Set(CASE_ASSISTANT_TOOLS.map(tool => `mcp__workbench-case-assistant__${tool.name}`));
 export function apply(ctx) {
   applyJsonRecovery(ctx);
+  const denied = JSON.stringify({ code: 'CASE_ASSISTANT_TOOL_DENIED' });
+  ctx.tools.guard(exec => allowed.has(exec.name) ? undefined : denied);
   ctx.on('agent/created', ({ agent }) => {
     agent.ctx.tools.presentAs('native');
-    const denied = ctx.tools.schemas().map(tool => tool.name).filter(tool => !allowed.has(tool));
-    if (denied.length) agent.ctx.tools.restrict({ deny: denied });
+    agent.ctx.tools.restrict({ allow: [...allowed] });
+    const visible = ctx.tools.schemas(agent).map(tool => tool.name);
+    if (visible.length !== allowed.size || !visible.every(name => allowed.has(name))) {
+      throw new Error('CASE_ASSISTANT_TOOL_ISOLATION_INVALID');
+    }
   });
   ctx.on('tools/pre-execute', (exec, next) => allowed.has(exec.name) ? next()
-    : { kind: 'deny', reason: JSON.stringify({ code: 'CASE_ASSISTANT_TOOL_DENIED' }) });
+    : { kind: 'deny', reason: denied });
+  ctx.provide('workbenchCaseAssistantGuard', { ready: true });
 }
 
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -88,11 +94,12 @@ function invalid(value, schema, field = '$') {
 }
 
 export class CaseAssistantMcpSession {
-  constructor({ projectId, messages = [], sources = [], previous = null, signal, onProgress = async () => {} }) {
+  constructor({ projectId, messages = [], sources = [], previous = null, codegateContext = null, signal, onProgress = async () => {} }) {
     this.signal = signal;
     this.onProgress = onProgress;
     this.messages = clone(messages);
     this.previous = clone(previous);
+    this.codegateContext = clone(codegateContext);
     this.sources = new Map();
     this.images = new Map();
     this.readSegments = new Set();
@@ -129,7 +136,7 @@ export class CaseAssistantMcpSession {
           ...(image.image_id ? { image_id: image.image_id } : {}), mime_type: image.mime_type, sha256: image.sha256, body: Buffer.from(image.body) });
       }
     }
-    if (Buffer.byteLength(JSON.stringify({ messages: this.messages, previous: this.previous })) > 750000) fail('CASE_ASSISTANT_CONTEXT_LIMIT_EXCEEDED');
+    if (Buffer.byteLength(JSON.stringify({ messages, previous, ...(codegateContext && {codegate_context: codegateContext}) })) > 750000) fail('CASE_ASSISTANT_CONTEXT_LIMIT_EXCEEDED');
     for (const message of this.messages.filter(item => item.role === 'user')) this.addReference({ message_id: message.id }, 'U');
     for (const source of this.sources.values()) {
       if (source.kind !== 'IMAGE') for (const segment of source.segments || []) {
@@ -175,6 +182,7 @@ export class CaseAssistantMcpSession {
       await this.onProgress({ stage: 'READING_MATERIALS', tool: toolName });
       return { messages: this.messages.map(message => ({ ...clone(message), ...(message.role === 'user'
         ? { reference_id: this.referenceIds.get(this.referenceKey({ message_id: message.id })) } : {}) })),
+      ...(this.codegateContext ? { codegate_context: clone(this.codegateContext) } : {}),
       previous: clone(this.previous), staged_cases: clone([...this.stagedCases.values()]), sources: [...this.sources.values()].map(source => ({
         source_id: source.snapshot_id, snapshot_id: source.snapshot_id, file_name: source.file_name, kind: source.kind,
         sha256: source.sha256, read_status: source.read_status,
@@ -194,7 +202,7 @@ export class CaseAssistantMcpSession {
       const offset = args.offset || 0;
       const segments = source.segments || [];
       if (offset > segments.length) fail('CASE_ASSISTANT_SOURCE_OFFSET_INVALID');
-      const page = segments.slice(offset, offset + 40);
+      const page = segments.slice(offset, offset + 80);
       for (const segment of page) this.readSegments.add(`${source.snapshot_id}#${segment.segment_id}`);
       await this.onProgress({ stage: 'READING_MATERIALS', tool: toolName, source_id: source.snapshot_id });
       return { source_id: source.snapshot_id, sha256: source.sha256, file_name: source.file_name,
@@ -317,9 +325,13 @@ export async function startCaseAssistantMcp(session) {
   let closing = false;
   let queue = Promise.resolve();
   const server = http.createServer(async (request, response) => {
-    if (closing || request.url !== route || request.method !== 'POST' || request.headers.origin || !['127.0.0.1', '::ffff:127.0.0.1'].includes(request.socket.remoteAddress)) {
+    if (closing || request.url !== route || request.headers.origin || !['127.0.0.1', '::ffff:127.0.0.1'].includes(request.socket.remoteAddress)) {
       response.writeHead(404); response.end(); return;
     }
+    if (request.method === 'GET' || request.method === 'DELETE') {
+      response.writeHead(405, { Allow: 'POST' }); response.end(); return;
+    }
+    if (request.method !== 'POST') { response.writeHead(404); response.end(); return; }
     let message;
     try {
       let body = '';

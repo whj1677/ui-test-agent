@@ -1,3 +1,4 @@
+import {trackCompletion} from '../server/track-completion.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -127,6 +128,7 @@ test('script and batch reserve mutually exclusive preparation windows', async ()
   const m = manager();
   const scripts = new ScriptOperations({ root: os.tmpdir(), buildManager: m });
   const batches = new BatchManager({ root: os.tmpdir(), buildManager: m });
+  batches.get=async()=>({state:'PREVIEW',items:[]});
   let releaseScript;
   scripts.list = () => new Promise(resolve => { releaseScript = resolve; });
   const scriptStart = scripts.start('project', { request_id: 'request-12345678' });
@@ -139,13 +141,13 @@ test('script and batch reserve mutually exclusive preparation windows', async ()
   assert.equal(scripts.starting, false);
 
   let releaseBatch;
-  batches.get = () => new Promise(resolve => { releaseBatch = resolve; });
+  batches.list = () => new Promise(resolve => { releaseBatch = resolve; });
   const batchStart = batches.start('batch-id', 'project', { request_id: 'request-87654321' });
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(batches.starting, true);
   await assert.rejects(scripts.start('project', { request_id: 'request-12345678' }), /BUILD_TASK_ALREADY_ACTIVE/);
-  releaseBatch({ state: 'INVALID', items: [] });
-  await assert.rejects(batchStart, /BATCH_REQUEST_INVALID/);
+  releaseBatch([]);
+  await assert.rejects(batchStart, /BATCH_NO_RUNNABLE_CASES/);
   assert.equal(batches.starting, false);
 });
 
@@ -164,6 +166,7 @@ test('script and batch persistence failures report storage fault', async t => {
   const batches = new BatchManager({ root: unusable, buildManager: n });
   await assert.rejects(batches.save({ batch_id: 'batch-12345678-1234-1234-1234-123456789abc' }));
   assert.equal(n.diagnostics().storage_status, 'FAILED');
+  batches.get=async()=>({state:'PREVIEW',items:[]});
   await assert.rejects(batches.start('batch-id', 'project', { request_id: 'request-87654321' }), /BUILD_STORAGE_UNAVAILABLE/);
 });
 
@@ -267,4 +270,22 @@ test('background terminal write failure remains visible as degraded without a fa
   assert.equal(stored.execution_status, 'RUNNING');
   assert.equal(stored.technical_error.code, 'ENGINE_FAIL');
   assert.throws(() => m.assertStorageWritable(), /BUILD_STORAGE_UNAVAILABLE/);
+});
+
+test('settled completion history is bounded without evicting pending or replacement promises',async()=>{
+  const map=new Map();
+  const pending=Promise.withResolvers(), old=Promise.withResolvers(), replacement=Promise.withResolvers();
+  trackCompletion(map,'pending',pending.promise);
+  trackCompletion(map,'reused',old.promise);
+  trackCompletion(map,'reused',replacement.promise);
+  old.resolve();
+  for(let i=0;i<65;i++)trackCompletion(map,i,Promise.resolve(i));
+  await Promise.resolve();
+  assert.equal(map.size,66);
+  assert.equal(map.has(0),false);
+  assert.equal(map.get('pending'),pending.promise);
+  assert.equal(map.get('reused'),replacement.promise);
+  pending.resolve(); replacement.reject(Error('visible rejection'));
+  await assert.rejects(map.get('reused'),/visible rejection/);
+  assert.equal(map.size,64);
 });

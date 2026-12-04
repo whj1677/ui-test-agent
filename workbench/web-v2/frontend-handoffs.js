@@ -1,3 +1,4 @@
+import { describeError, errorCode, isErrorCode, renderErrorBox } from './error-messages.js';
 import { api } from './api.js';
 
 const esc = value => String(value ?? '').replace(/[&<>"']/g, char => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
@@ -16,7 +17,7 @@ export function frontendHandoffsHtml(data) {
     <p>源码版本：${esc(item.source_revision || '未提供版本号')} · ${item.page_count} 个页面 · ${item.control_count} 个控件</p>
     <p class="muted">模块匹配：${esc([item.module.name, ...item.module.aliases].join('、'))} · 导入时间：${esc(item.imported_at)}</p>
     <details><summary>待确认信息（${item.unresolved.length} 项）与版本记录</summary>
-      ${item.unresolved.length ? `<ul>${item.unresolved.map(issue => `<li>${esc(issue.topic)}：${esc(issue.reason)}</li>`).join('')}</ul>` : '<p>导出包未列出待确认项。实际页面仍需在生成时核对。</p>'}
+      ${item.unresolved.length ? `<ul>${item.unresolved.map(issue => `<li>${esc(issue.topic)}：${esc(isErrorCode(issue.reason) ? describeError(issue.reason) : issue.reason)}</li>`).join('')}</ul>` : '<p>导出包未列出待确认项。实际页面仍需在生成时核对。</p>'}
       <p class="muted">导出编号：${esc(item.package_id)}<br>内容摘要：${esc(item.sha256)}</p></details>
     <button class="button" type="button" data-handoff-id="${esc(item.handoff_id)}" data-handoff-enable="${item.enabled ? 'false' : 'true'}">${item.enabled ? '停用交接资料' : '启用此版本'}</button></article>`).join('')
     : '<p class="muted">尚未导入前端技术交接资料。已有用例仍可直接生成脚本。</p>';
@@ -30,7 +31,7 @@ export async function renderFrontendHandoffs({ projectId, container, isCurrent =
     <p class="muted">同一模块启用新版本后，旧版本及历史脚本会保留。停用仅影响后续生成。</p>
     <form data-handoff-form><div class="field"><span class="handoff-field-label">前端模块导出文件</span><label class="handoff-file-picker"><input type="file" accept=".json,application/json" aria-label="前端模块导出文件" data-handoff-file><span class="handoff-file-button">选择 JSON 文件</span><span class="handoff-file-name" data-handoff-file-label>尚未选择文件</span></label></div>
       <button class="button primary" type="submit" disabled>导入并启用</button></form>
-    <p data-handoff-status role="status" aria-live="polite"></p><p data-handoff-unknown role="alert" hidden></p><button class="button" type="button" data-handoff-retry hidden>重新读取交接资料</button> <button class="button" type="button" data-handoff-ack hidden>我已了解风险，允许再次修改</button><div data-handoff-list>正在读取交接资料，最多等待 15 秒…</div></div>`;
+    <div data-handoff-status role="status" aria-live="polite"></div><p data-handoff-unknown role="alert" hidden></p><button class="button" type="button" data-handoff-retry hidden>重新读取交接资料</button> <button class="button" type="button" data-handoff-ack hidden>我已了解风险，允许再次修改</button><div data-handoff-list>正在读取交接资料，最多等待 15 秒…</div></div>`;
   const form = container.querySelector('[data-handoff-form]'), input = container.querySelector('[data-handoff-file]');
   const fileLabel = container.querySelector('[data-handoff-file-label]');
   const submit = form.querySelector('button'), status = container.querySelector('[data-handoff-status]'), list = container.querySelector('[data-handoff-list]'), retry = container.querySelector('[data-handoff-retry]'), unknown = container.querySelector('[data-handoff-unknown]'), acknowledge = container.querySelector('[data-handoff-ack]');
@@ -66,7 +67,7 @@ export async function renderFrontendHandoffs({ projectId, container, isCurrent =
     retry.disabled = value; acknowledge.disabled = value || needsRefresh;
     for (const button of list.querySelectorAll('button')) button.disabled = value || needsRefresh || writeUnknown;
   };
-  const errorText = error => errors[error.code || error.message] || error.message || '操作未完成，请重试。';
+  const errorText = error => errors[errorCode(error)] || describeError(error);
   const write = async (url, body) => {
     const controller = new AbortController(); let timeout;
     try {
@@ -93,7 +94,7 @@ export async function renderFrontendHandoffs({ projectId, container, isCurrent =
       if (connected()) { list.innerHTML = frontendHandoffsHtml(data); needsRefresh = false; retry.hidden = unknown.hidden; }
     } finally { clearTimeout(timeout); }
   };
-  const refreshFailed = (text, uncertainWrite = false) => {
+  const refreshFailed = (text, error, uncertainWrite = false) => {
     if (!connected()) return;
     needsRefresh = true; retry.hidden = false; refreshMessage = text;
     if (uncertainWrite) {
@@ -101,11 +102,11 @@ export async function renderFrontendHandoffs({ projectId, container, isCurrent =
       unknown.textContent = '原请求可能仍在后台完成并改变启用状态；重新读取列表不能证明它已结束。请先读取并核对，再明确确认风险后才能再次修改。';
       if (!saveGuard('locked')) unknown.textContent += '当前浏览器无法保存此提醒，离开页面前请记录该风险。';
     }
-    status.textContent = `${text} 列表暂未刷新，请重新读取并核对后再操作。`;
+    renderErrorBox(status, error, { message: `${text} 列表暂未刷新，请重新读取并核对后再操作。` });
   };
   const readAfterWrite = async success => {
     try { await refresh(); if (connected()) status.textContent = success; }
-    catch (error) { refreshFailed(`${success} ${errorText(error)}`); }
+    catch (error) { refreshFailed(`${success} ${errorText(error)}`, error); }
   };
   retry.addEventListener('click', async () => {
     if (busy || !connected()) return;
@@ -119,7 +120,7 @@ export async function renderFrontendHandoffs({ projectId, container, isCurrent =
     setBusy(true); status.textContent = '正在重新读取交接资料，最多等待 15 秒…';
     if (hadFocus) for (const type of ['focusin', 'pointerdown', 'keydown']) document.addEventListener(type, moved, true);
     try { await refresh(); readSucceeded = true; if (connected()) { status.textContent = prior ? `${prior} 已重新读取，请核对列表。` : '已重新读取交接资料。'; refreshMessage = ''; } }
-    catch (error) { refreshFailed(`${prior || '读取交接资料未完成。'} ${errorText(error)}`); }
+    catch (error) { refreshFailed(`${prior || '读取交接资料未完成。'} ${errorText(error)}`, error); }
     finally {
       if (hadFocus) for (const type of ['focusin', 'pointerdown', 'keydown']) document.removeEventListener(type, moved, true);
       if (connected()) {
@@ -156,20 +157,20 @@ export async function renderFrontendHandoffs({ projectId, container, isCurrent =
         value = await write(base, { package: document, enabled: true, expected_write_revision: writeRevision });
         if (!value || typeof value.handoff_id !== 'string' || typeof value.module?.name !== 'string' || value.enabled !== true) throw Error('IMPORT_RESPONSE_INVALID');
       } catch (error) {
-        if (error.status === 422 && error.code === 'FRONTEND_HANDOFF_PACKAGE_INVALID') { finishKnownWrite(pending); throw error; }
-        if (error.status === 409 && error.code === 'FRONTEND_HANDOFF_REVISION_CONFLICT') {
+        if (error.status === 422 && errorCode(error) === 'FRONTEND_HANDOFF_PACKAGE_INVALID') { finishKnownWrite(pending); throw error; }
+        if (error.status === 409 && errorCode(error) === 'FRONTEND_HANDOFF_REVISION_CONFLICT') {
           finishKnownWrite(pending);
-          if (connected()) refreshFailed('交接资料已被其他操作修改，本次导入未保存。请重新读取并核对后再手动导入。');
+          if (connected()) refreshFailed('交接资料已被其他操作修改，本次导入未保存。请重新读取并核对后再手动导入。', error);
           return;
         }
-        if (connected()) refreshFailed('导入结果尚未确认，可能已经保存或仍在处理。', true);
+        if (connected()) refreshFailed('导入结果尚未确认，可能已经保存或仍在处理。', error, true);
         return;
       }
       finishKnownWrite(pending);
       if (!connected()) return;
       input.value = ''; fileLabel.textContent = '尚未选择文件';
       await readAfterWrite(`${value.module.name} 已导入并启用，后续匹配模块的生成将使用此版本。`);
-    } catch (error) { if (connected()) status.textContent = errorText(error); }
+    } catch (error) { if (connected()) renderErrorBox(status, error, { message: errorText(error) }); }
     finally { if (connected()) setBusy(false); }
   });
   list.addEventListener('click', async event => {
@@ -192,18 +193,18 @@ export async function renderFrontendHandoffs({ projectId, container, isCurrent =
         value = await write(`${base}/${encodeURIComponent(button.dataset.handoffId)}/enabled`, { enabled, expected_write_revision: writeRevision });
         if (!value || value.handoff_id !== button.dataset.handoffId || value.enabled !== enabled) throw Error('ENABLE_RESPONSE_INVALID');
       } catch (error) {
-        if (error.status === 409 && error.code === 'FRONTEND_HANDOFF_REVISION_CONFLICT') {
+        if (error.status === 409 && errorCode(error) === 'FRONTEND_HANDOFF_REVISION_CONFLICT') {
           finishKnownWrite(pending);
-          if (connected()) refreshFailed('交接资料已被其他操作修改，本次启停未保存。请重新读取并核对后再手动操作。');
+          if (connected()) refreshFailed('交接资料已被其他操作修改，本次启停未保存。请重新读取并核对后再手动操作。', error);
           return;
         }
-        if (connected()) refreshFailed('启用状态的提交结果尚未确认，可能已经保存或仍在处理。', true);
+        if (connected()) refreshFailed('启用状态的提交结果尚未确认，可能已经保存或仍在处理。', error, true);
         return;
       }
       finishKnownWrite(pending);
       if (!connected()) return;
       await readAfterWrite(enabled ? '此版本已启用。' : '已停用。交接资料和历史结果已保留。');
-    } catch (error) { if (connected()) status.textContent = errorText(error); }
+    } catch (error) { if (connected()) renderErrorBox(status, error, { message: errorText(error) }); }
     finally {
       if (hadFocus) for (const type of ['focusin', 'pointerdown', 'keydown']) document.removeEventListener(type, moved, true);
       if (connected()) {
@@ -218,6 +219,6 @@ export async function renderFrontendHandoffs({ projectId, container, isCurrent =
     }
   });
   try { await refresh(); }
-  catch (error) { if (connected()) { if (error.message !== 'FRONTEND_HANDOFF_REVISION_UNAVAILABLE') list.textContent = ''; refreshFailed(`读取交接资料未完成：${errorText(error)}。`); } }
+  catch (error) { if (connected()) { if (errorCode(error) !== 'FRONTEND_HANDOFF_REVISION_UNAVAILABLE') list.textContent = ''; refreshFailed(`读取交接资料未完成：${errorText(error)}。`, error); } }
   finally { if (connected()) setBusy(false); }
 }

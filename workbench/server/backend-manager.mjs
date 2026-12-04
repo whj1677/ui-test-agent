@@ -1,3 +1,4 @@
+import {trackCompletion} from './track-completion.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
@@ -66,8 +67,8 @@ export class BackendManager {
     if (item.project_id !== project || (item.plan_id || item.environment_id) !== id) fail('BACKEND_PROJECT_MISMATCH');
     return item;
   }
-  async all(project) {
-    await this.caseStore.getProject(project) || fail('CASE_PROJECT_NOT_FOUND');
+  async all(project, snapshot) {
+    (snapshot ?? await this.caseStore.getProject(project)) || fail('CASE_PROJECT_NOT_FOUND');
     const directory = path.join(this.root, checkId(project)); await fs.mkdir(directory, { recursive: true });
     return Promise.all((await fs.readdir(directory)).filter(file => /^(plan|env)-[a-f0-9-]{36}\.json$/.test(file)).map(file => this.get(project, file.slice(0, -5))));
   }
@@ -91,21 +92,21 @@ export class BackendManager {
       await this.runStore.updateRun(run.run_id, current => ({ ...current, schema: 'workbench/backend-run-v1', status: 'INTERRUPTED', execution_status: 'INTERRUPTED', result: 'INTERRUPTED', test_status: 'INTERRUPTED', complete_pass: false, finished_at: now(), technical_error: { code: 'SERVICE_INTERRUPTED_NO_REPLAY' }, cleanup_status: 'UNKNOWN_AFTER_INTERRUPTION', cleanup_error: current.namespace_id ? { code: 'BACKEND_CLEANUP_UNVERIFIED_AFTER_RESTART', manual_recovery_required: true, namespace_id: current.namespace_id } : null }));
     }
   }
-  async context(project, caseId, version, bindingVersion) {
-    const itemProject = await this.caseStore.getProject(project);
+  async context(project, caseId, version, bindingVersion, snapshot) {
+    const itemProject = snapshot ?? await this.caseStore.getProject(project);
     const item = itemProject?.cases.find(entry => entry.case_id === caseId);
     const caseVersion = item?.versions.find(entry => entry.version === version);
     if (!caseVersion || caseVersion.content.case_type !== 'BACKEND' || caseVersion.content.status !== 'CONFIRMED') fail('BACKEND_CONFIRMED_CASE_REQUIRED');
     if (item.current_version !== version) fail('BACKEND_CASE_VERSION_STALE');
-    const { bindings } = await this.requirementsManager.getBindings(project, caseId);
+    const { bindings } = await this.requirementsManager.getBindings(project, caseId, itemProject);
     const binding = bindings.find(entry => entry.version === bindingVersion);
     if (!binding || binding.project_id !== project || binding.case_id !== caseId || binding.status !== 'COMPLETE' || binding.confirmation_status !== 'CONFIRMED' || binding.case_version !== version || binding.case_content_sha256 !== caseVersion.content_sha256) fail('BACKEND_CONFIRMED_BINDING_REQUIRED');
-    const source = await this.requirementsManager.getSource(project, binding.protocol_source_id);
+    const source = await this.requirementsManager.getSource(project, binding.protocol_source_id, itemProject);
     if (source.project_id !== project || source.kind !== 'PROTOCOL' || source.sha256 !== binding.protocol_sha256) fail('BACKEND_PROTOCOL_STALE');
     return { project: itemProject, caseVersion: { ...caseVersion, case_id: caseId }, binding, protocol: source };
   }
-  async environment(project, id) {
-    await this.projectEnvironments?.assert(project, 'backend', id);
+  async environment(project, id, snapshot) {
+    await this.projectEnvironments?.assert(project, 'backend', id, snapshot);
     const environment = await this.get(project, id);
     if (environment.plan_id || environment.environment_id !== id || environment.configuration_sha256 !== environmentHash(environment)) fail('BACKEND_ENVIRONMENT_IDENTITY_CHANGED');
     validateBackendEnvironment(environment); return environment;
@@ -149,9 +150,9 @@ export class BackendManager {
     environment.id = environment.environment_id; validateBackendEnvironment(environment); environment.configuration_sha256 = environmentHash(environment);
     return this.save(environment);
   }); }
-  async list(project, caseId) {
-    const all = await this.all(project);
-    const binding = await this.projectEnvironments?.binding(project);
+  async list(project, caseId, snapshot) {
+    const all = await this.all(project, snapshot);
+    const binding = await this.projectEnvironments?.binding(project, snapshot);
     const generationAvailable = this.harnessManager ? this.harnessManager.available() : Boolean(this.modelClient);
     return { environments: all.filter(item => item.environment_id && !item.plan_id && (!this.projectEnvironments || item.environment_id === binding?.backend_environment_id)), plans: all.filter(item => item.plan_id && (!caseId || item.case_id === caseId)).sort((a, b) => b.created_at.localeCompare(a.created_at)), model_available: generationAvailable,
       ...(this.projectEnvironments ? { project_environment_required: true, environment_binding: binding } : {}),
@@ -341,20 +342,23 @@ export class BackendManager {
     return this.save(plan);
   }); }
   automationIdentity(plan) { return { kind: 'HTTP_JSON', project_id: plan.project_id, case_id: plan.case_id, case_version: plan.case_version, content_sha256: plan.content_sha256, source_task_id: plan.plan_id, candidate_version: plan.version, bundle_sha256: plan.execution_sha256, environment_id: plan.environment_id }; }
-  async automation(project, caseId, version) {
-    const { plans } = await this.list(project, caseId); const candidates = [];
+  async automation(project, caseId, version, checks) {
+    const { plans } = checks ? await checks.check('backend-plans', () => this.list(project, null, checks.project)) : await this.list(project, caseId);
+    const candidates = [];
     for (const plan of plans) {
-      let reason = null; try { await this.resolve(project, plan.plan_id); } catch (error) { reason = safeCode(error, 'BACKEND_PLAN_UNAVAILABLE'); }
+      if (caseId && plan.case_id !== caseId) continue;
+      let reason = null; try { await this.resolve(project, plan.plan_id, checks); } catch (error) { reason = safeCode(error, 'BACKEND_PLAN_UNAVAILABLE'); }
       candidates.push({ source_task_id: plan.plan_id, created_at: plan.created_at, script_version: plan.version, applies_to_selected_version: plan.case_version === version, reason, selection: this.automationIdentity(plan) });
     }
     return { candidates };
   }
-  async resolve(project, id) {
+  async resolve(project, id, checks) {
     const plan = await this.get(project, id);
     if (plan.state === 'FAILED') fail('SCRIPT_GENERATION_FAILED');
     if (plan.state !== 'CONFIRMED') fail('BACKEND_PLAN_REVIEW_REQUIRED');
-    const context = await this.context(project, plan.case_id, plan.case_version, plan.binding_version);
-    const environment = await this.environment(project, plan.environment_id);
+    const context = await this.context(project, plan.case_id, plan.case_version, plan.binding_version, checks?.project);
+    const environment = checks ? await checks.check('backend-env/' + plan.environment_id,
+      () => this.environment(project, plan.environment_id, checks.project)) : await this.environment(project, plan.environment_id);
     if (plan.content_sha256 !== context.caseVersion.content_sha256 || plan.binding_id !== context.binding.binding_id || plan.protocol_sha256 !== context.binding.protocol_sha256 || plan.environment_sha256 !== environment.configuration_sha256 || plan.execution_sha256 !== hash(plan.execution)) fail('BACKEND_PLAN_IDENTITY_CHANGED');
     if (plan.generation_session) {
       const candidate = plan.generation_session.candidate, tested = plan.generation_session.self_tests?.at(-1);
@@ -364,19 +368,20 @@ export class BackendManager {
     }
     validateBackendExecution({ ...context, execution: plan.execution, environment }); return { ...context, plan, environment };
   }
-  async resolveSelection(selection) {
+  async resolveSelection(selection, checks) {
     if (!selection || Object.keys(selection).length !== identityFields.length) fail('BACKEND_SELECTION_MISMATCH');
-    const context = await this.resolve(selection.project_id, selection.source_task_id); const expected = this.automationIdentity(context.plan);
+    const context = await this.resolve(selection.project_id, selection.source_task_id, checks); const expected = this.automationIdentity(context.plan);
     if (identityFields.some(key => selection[key] !== expected[key])) fail('BACKEND_SELECTION_MISMATCH');
     return context;
   }
-  async start(selection, { batch_id, software_version } = {}) { return this.serial(async () => {
+  async start(selection, { batch_id, software_version, signal: batchSignal } = {}) { return this.serial(async () => {
     if (this.generationBatchActive) fail('WORKBENCH_BUSY');
     this.writable(); if (this.active || (!batch_id && this.otherActive())) fail('BACKEND_EXECUTOR_BUSY');
     const active = { kind: 'preparing-run', project_id: selection.project_id, controller: new AbortController() }; this.active = active;
+    const signal = batchSignal ? AbortSignal.any([batchSignal, active.controller.signal]) : active.controller.signal;
     try {
       const context = await this.resolveSelection(selection); this.writable();
-      if (active.controller.signal.aborted) fail('BACKEND_CANCELLED');
+      if (signal.aborted) fail('BACKEND_CANCELLED');
       const runId = 'backend-' + randomUUID();
       const run = { schema: 'workbench/backend-run-v1', runner_kind: 'HTTP_JSON', run_id: runId, project_id: selection.project_id, case_id: selection.case_id, case_version: selection.case_version, executed_case_id: selection.case_id, executed_case_version: selection.case_version,
         external_id: context.caseVersion.content.external_id, executed_external_id: context.caseVersion.content.external_id, case_title: context.caseVersion.content.title, frozen_case_content: context.caseVersion.content, content_sha256: selection.content_sha256, executed_content_sha256: selection.content_sha256, selection: clone(selection), source_build_task_id: context.plan.plan_id, script_version: context.plan.version,
@@ -384,18 +389,19 @@ export class BackendManager {
       await this.runStore.createRun(run); Object.assign(active, { kind: 'run', run_id: runId });
       const completion = (async () => {
         try {
-          const result = await this.execute({ ...context, execution: context.plan.execution, signal: active.controller.signal, onEvidence: async event => {
+          if (signal.aborted) fail('BACKEND_CANCELLED');
+          const result = await this.execute({ ...context, execution: context.plan.execution, signal, onEvidence: async event => {
             if (event.type !== 'request-started' || event.phase !== 'setup') return;
             await this.runStore.updateRun(runId, current => ({ ...current, namespace_id: event.run_id }));
           } });
           const { schema: resultSchema, run_id: namespaceId, ...facts } = result;
           await this.runStore.updateRun(runId, current => ({ ...current, ...facts, schema: 'workbench/backend-run-v1', result_schema: resultSchema, run_id: runId, namespace_id: namespaceId, result: result.status, test_status: result.status, finished_at: now(), http_evidence: { setup: result.setup, steps: result.steps, cleanup: result.cleanup } }));
         } catch (error) {
-          const cancelled = active.controller.signal.aborted;
+          const cancelled = signal.aborted;
           await this.runStore.updateRun(runId, current => ({ ...current, status: cancelled ? 'CANCELLED' : 'FAILED', execution_status: cancelled ? 'CANCELLED' : 'FINISHED', result: cancelled ? 'CANCELLED' : 'FAILED', test_status: cancelled ? 'CANCELLED' : 'FAILED', complete_pass: false, finished_at: now(), technical_error: { code: safeCode(error, 'BACKEND_EXECUTION_FAILED') }, cleanup_status: 'UNVERIFIED_AFTER_EXECUTION_ERROR' }));
         } finally { if (this.active === active) this.active = null; }
       })();
-      this.completions.set(runId, completion); this.completion = completion; active.completion = completion;
+      trackCompletion(this.completions, runId, completion); this.completion = completion; active.completion = completion;
       void completion.catch(error => { this.storageFault = safeCode(error, 'BACKEND_STORAGE_WRITE_FAILED'); });
       return clone(run);
     } catch (error) { if (this.active === active) this.active = null; throw error; }

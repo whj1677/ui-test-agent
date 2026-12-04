@@ -73,12 +73,36 @@ const backendStepSummaries = evidence => (evidence?.steps||[]).map(step=>{
   return {order:step.order,status:step.status||'未记录',actual};
 });
 
+const inlineMediaUrl = /^data:[^,]*;base64,/i;
+
+function withoutInlineMedia(value) {
+  if (Array.isArray(value)) return value.map(withoutInlineMedia);
+  if (ArrayBuffer.isView(value) || value instanceof ArrayBuffer) return null;
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(Object.entries(value).filter(([key]) => !inlineMediaUrl.test(key))
+      .map(([key, item]) => [key, withoutInlineMedia(item)]));
+  }
+  return typeof value === 'string' && inlineMediaUrl.test(value) ? null : value;
+}
+
+export function structuredReportSnapshot(snapshot) {
+  const report = withoutInlineMedia(snapshot);
+  for (const entry of report.entries) {
+    for (const media of entry.media ?? []) {
+      delete media.data_url;
+      media.included = false;
+    }
+  }
+  return report;
+}
+
 export class ReportSnapshots {
   #listCache = new Map();
   #listLoads = new Map();
-  constructor({root,caseStore,batchManager,records,store,buildStore,nativeArtifact,nativeTask}) {Object.assign(this,{root,caseStore,batchManager,records,store,buildStore,nativeArtifact,nativeTask});this.queue=Promise.resolve();this.pending=new Map();}
+  constructor({root,caseStore,batchManager,records,nativeRecords,store,buildStore,nativeArtifact,nativeTask}) {Object.assign(this,{root,caseStore,batchManager,records,nativeRecords,store,buildStore,nativeArtifact,nativeTask});this.queue=Promise.resolve();this.pending=new Map();}
   file(id) {if(!/^report-[a-f0-9]{40}$/.test(id))throw Error('REPORT_ID_INVALID');return path.join(this.root,id+'.json');}
   async get(id,project){const r=JSON.parse(await fs.readFile(this.file(id),'utf8'));if(r.project.project_id!==project)throw Error('REPORT_PROJECT_MISMATCH');return r;}
+  structuredJson(snapshot) { return structuredReportSnapshot(snapshot); }
   async html(id,project){const r=await this.get(id,project),file=this.file(id).replace(/\.json$/,'.html');try{return await fs.readFile(file,'utf8');}catch(e){if(e.code!=='ENOENT')throw e;}const html=renderReport(r);try{await fs.writeFile(file,html,{flag:'wx'});}catch(e){if(e.code!=='EEXIST')throw e;}return fs.readFile(file,'utf8');}
   async list(project){
     await fs.mkdir(this.root,{recursive:true});
@@ -140,8 +164,12 @@ export class ReportSnapshots {
   }
   async latestPreview(projectId,group_key='all'){
     const project=await this.caseStore.getProject(projectId);if(!project)throw Error('CASE_PROJECT_NOT_FOUND');
-    const [records,batches]=await Promise.all([this.records(projectId),this.batchManager?.list?.(projectId) || []]);
-    return selectProjectLatest(structuredClone(project),structuredClone(records),structuredClone(batches),{group_key});
+    const [records, native, batches] = await Promise.all([
+      this.records(projectId), this.nativeRecords?.(projectId, { summary: true }) ?? { records: [], tasks: [] },
+      this.batchManager?.list?.(projectId) || [],
+    ]);
+    return { ...selectProjectLatest(structuredClone(project), [...records, ...native.records], structuredClone(batches), {group_key}),
+      native_tasks: native.tasks, native_records: native.records };
   }
   create(projectId,input){const key=projectId+':'+input.request_id,fingerprint=digest(JSON.stringify(input)),prior=this.pending.get(key);if(prior)return prior.fingerprint===fingerprint?prior.promise:Promise.reject(Error('REPORT_REQUEST_CONFLICT'));const controller=new AbortController();const next=this.queue.then(()=>this.createSnapshot(projectId,input,controller.signal));const promise=next.finally(()=>this.pending.delete(key));this.pending.set(key,{controller,promise,fingerprint});this.queue=promise.catch(()=>{});return promise;}
   async cancel(projectId,input){const pending=this.pending.get(projectId+':'+input.request_id);if(pending){pending.controller.abort();return {state:'CANCEL_REQUESTED'};}const id='report-'+digest(projectId+':'+input.request_id).slice(0,40);try{const r=await this.get(id,projectId);return{state:'FINISHED',report_id:r.report_id};}catch(e){if(e.code!=='ENOENT')throw e;return{state:'NOT_FOUND'};}}
@@ -155,7 +183,8 @@ export class ReportSnapshots {
     const reportId='report-'+digest(projectId+':'+input.request_id).slice(0,40),fingerprint=digest(JSON.stringify(input));
     try{const old=await this.get(reportId,projectId);if(old.fingerprint!==fingerprint)throw Error('REPORT_REQUEST_CONFLICT');return old;}catch(e){if(e.code!=='ENOENT')throw e;}
     const project=await this.caseStore.getProject(projectId);if(!project)throw Error('CASE_PROJECT_NOT_FOUND');
-    const records=structuredClone(await this.records(projectId));let batch=null,items,latest=null,task=null;
+    const [ordinary, native] = await Promise.all([this.records(projectId), this.nativeRecords?.(projectId, { summary: false }) ?? []]);
+    const records=structuredClone([...ordinary, ...native]);let batch=null,items,latest=null,task=null;
     if(input.scope==='native_task'){
       if(!this.nativeTask)throw Error('REPORT_NATIVE_TASK_UNAVAILABLE');
       task=structuredClone(await this.nativeTask(projectId,input.task_id));
@@ -191,6 +220,8 @@ export class ReportSnapshots {
       items=latest.groups.flatMap(group=>group.entries.map(e=>({...e,group_key:group.group_key,
         case_id:e.case_id,external_id:e.external_id,state:e.state})));
     }
+    const frozen = batch?.codegate ?? (input.scope === 'run' && records.find(r => r.run_id === input.run_id)?.codegate);
+    let mixedCodegatePrd = false;
     const entries=[];let total=0;
     for(const item of items){
       checkCancelled();
@@ -207,7 +238,12 @@ export class ReportSnapshots {
       const stepEvidence=run?.schema==='workbench/backend-run-v1'&&run.http_evidence
         ?backendStepSummaries(httpEvidence)
         :clean(run?.step_replay?.steps||run?.step_coverage?.items||run?.steps||[],{authorizedBusinessScopes});
-      const entry={case_id:item.case_id,external_id:item.external_id,title:content?.title||item.title,case_version:item.case_version,content_sha256:run?.executed_content_sha256||run?.content_sha256||item.content_sha256,
+      const runFreeze = run?.codegate;
+      if (batch && frozen && run && (runFreeze?.codegate_server_url !== frozen.codegate_server_url ||
+        ['requirement_id','prd_id','prd_content_sha256'].some(key => runFreeze?.codegate_context[key] !== frozen.codegate_context[key])))
+        mixedCodegatePrd = true;
+      const frozenEntry = frozen && (runFreeze?.entries[0] ?? frozen.entries[entries.length]);
+      const entry={...(frozenEntry && {...frozenEntry, actual_executed_at: run?.started_at || item.execution_timing?.started_at || (item.run_id ? frozenEntry.actual_executed_at : null)}),case_id:item.case_id,external_id:item.external_id,title:content?.title||item.title,case_version:item.case_version,content_sha256:run?.executed_content_sha256||run?.content_sha256||item.content_sha256,
         ...(item.blocker ? { blocker:clean({ code:item.blocker.code, summary:item.blocker.summary }) } : {}),
         manual_checks:clean(run?.manual_checks||[]),
         prepared_accounts:clean(run?.prepared_accounts || item.account_plan?.accounts?.map(({account, confirmation})=>({account, confirmation})) || []),
@@ -257,7 +293,7 @@ export class ReportSnapshots {
       return {...group,counts:latestCountsFor(selected),entries:selected.map(e=>({group_key:e.group_key,case_id:e.case_id,run_id:e.run_id}))};
     });
     const frozenCounts=latest?{...latestCountsFor(entries),count_unit:'CASE_SCOPE'}:null;
-    const snapshot={schema:'workbench/report-snapshot-v1',report_id:reportId,fingerprint,created_at:new Date().toISOString(),report_service_identity:this.serviceIdentity||null,project:{project_id:projectId,name:clean(project.name)},scope:input.scope,batch_id:batch?.batch_id||null,run_id:input.scope==='run'?input.run_id:null,attachment_bytes:total,
+    const snapshot={schema:'workbench/report-snapshot-v1',report_id:reportId,...(frozen && {codegate_context:frozen.codegate_context,codegate_server_url:frozen.codegate_server_url}),...(mixedCodegatePrd && {codegate_mixed_prd:true}),fingerprint,created_at:new Date().toISOString(),report_service_identity:this.serviceIdentity||null,project:{project_id:projectId,name:clean(project.name)},scope:input.scope,batch_id:batch?.batch_id||null,run_id:input.scope==='run'?input.run_id:null,attachment_bytes:total,
       counts:frozenCounts||{requested:entries.length,executed:entries.filter(e=>['PASSED','FAILED','TIMEDOUT','TIMED_OUT','ERROR','CANCELLED'].includes(e.result)).length,passed:entries.filter(e=>e.result==='PASSED'&&e.state!=='INCOMPLETE').length,failed:entries.filter(e=>['FAILED','TIMEDOUT','TIMED_OUT','ERROR','CANCELLED'].includes(e.result)).length,...(entries.some(e=>e.state==='INCOMPLETE')?{incomplete:entries.filter(e=>e.state==='INCOMPLETE').length}:{}),not_run:entries.filter(e=>!['PASSED','FAILED','TIMEDOUT','TIMED_OUT','ERROR','CANCELLED','INCOMPLETE'].includes(e.result)).length},entries,
       ...(task?{task_id:task.id,task_status:task.status}:{}),
       ...(latest?{group_key:latest.group_key,case_count:latest.case_count,entry_count:entries.length,cutoff_at:latest.cutoff_at,

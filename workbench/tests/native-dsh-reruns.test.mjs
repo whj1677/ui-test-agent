@@ -6,6 +6,7 @@ import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { NativeDshManager } from '../server/native-dsh/manager.mjs';
 import { nativeDshRoute } from '../server/native-dsh/routes.mjs';
+import { contentHash } from '../server/cases/excel.mjs';
 import { registeredRunEvidence } from '../server/native-dsh/reruns.mjs';
 
 const digest = value => createHash('sha256').update(value).digest('hex');
@@ -114,13 +115,16 @@ test('frozen rerun records its original environment when configuration changes d
     if (first) { first = false; reportCheckStarted(); await pendingCheck; }
     return { status: 'VALID', session_version: 'auth-v1' };
   };
-  const creating = f.manager.createRerun(f.projectId, f.input());
+  const input = f.input();
+  const creating = f.manager.createRerun(f.projectId, input);
   await checkStarted;
+  assert.deepEqual(await f.manager.requestReceipt(f.projectId,input.request_id),{status:'STARTING',task:null});
   original.name = '旧对象被修改';
   original.normal_url = 'http://changed.invalid';
   f.manager.buildManager.developmentEnvironments[0] = { ...original, name: '替换后的环境' };
   releaseCheck();
   const task = await creating;
+  assert.equal((await f.manager.requestReceipt(f.projectId,input.request_id)).task.id,task.id);
   await f.manager.completion;
   const saved = await f.manager.get(f.projectId, task.id);
   assert.equal(saved.environment_snapshot.name, '复跑原环境');
@@ -186,4 +190,219 @@ test('registered evidence remaps file references consistently and rerun routes e
     await nativeDshRoute(args); assert.equal(status, 403); assert.equal(called, false);
     await nativeDshRoute({ ...args, trustedMutation: () => true }); assert.equal(called, true); assert.equal(status, suffix.includes('preflight') ? 200 : 202);
   }
+});
+
+test('a failed STOPPING write still aborts immediately and dispatches no further item', async t => {
+  const f=await fixture(t);
+  const accept=f.manager.acceptTask.bind(f.manager);
+  f.manager.acceptTask=(value,task)=>{task.items.push({...task.items[0],case_id:'second'});return accept(value,task);};
+  f.setExecute(({signal})=>new Promise(resolve=>signal.addEventListener('abort',()=>resolve({status:'CANCELLED',artifacts:[]}))));
+  const task=await f.manager.createRerun(f.projectId,f.input());
+  await until(()=>f.executions.length===1);
+  const save=f.manager.save.bind(f.manager);
+  f.manager.save=value=>{
+    if(value.tasks.at(-1).status==='STOPPING')throw Error('STOP_WRITE_FAILED');
+    return save(value);
+  };
+  const stopping=f.manager.stop(f.projectId,task.id);
+  assert.equal(f.manager.active.stopRequested,true);
+  assert.equal(f.executions[0].signal.aborted,true);
+  await assert.rejects(stopping,/STOP_WRITE_FAILED/);
+  await f.manager.completion;
+  const saved=await f.manager.get(f.projectId,task.id);
+  assert.equal(saved.status,'CANCELLED');assert.equal(saved.items[1].status,'NOT_RUN');
+  assert.equal(f.executions.length,1);
+});
+
+test('a terminal write contains the entire outcome and exposes a storage fault on failure', async t=>{
+  const f=await fixture(t), save=f.manager.save.bind(f.manager);
+  let writes=0;
+  f.manager.save=value=>{
+    const task=value.tasks.at(-1);
+    if(task.kind==='FROZEN_SCRIPT_RERUN' && task.status==='PARTIAL'){
+      writes++;
+      assert.ok(task.finished_at);assert.ok(Number.isFinite(task.elapsed_ms));
+      assert.ok(task.stage);assert.equal(task.error,null);
+      throw Error('DISK_FULL');
+    }
+    return save(value);
+  };
+  const task=await f.manager.createRerun(f.projectId,f.input());
+  await assert.rejects(f.manager.completion,/DISK_FULL/);
+  assert.equal(writes,1);assert.equal(f.manager.storageFault,true);
+  assert.equal(f.manager.lastDiagnostic.task_id,task.id);
+  assert.equal(f.manager.lastDiagnostic.phase,'SAVE_TERMINAL_STATE');
+  assert.equal((await f.manager.get(f.projectId,task.id)).finished_at,undefined);
+});
+
+test('shutdown during the acceptance write interrupts the receipt without starting a child',async t=>{
+  const f=await fixture(t), save=f.manager.save.bind(f.manager);
+  f.manager.save=async value=>{
+    await save(value);
+    if(value.tasks.at(-1).kind==='FROZEN_SCRIPT_RERUN')f.manager.shutdownRequested=true;
+  };
+  const task=await f.manager.createRerun(f.projectId,f.input());
+  assert.equal(task.status,'INTERRUPTED');assert.ok(task.finished_at);
+  assert.equal((await f.manager.get(f.projectId,task.id)).status,'INTERRUPTED');
+  assert.equal(f.executions.length,0);
+});
+
+test('matching job clearance releases retained protection exactly once',async t=>{
+  const f=await fixture(t);
+  const owner={wrapper_pid:417,wrapper_started_utc_ticks:'631000000000',stop_event:'Local-test-'+randomUUID(),meta_path:path.join(f.root,'job.json')};
+  f.setExecute(async ({onOwnedProcess})=>{await onOwnedProcess(owner);return {status:'ERROR',stop_unconfirmed:true,artifacts:[]};});
+  const task=await f.manager.createRerun(f.projectId,f.input());await f.manager.completion;
+  assert.equal(f.protectedCount(),1);
+  const meta={schema:'workbench/owned-process-meta-v1',...owner,status:'STOPPED',job_cleared:true};
+  await fs.writeFile(owner.meta_path,JSON.stringify({...meta,wrapper_started_utc_ticks:'2'}));
+  assert.equal((await f.manager.stop(f.projectId,task.id)).status,'STOP_UNCONFIRMED');
+  await fs.writeFile(owner.meta_path,JSON.stringify(meta));
+  const [a,b]=await Promise.all([f.manager.reconcileStop(f.projectId,task.id),f.manager.stop(f.projectId,task.id)]);
+  assert.equal(a.status,'CANCELLED');assert.equal(b.status,'CANCELLED');
+  assert.equal(f.manager.active,null);assert.equal(f.protectedCount(),0);assert.equal(f.manager.storageFault,false);
+  await f.manager.update(f.projectId,task.id,t=>{t.status='STOPPING';});
+  await f.manager.init();
+  assert.equal((await f.manager.get(f.projectId,task.id)).status,'INTERRUPTED');
+});
+
+test('shutdown while preflight is pending drains the request without creating a receipt',async t=>{
+  const f=await fixture(t), input=f.input();
+  const entered=Promise.withResolvers(), release=Promise.withResolvers();
+  const sessions=f.manager.buildManager.authSessions,check=sessions.check;
+  sessions.check=async scope=>{entered.resolve();await release.promise;return check(scope);};
+  const pending=f.manager.createRerun(f.projectId,input);await entered.promise;
+  const shutdown=f.manager.shutdown();release.resolve();
+  await assert.rejects(pending,/SERVICE_STOPPING/);await shutdown;
+  assert.deepEqual(await f.manager.requestReceipt(f.projectId,input.request_id),{status:'NOT_FOUND',task:null});
+  assert.equal(f.executions.length,0);
+});
+
+for (const stopAt of [1, 2]) {
+  test('low disk at ' + (stopAt === 1 ? 'task' : 'item') + ' admission reports pending and completed counts', async t => {
+    const f = await fixture(t);
+    let calls = 0;
+    f.manager.diskPreflight = async () => ++calls < stopAt ? { ok: true } : { ok: false, code: 'LOW_DISK', free_bytes: 100, required_bytes: 200 };
+    const task = await f.manager.createRerun(f.projectId, f.input());
+    await f.manager.completion;
+    const saved = await f.manager.get(f.projectId, task.id);
+    assert.equal(saved.error, 'LOW_DISK');
+    assert.equal(saved.disk_budget.completed_count, 0);
+    assert.equal(saved.disk_budget.pending_count, 1);
+    assert.equal(saved.items[0].reason, 'LOW_DISK');
+    assert.equal(f.executions.length, 0);
+  });
+}
+
+test('low disk between two items retains the first verdict and skips only the pending item', async t => {
+  const f = await fixture(t);
+  const accept = f.manager.acceptTask.bind(f.manager);
+  f.manager.acceptTask = (session, task) => {
+    task.items.push({ ...task.items[0], case_id: 'second' });
+    return accept(session, task);
+  };
+  f.manager.diskPreflight = async () => f.executions.length
+    ? { ok: false, code: 'LOW_DISK', free_bytes: 100, required_bytes: 200 } : { ok: true };
+  const task = await f.manager.createRerun(f.projectId, f.input());
+  await f.manager.completion;
+  const saved = await f.manager.get(f.projectId, task.id);
+  assert.equal(saved.status, 'PARTIAL');
+  assert.equal(saved.items[0].status, 'FAILED');
+  assert.equal(saved.items[1].reason, 'LOW_DISK');
+  assert.equal(saved.disk_budget.completed_count, 1);
+  assert.equal(saved.disk_budget.pending_count, 1);
+  assert.equal(f.executions.length, 1);
+});
+
+test('evidence stage is visible to polling without rewriting the session', async t => {
+  const f = await fixture(t);
+  f.setExecute(async ({ onProgress, identity }) => {
+    const before = await fs.readFile(f.sessionFile);
+    onProgress({ type: 'stage', stage: 'GENERATING_EVIDENCE' });
+    const current = await f.manager.progress(f.projectId, identity.source_task_id);
+    assert.equal(current.stage, 'GENERATING_EVIDENCE');
+    assert.equal(current.current_item.status, 'RUNNING');
+    assert.deepEqual(await fs.readFile(f.sessionFile), before);
+    return { status: 'PASSED', artifacts: [], evidence_status: 'INCOMPLETE' };
+  });
+  const task = await f.manager.createRerun(f.projectId, f.input());
+  await f.manager.completion;
+  const saved = await f.manager.get(f.projectId, task.id);
+  assert.equal(saved.runs[0].status, 'PASSED');
+  assert.notEqual(saved.stage, 'GENERATING_EVIDENCE');
+});
+
+test('explicit and project preflight scale to 501 cases and dispatch one serial parent with fresh source checks', async t => {
+  const f = await fixture(t), {manager, projectId, project} = f;
+  const selections = [f.selection];
+  for (let i = 1; i <= 500; i++) {
+    const external_id = 'TC-' + (1000 + i), case_id = 'case-' + i;
+    const content = {...project.cases[0].versions[0].content, external_id, case_type:'UI', status:'CONFIRMED'};
+    const content_sha256 = contentHash(content), entry = 'specs/' + external_id + '.spec.mjs';
+    const script = Buffer.from('export default ' + i), script_sha256 = digest(script);
+    const manifest = [{path:entry, bytes:script.length, sha256:script_sha256}], bundle_sha256 = digest(JSON.stringify(manifest));
+    const id = 'imported-script-' + digest(entry);
+    const pkg = {schema:'workbench/script-package-v1', runtime:'PLAYWRIGHT', case_content_sha256:content_sha256, entry,
+      manifest, files:[{path:entry, content_base64:script.toString('base64')}], script_sha256, bundle_sha256};
+    project.cases.push({case_id, current_version:1, versions:[{version:1, content, content_sha256, imported_scripts:[{id, package:pkg}]}]});
+    selections.push({source_kind:'IMPORTED_SCRIPT', source_draft_id:id, case_id, case_version:1, content_sha256, script_sha256, bundle_sha256});
+  }
+  project.cases.push({case_id:'missing', current_version:1, versions:[]});
+  // Keep the large fixture in memory. Real manifests, content hashes, manager admission and dispatch are exercised.
+  const session = await manager.load(projectId);
+  manager.loadSession = async () => session;
+  manager.save = async () => {};
+  manager.diskPreflight = async () => ({ok:true});
+  manager.console = () => assert.fail('reruns must never scan the full console');
+  let reads = 0, auth = 0, probes = 0;
+  manager.caseStore.getProject = async () => { reads++; return project; };
+  manager.buildManager.authSessions.check = async () => { auth++; return {status:'VALID', session_version:'v1'}; };
+  manager.buildManager.developmentEnvironments[0].check = async () => { probes++; };
+  manager.projectEnvironments.binding = async () => ({ui_environment_id:'env-one'});
+  const preflight = async body => {
+    reads = auth = probes = 0;
+    const result = await manager.previewRerun(projectId, body);
+    assert.equal(result.allowed, true, result.reason);
+    assert.deepEqual([reads, auth, probes], [1, 1, 1]);
+    return result;
+  };
+  for (const count of [1,20,21,501]) assert.equal((await preflight({items:selections.slice(0,count)})).items.length, count);
+  await assert.rejects(manager.previewRerun(projectId,{items:[]}), /CASES_INVALID/);
+  await assert.rejects(manager.previewRerun(projectId,{items:[f.selection,{...f.selection,case_version:2}]}), /CASES_INVALID/);
+  const preview = await preflight({scope:'project'});
+  assert.deepEqual(preview.skipped, [{case_id:'missing',reason:'NATIVE_DSH_RERUN_SOURCE_NOT_FOUND'}]);
+  const dispatched = [], parents = new Set();
+  let executing = 0;
+  f.setExecute(async ({identity}) => {
+    assert.equal(++executing, 1);
+    parents.add(identity.source_task_id);
+    dispatched.push(identity.executed_case_id);
+    await Promise.resolve();
+    executing--;
+    return {status:'PASSED', artifacts:[], evidence_status:'COMPLETE'};
+  });
+  const input = {scope:'project', allow_execution:true, request_id:randomUUID(), environment_identity:preview.environment_identity};
+  await assert.rejects(manager.createRerun(projectId,{...input, selection_sha256:'stale'}), /SOURCE_CHANGED/);
+  probes = auth = 0;
+  const task = await manager.createRerun(projectId, {...input, selection_sha256:preview.selection_sha256});
+  await manager.completion;
+  assert.equal(session.tasks.at(-1).status, 'COMPLETED');
+  assert.deepEqual([...parents], [task.id]);
+  assert.deepEqual(dispatched, selections.map(row => row.case_id));
+  assert.equal(probes, 1 + selections.length);
+  assert.equal(auth, 1);
+});
+
+test('mutation between admission and dispatch blocks the individual run without rescanning history',async t=>{
+  const f=await fixture(t);
+  f.manager.console=()=>assert.fail('unexpected full console');
+  let checks=0;
+  f.manager.diskPreflight=async()=>{
+    if(++checks===2)await fs.writeFile(path.join(f.sourceDirectory,'snapshot/helper.mjs'),'changed before dispatch');
+    return {ok:true};
+  };
+  const task=await f.manager.createRerun(f.projectId,f.input());
+  await f.manager.completion;
+  const saved=await f.manager.get(f.projectId,task.id);
+  assert.equal(f.executions.length,0);
+  assert.equal(saved.runs[0].error,'SOURCE_FILE_MISMATCH');
 });

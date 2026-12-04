@@ -1,0 +1,219 @@
+import {api} from './api.js';
+import {esc} from './workflow.js';
+import {caseAssistantApi} from './case-assistant-api.js';
+
+const root = '/api/codegate/';
+const base = id => '/api/case-library/projects/' + encodeURIComponent(id) + '/codegate/';
+const post = (url, input = {}) => api(url, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(input)});
+const button = (key, title, value = '') => `<button type="button" class="button small" data-cg="${key}" data-value="${esc(value)}">${esc(title)}</button>`;
+const select = (name, rows, label) => `<label>${label}<select name="${name}">${rows.map(([key, name]) => `<option value="${esc(key)}">${esc(name)}</option>`).join('')}</select></label>`;
+const statusLabels = {aligned: '已对齐', needs_review: 'PRD已变更·待复核', deprecated: '已停用', unlinked: '未关联'};
+const label = meta => meta?.pending_sync_error?.conflict ? '同步冲突' : meta?.pending_sync_error ? '同步失败·待重试' : statusLabels[meta?.remote_sync_status] ?? '未关联';
+const detail = error => typeof error.details?.detail === 'string' ? error.details.detail : error.details?.error || error.message;
+const dialog = document.querySelector('#codegate-dialog');
+const card = document.querySelector('#codegate-project');
+const connection = document.querySelector('#codegate-connection');
+let dialogProject, timer, refreshSequence = 0;
+const currentProject = () => location.hash.match(/^#\/projects\/(project-[a-z0-9-]+)/)?.[1];
+const notice = message => { document.querySelector('#codegate-message').textContent = message; };
+const val = name => dialog.querySelector('[name="' + name + '"]').value;
+
+function open(title, html, id) {
+  clearTimeout(timer);
+  dialogProject = id;
+  dialog.innerHTML = `<header><h2>${esc(title)}</h2>${button('close', '关闭')}</header><section>${html}</section><p id="codegate-message" role="status"></p>`;
+  if (!dialog.open) dialog.showModal();
+}
+dialog.addEventListener('close', () => clearTimeout(timer));
+function decorate(state) {
+  for (const node of document.querySelectorAll('[data-cg-case]')) {
+    const key = node.dataset.cgCase, meta = state?.cases[key];
+    node.hidden = !state?.binding || state.rebind_required;
+    if (node.hidden) continue;
+    node.classList.toggle('cg-review', meta?.remote_sync_status === 'needs_review');
+    node.innerHTML = node.dataset.cgScript !== undefined
+      ? meta?.remote_sync_status === 'needs_review' ? '关联 PRD 已变更，建议修订后重验' : ''
+      : button('edit-refs', [label(meta), ...(meta?.prd_refs ?? [])].join(' · '), key);
+  }
+}
+async function refresh() {
+  const seq = ++refreshSequence, id = currentProject();
+  const [config, alerts, state] = await Promise.all([api(root + 'config'), api(root + 'alerts'), id && api(base(id) + 'state')]);
+  if (seq !== refreshSequence || id !== currentProject()) return;
+  connection.textContent = config.base_url ? `CodeGate ${config.authenticated ? '已登录' : '已配置'} · ${config.base_url} · ${config.username}` : '连接 CodeGate';
+  const alert = document.querySelector('#codegate-alert');
+  alert.hidden = !alerts.length;
+  alert.innerHTML = alerts.map(a => `<div>⚠ 需求《${esc(a.title)}》PRD 已更新：${esc(a.summary || '有用例待复核')} ${button('impact', '查看影响', a.project_id)} ${button('dismiss', '关闭提醒', a.project_id)}</div>`).join('');
+  card.hidden = !id;
+  if (id) {
+    card.dataset.project = id;
+    const b = state.binding, usable = b && !state.rebind_required;
+    const missing = usable && state.missing_req_ids?.length > 0
+      ? button('addition-missing', `AI 生成缺失条目用例（${state.missing_req_ids.length}）`) : '';
+    card.innerHTML = `<strong>CodeGate 需求</strong><span>${state.rebind_required ? '服务地址已切换，请重新关联' : b ? esc(b.project_name + ' / ' + b.requirement_title + ' · v' + b.synced_prd_version) : '尚未关联'}</span>${button('bind','关联 CodeGate 需求')}${usable ? button('pull','拉取最新 PRD 与云端用例') + button('sync','一键全量同步用例') + button('check','立即检查 PRD 变更') + button('impact','查看 PRD 变更影响',id) + missing + `<label><input type="checkbox" data-cg-auto ${b.auto_sync_cases ? 'checked' : ''}>确认后自动同步</label>` : ''}`;
+  }
+  decorate(state);
+}
+async function settings() {
+  const c = await api(root + 'config');
+  open('CodeGate 连接设置', `<label>服务地址<input name="url" placeholder="http://IP:端口" value="${esc(c.base_url)}"></label>
+    <label>账号<input name="username" autocomplete="username" value="${esc(c.username)}"></label><label>密码<input name="password" type="password" autocomplete="current-password" placeholder="原连接可沿用已保存密码"></label>
+    <label>检查间隔（秒）<input name="interval" type="number" min="1" value="${c.poll_interval_seconds}"></label>
+    <div>${button('test','测试连接并登录')} ${button('save','保存并登录')} ${button('logout','退出连接')}</div>`);
+}
+async function binding(id) {
+  const projects = await api(root + 'projects');
+  open('关联 CodeGate 需求', select('project', projects.map(p => [p.id, p.name]), '云端项目') + '<div id="cg-requirements"></div>' + button('bind-save','确认关联并拉取'), id);
+  if (projects.length) await requirements(id);
+}
+async function requirements(id) {
+  const project = val('project');
+  const rows = await api(root + 'requirements?project_id=' + encodeURIComponent(project));
+  if (dialog.open && dialogProject === id && dialog.querySelector('[name=project]')?.value === project)
+    dialog.querySelector('#cg-requirements').innerHTML = select('requirement', rows.map(r => [r.id, r.title]), '需求');
+}
+function impactText(meta) {
+  if (meta.pending_sync_error) return meta.pending_sync_error.message;
+  const reason = meta.impact_reason;
+  if (!reason || typeof reason === 'string') return reason || '';
+  return (reason.versions ?? []).map(v => [v.from_prd_id + ' → ' + v.to_prd_id,
+    ...(v.modified ?? []).map(i => '修改 ' + i.req_id), ...(v.removed ?? []).map(i => '移除 ' + i.req_id)].join(' · ')).join(' / ');
+}
+function itemText(item) { return item.title || item.summary || item.text || item.req_id; }
+async function impact(id) {
+  const [s, project] = await Promise.all([api(base(id) + 'state'), api('/api/case-library/projects/' + id)]);
+  const b = s.binding, diff = s.watch.prd_diff;
+  const groups = [['added','新增'], ['modified','修改'], ['removed','移除']];
+  const changes = groups.flatMap(([key, title]) => (diff?.[key] ?? []).map(item =>
+    `<article><strong>${title} · ${esc(item.req_id)} ${esc(itemText(item))}</strong>
+    ${['changed_fields','rules_added','rules_removed','criteria_added','criteria_removed'].map((field,i) => item[field]?.length ? `<p>${['变更字段','新增规则','移除规则','新增验收条件','移除验收条件'][i]} · ${esc(item[field].join(' / '))}</p>` : '').join('')}${item.flow_changed ? '<p>业务流程已变更</p>' : ''}
+    ${key === 'added' ? button('addition','为新增条目生成用例',item.req_id) : ''}</article>`));
+  const affected = project.cases.filter(c => {
+    const m = s.cases[c.case_id]; return m?.remote_sync_status === 'needs_review' || m?.pending_sync_error;
+  });
+  open('PRD 变更影响处理', `<p>${esc(b.requirement_title)} · 本地 v${b.synced_prd_version} ${button('pull-impact','同步新版 PRD')}</p>
+    ${s.missing_req_ids?.length ? `<section><h3>尚未关联用例的 PRD 条目</h3>${button('addition-missing','为全部缺失条目生成用例')}
+    ${b.synced_items.filter(item => s.missing_req_ids.includes(item.req_id)).map(item =>
+      `<article><strong>${esc(item.req_id)} · ${esc(itemText(item))}</strong> ${button('addition','生成用例',item.req_id)}</article>`).join('')}</section>` : ''}
+    <div class="cg-columns"><section><h3>PRD 条目差异</h3><p>${esc(diff?.summary || '暂无差异')}</p>${changes.join('')}
+    ${(s.watch.uncovered_gaps ?? []).map(g => `<article><strong>缺口 · ${esc(g.req_id)}</strong><p>${esc(g.summary)}</p>${button('addition','为缺口条目生成用例',g.req_id)}</article>`).join('')}</section>
+    <section><h3>受影响用例</h3>${affected.map(c => {
+      const m = s.cases[c.case_id], clash = m.pending_sync_error?.conflict;
+      return `<article class="cg-review"><strong>${esc(c.external_id)} · ${esc(c.title)}</strong><p>${esc(label(m))} · ${esc(impactText(m))}</p>
+      ${clash ? `<details><summary>云端修订 r${clash.server_revision}</summary><pre>${esc(JSON.stringify(clash.server_case?.content_json,null,2))}</pre></details><div data-revision="${clash.server_revision}">${button('cloud','采用云端',c.case_id)} ${button('local','保留本地重试',c.case_id)}</div>` :
+      button('revision','用助手修订该用例',c.case_id) + button('deprecate','停用废弃用例',c.case_id) + button('retry','重试同步',c.case_id)}</article>`;
+    }).join('') || '<p>暂无待处理用例</p>'}</section></div>`, id);
+}
+async function editRefs(id, key) {
+  const s = await api(base(id) + 'state');
+  open('关联 PRD 条目', s.binding.synced_items.map(i => `<label><input type="checkbox" name="ref" value="${esc(i.req_id)}" ${s.cases[key]?.prd_refs.includes(i.req_id) ? 'checked' : ''}>${esc(i.req_id)} · ${esc(itemText(i))}</label>`).join('') + button('refs-save','确认关联',key), id);
+}
+async function reportDialog(id, reportId) {
+  const [pkg, s] = await Promise.all([api(base(id) + 'package'), api(base(id) + 'state')]);
+  open('一键回传到 CodeGate', `${Object.values(s.cases).some(c => c.remote_sync_status === 'needs_review') ? '<p class="cg-review">仍有旧 PRD 用例待复核。报告将按执行时冻结的版本核验。</p>' : ''}
+    ${select('batch', [...pkg.batches.filter(b => b.writable).map(b => [b.id,b.build_label + ' · ' + b.environment]), ['new','新建批次']], '目标批次')}
+    <fieldset id="cg-new-batch"><label>构建号<input name="build"></label><label>环境<input name="environment"></label></fieldset>
+    ${button('upload','回传冻结报告',reportId)}<pre id="cg-acceptance"></pre>`, id);
+  dialog.querySelector('#cg-new-batch').hidden = val('batch') !== 'new';
+}
+async function reviewStatus(id, batchId, node) {
+  if (!dialog.open || !node.isConnected) return;
+  try {
+    const state = await api(base(id) + 'acceptance?batch_id=' + batchId);
+    const gaps = (state.coverage_findings ?? []).filter(g => g.status !== 'false_positive');
+    node.textContent = ['覆盖审查 · ' + state.coverage_state, '待处理缺口 · ' + gaps.length,
+      ...gaps.map(g => g.req_id + ' · ' + g.summary)].join('\n');
+  } catch (error) { node.textContent = detail(error); }
+  if (dialog.open && node.isConnected) timer = setTimeout(() => reviewStatus(id, batchId, node), 5000);
+}
+async function act(el) {
+  const key = el.dataset.cg, value = el.dataset.value;
+  const id = dialog.contains(el) ? dialogProject : currentProject();
+  if (key === 'close') return dialog.close();
+  if (key === 'settings') return settings();
+  if (key === 'impact') return impact(value);
+  if (key === 'dismiss') { await post(base(value) + 'dismiss'); return refresh(); }
+  if (key === 'test' || key === 'save') {
+    const address = val('url').trim();
+    const config = {base_url: address.includes('://') ? address : 'http://' + address, username: val('username'), password: val('password'), poll_interval_seconds: Number(val('interval'))};
+    const result = await post(root + 'test', config);
+    if (key === 'test') return notice('登录成功 · ' + (result.name || config.username));
+    await post(root + 'config', config); await api(root + 'projects'); dialog.close(); return refresh();
+  }
+  if (key === 'logout') { await post(root + 'logout'); dialog.close(); return refresh(); }
+  if (key === 'bind') return binding(id);
+  if (key === 'edit-refs') return editRefs(id, value);
+  if (key === 'report') return reportDialog(id, value);
+  if (key === 'report-mixed') throw Error('请从单次运行或测试批次推送，避免混合多版本执行结果');
+  if (key === 'upload') {
+    const create = val('batch') === 'new';
+    if (create && (!val('build').trim() || !val('environment').trim())) throw Error('请填写构建号和环境');
+    let result;
+    try { result = await post(base(id) + 'push-report', {report_id:value, ...(create ? {create_batch:true,build_label:val('build'),environment:val('environment')} : {batch_id:Number(val('batch'))})}); }
+    catch (error) {
+      const batchId = error.details?.batch_id;
+      if (create && batchId) {
+        const option = new Option(val('build') + ' · ' + val('environment'), String(batchId), true, true);
+        dialog.querySelector('[name=batch]').add(option);
+        dialog.querySelector('#cg-new-batch').hidden = true;
+      }
+      throw error;
+    }
+    const report = result.result.report;
+    notice(['回传成功', report?.verification_status || result.result.verification_status || result.result.status,
+      report?.verification_reason].filter(Boolean).join(' · ')); el.hidden = true;
+    return reviewStatus(id, result.batch_id, dialog.querySelector('#cg-acceptance'));
+  }
+  if (key === 'revision' || key === 'addition' || key === 'addition-missing') {
+    const s = await api(base(id) + 'state');
+    if (s.watch.remote_state?.latest_confirmed_prd?.version > s.binding.synced_prd_version) throw Error('请先同步新版 PRD');
+    if (key === 'addition-missing' && !s.missing_req_ids?.length) throw Error('当前 PRD 条目均已关联测试用例');
+    const conversation = await caseAssistantApi.create(id);
+    await caseAssistantApi.send(id, conversation.id, {request_id:crypto.randomUUID(), mode:key === 'revision' ? 'prd_diff_revision' : 'prd_gap_addition',
+      source_id:s.binding.synced_source_id, ...(key === 'revision' ? {target_case_id:value} : {target_req_ids:key === 'addition-missing' ? s.missing_req_ids : [value]})});
+    dialog.close();
+    const destination = '#/projects/' + id + '/requirements';
+    if (location.hash === destination) location.reload();
+    else location.hash = destination;
+    return;
+  }
+  if (key === 'bind-save' || key === 'pull' || key === 'pull-impact') {
+    if (key === 'bind-save' && !val('requirement')) throw Error('请选择需求');
+    await post(base(id) + 'pull-prd', key === 'bind-save' ? {requirement_id:Number(val('requirement')), rebind:true} : {});
+    if (key !== 'pull-impact') await post(base(id) + 'pull-cases');
+  } else if (key === 'sync' || key === 'retry') await post(base(id) + 'sync-cases', value ? {case_id:value} : {});
+  else if (key === 'check') await post(base(id) + 'check');
+  else if (key === 'refs-save') await post(base(id) + 'refs', {case_id:value,prd_refs:[...dialog.querySelectorAll('[name=ref]:checked')].map(n => n.value)});
+  else if (key === 'deprecate') await post(base(id) + key, {case_id:value});
+  else if (key === 'local' || key === 'cloud') await post(base(id) + 'resolve', {case_id:value,choice:key,server_revision:Number(el.parentElement.dataset.revision)});
+  if (key === 'cloud' && currentProject() === id) { dialog.close(); location.reload(); return; }
+  if (['pull-impact','retry','deprecate','local','cloud','check'].includes(key)) await impact(id);
+  else if (key === 'bind-save' || key === 'pull') { dialog.close(); location.reload(); return; }
+  else if (key === 'refs-save') dialog.close();
+  await refresh();
+}
+function showError(error) {
+  if (!dialog.open) open('CodeGate', '');
+  notice(detail(error));
+}
+document.addEventListener('click', async event => {
+  const el = event.target.closest('[data-cg]');
+  if (!el || el.disabled) return;
+  el.disabled = true;
+  try { await act(el); } catch (error) { showError(error); }
+  finally { el.disabled = false; }
+});
+document.addEventListener('change', async event => {
+  const el = event.target;
+  try {
+    if (el.matches('[data-cg-auto]')) { await post(base(currentProject()) + 'auto-sync', {enabled:el.checked}); await refresh(); }
+    if (dialog.contains(el) && el.name === 'project') await requirements(dialogProject);
+    if (dialog.contains(el) && el.name === 'batch') dialog.querySelector('#cg-new-batch').hidden = val('batch') !== 'new';
+  } catch (error) { showError(error); }
+});
+const reload = () => refresh().catch(error => { connection.title = detail(error); });
+document.addEventListener('codegate-page', reload);
+window.addEventListener('hashchange', () => { if (dialog.open) dialog.close(); reload(); });
+setInterval(reload, 30000);
+reload();
+

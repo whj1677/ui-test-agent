@@ -1,3 +1,4 @@
+import {createRecordPoller} from '../web-v2/record-polling.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {batchSummary,batchRemainingItems,batchDetailHtml,batchRerunRequest,renderBatchPage} from '../web-v2/batch-view.js';
@@ -126,4 +127,56 @@ test('history read times out visibly; navigation aborts without painting a late 
  const dispose=await render();assert.match(paints.at(-1),/读取超过 15 秒/);assert.match(paints.at(-1),/重新读取/);
  assert.doesNotMatch(paints.at(-1),/FAST-1|还没有测试记录/);assert.ok(signals.every(signal=>signal.aborted));dispose();
  const pending=render(),paintCount=paints.length;leave();(await pending)();assert.equal(paints.length,paintCount);
+});
+
+test('record polling backs off with one timer, resets after success and aborts on disposal',async t=>{
+  const timers=new Map(), replies=[true,Error('read'),Error('read'),Error('read'),Error('read'),true];
+  t.mock.method(globalThis,'setTimeout',(fn,ms)=>{const id=Symbol();timers.set(id,{fn,ms});return id;});
+  t.mock.method(globalThis,'clearTimeout',id=>timers.delete(id));
+  const delayed=Promise.withResolvers();
+  let signal, confirmed=0;
+  const poller=createRecordPoller(async current=>{
+    signal=current;const reply=replies.length?replies.shift():await delayed.promise;
+    if(reply instanceof Error)throw reply;
+    if(!current.aborted)confirmed++;
+    return reply;
+  });
+  await poller.refresh();
+  for(const ms of [2500,4000,8000,15000,15000,2500]){
+    assert.equal(timers.size,1);
+    const [id,next]=[...timers][0];assert.equal(next.ms,ms);timers.delete(id);
+    const pending=next.fn();
+    if(!replies.length && ms===2500 && confirmed===2){
+      poller.dispose();assert.equal(signal.aborted,true);delayed.resolve(true);
+    }
+    await pending;
+  }
+  assert.equal(confirmed,2);assert.equal(timers.size,0);
+});
+
+test('ordinary detail reads only its own batch for direct, wrapped and list responses',async t=>{
+  const previous={window:globalThis.window,document:globalThis.document};t.after(()=>Object.assign(globalThis,previous));
+  globalThis.window={addEventListener(){},removeEventListener(){}};
+  globalThis.document={querySelector:selector=>selector==='#batch-state-filter'?{}:null};
+  const project={project_id:'p',cases:[]},batch={project_id:'p',batch_id:'b',state:'FINISHED',items:[]};
+  for(const response of [batch,{batch},{batches:[batch]}]){
+    const reads=[],html=[];
+    const dispose=await renderBatchPage({project,query:new URLSearchParams('batch_id=b'),showPage:page=>html.push(page),
+      api:async url=>{reads.push(url);return response;}});
+    dispose();
+    assert.deepEqual(reads,['/api/case-library/projects/p/batches/b']);
+    assert.match(html.at(-1),/本次用例/);
+  }
+});
+
+test('active native detail reads compact progress without loading history',async t=>{
+  const previous={window:globalThis.window,document:globalThis.document};t.after(()=>Object.assign(globalThis,previous));
+  globalThis.window={addEventListener(){},removeEventListener(){}};
+  globalThis.document={querySelector:selector=>selector==='#history-case-filter'?{}:null,querySelectorAll:()=>[]};
+  const reads=[],html=[];
+  const dispose=await renderBatchPage({project:{project_id:'p',cases:[]},query:new URLSearchParams('native_task=n'),showPage:page=>html.push(page),
+    api:async url=>{reads.push(url);return {project_id:'p',id:'n',task_id:'n',status:'RUNNING',counts:{passed:1,failed:0},items:[{case_id:'c',external_id:'TC-1',status:'PASSED'}]};}});
+  dispose();
+  assert.deepEqual(reads,['/api/case-library/projects/p/native-dsh/tasks/n?view=progress']);
+  assert.match(html.at(-1),/TC-1/);
 });

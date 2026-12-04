@@ -1,0 +1,9 @@
+Formal entry: http://127.0.0.1:4322/workspace/
+GET /workspace/ -> HTTP 200. GET /workspace/error-messages.js -> HTTP 404.
+GET /api/health -> ready, activity.busy=false, restart.managed=true.
+Get-NetTCPConnection -LocalPort 4322 -State Listen -> Access denied.
+netstat -ano -p TCP -> listener on 127.0.0.1:4322; the running node executable is under the installed UITestAgent program.
+workbench/scripts/start-workbench.ps1 -Restart -> exit 1, stopped at listener lookup before sending a restart request.
+Phase 1 live functional acceptance could not run because the existing instance did not load the source changes.
+Component engineering check: Standalone Edge DOM verified escaped code/details, initial collapsed state, expansion and 12px CSS.
+Parser engineering check: AIcode backend.reports.parse_report parsed two exported rows and verified the environment, build label, cutoff and incomplete verdict.

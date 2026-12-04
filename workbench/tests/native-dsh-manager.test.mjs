@@ -23,11 +23,13 @@ test('41 cases start once, run 20/20/1 in the same session and preserve a busine
   preparationWithoutNetwork(f);
   const ids = Array.from({ length: 41 }, (_, i) => `full-${i}`);
   f.projects.get(f.p1).cases = ids.map(id => caseRow(id));
+  f.projects.get(f.p1).cases[0].versions[1].content.steps[0].verification_mode='MANUAL';
   const input = taskInput('unused', { items: ids.map(selection) });
   const task = await f.manager.create(f.p1, input);
   for (let batch = 0; batch < 3; batch++) {
     const control = await f.ready(batch + 1);
     const current = JSON.parse(await fs.readFile(path.join(task.workspace, 'current-task.json'), 'utf8'));
+    assert.equal(control.deadline,Date.parse(task.created_at)+3*30*60_000+2*5*60_000);
     assert.equal(current.batch_number, batch + 1); assert.equal(current.batch_count, 3);
     assert.deepEqual(current.cases.map(item => item.case_id), ids.slice(batch * 20, batch * 20 + 20));
     assert.equal(control.sessionId, batch ? f.sharedSession : null);
@@ -503,7 +505,7 @@ test('cross-project and other manager activity block starts without sharing proj
   assert.equal(f.calls.length, 1);
 });
 
-test('startup recovery preserves session/files/history and marks unfinished tasks interrupted without replay', async t => {
+test('startup recovery preserves legacy evidence and holds the slot without proof of process exit', async t => {
   const f = await fixture(t);
   const unfinished = { id: `native-${randomUUID()}`, status: 'RUNNING', items: [{ case_id: 'one', status: 'RUNNING' }, { case_id: 'two', status: 'NOT_RUN' }], runs: [{ id: `run-${randomUUID()}`, status: 'FAILED', artifacts: [] }] };
   const ended = { id: `native-${randomUUID()}`, status: 'CANCELLED', items: [{ case_id: 'one', status: 'NOT_RUN' }], runs: [] };
@@ -511,8 +513,8 @@ test('startup recovery preserves session/files/history and marks unfinished task
   const workspace = path.join(f.manager.directory(f.p1), 'workspace'); await fs.mkdir(workspace, { recursive: true }); await fs.writeFile(path.join(workspace, 'page-facts.md'), 'preserved');
   await f.manager.init();
   const state = await f.manager.describe(f.p1);
-  assert.equal(state.session_id, 'session-preserved'); assert.equal(state.tasks[0].status, 'INTERRUPTED'); assert.ok(state.tasks[0].finished_at);
-  assert.deepEqual(state.tasks[0].items.map(item => item.status), ['INTERRUPTED', 'NOT_RUN']); assert.deepEqual((await f.manager.load(f.p1)).tasks[0].runs, unfinished.runs); assert.equal(state.tasks[0].runs[0].purpose, 'unclassified');
+  assert.equal(state.session_id, 'session-preserved'); assert.equal(state.tasks[0].status, 'STOP_UNCONFIRMED'); assert.equal(state.tasks[0].finished_at,undefined); assert.equal(f.manager.storageFault,true);
+  assert.deepEqual(state.tasks[0].items.map(item => item.status), ['RUNNING', 'NOT_RUN']); assert.deepEqual((await f.manager.load(f.p1)).tasks[0].runs, unfinished.runs); assert.equal(state.tasks[0].runs[0].purpose, 'unclassified');
   assert.deepEqual(state.tasks[1], ended); assert.equal(await fs.readFile(path.join(workspace, 'page-facts.md'), 'utf8'), 'preserved');
   assert.equal(f.calls.length, 0); assert.equal(f.executions.length, 0); assert.equal(f.manager.active, null);
 });

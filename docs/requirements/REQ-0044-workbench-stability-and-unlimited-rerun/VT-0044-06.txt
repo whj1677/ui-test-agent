@@ -1,0 +1,36 @@
+node --test workbench/tests/incremental-upgrade.test.mjs
+✔ old portable/Inno directory resolves; dry-run changes no bytes or user state (173.1707ms)
+✔ upgrade and repeat preserve environment/data and update the exact integrity records (413.7639ms)
+✔ explicit rollback restores all original program bytes and preserves user/environment sentinels (668.7628ms)
+✔ injected mid-update failure automatically restores only files actually changed (254.253ms)
+✔ running workbench and unknown source versions are refused before any update (71.6228ms)
+✔ modified patch payload and path traversal cannot write program or user files (73.3406ms)
+✔ rollback refuses later manual edits and does not overwrite them (407.2086ms)
+✔ native workspace check, upgrade, repeat and ID-filtered rollback preserve portable integrity (830.215ms)
+✔ native text replacements retain literal dollar expressions and exact SHA-256 (456.8044ms)
+✔ PREPARED recovery clears stale locks, validates every file and restores only applied bytes (771.7738ms)
+✔ native upgrade rejects missing or incompatible DSH 0.2.0-rc.2 before writing (105.7654ms)
+✔ native release version matches the service identity pattern at the 80-character limit (690.5282ms)
+✔ native upgrade uses its exact allowlist instead of accepting extra requirements files (89.6772ms)
+✔ manual rollback journals before restoring and resumes the newest interrupted transaction (979.566ms)
+✔ stability installs and replaces exact binary bytes and rolls back both operations (1030.5423ms)
+✔ one stability bundle upgrades and restores both baselines without rewriting identical files (1404.3906ms)
+✔ stability rejects a tampered replacement binary before writing any files (109.8251ms)
+ℹ tests 17
+ℹ suites 0
+ℹ pass 17
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 8846.558
+exit_code=0
+
+python -m py_compile workbench/scripts/package-workspace-upgrade.py
+exit_code=0
+
+同一验证 ZIP 包含 76 个运行文件和 3 个包文件，runtime 和 node_modules 条目为 0。
+采用本机 +native-ca.1 安装及 1118 原版备份的程序文件副本，逐字节核对两份 .exe、全部 76 个目标文件及清单。
+1118 原版和 +native-ca.1 预检、安装、ALREADY_CURRENT、回退、原文件摘要与清单恢复均通过。
+原版写入并恢复 77 项，+native-ca.1 写入并恢复 62 项，数量含版本文件和安装清单。
+首次系统临时目录演练遇到 Windows rename EPERM，复验使用工作区内临时目录并通过。

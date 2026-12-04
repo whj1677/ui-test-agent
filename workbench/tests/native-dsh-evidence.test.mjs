@@ -239,7 +239,7 @@ test('real local fixture preserves assertions and frozen bytes while collecting 
     const rerun = await executeNativeScript({ runDirectory: path.join(root, 'rerun'), entry: 'case.spec.mjs', caseId: 'CASE-1', browserExecutable, timeoutMs: 45000,
       frozenSource: { runDirectory, entry: 'case.spec.mjs', script_sha256: result.script_sha256, bundle_sha256: result.bundle_sha256 },
       identity: { ...identity, run_id: 'run-engineering-rerun' }, frozenCaseContent: content });
-    assert.equal(rerun.status, 'PASSED', rerun.error); assert.equal(rerun.bundle_sha256, result.bundle_sha256);
+    assert.equal(rerun.status, 'PASSED', JSON.stringify(rerun.evidence_budget ?? rerun.error)); assert.equal(rerun.bundle_sha256, result.bundle_sha256);
     await fs.writeFile(path.join(runDirectory, 'snapshot/helper.mjs'), 'changed');
     const invalid = await executeNativeScript({ workspace, runDirectory: path.join(root, 'invalid'), entry: 'case.spec.mjs', caseId: 'CASE-1',
       frozenSource: { runDirectory, entry: 'case.spec.mjs', script_sha256: result.script_sha256, bundle_sha256: result.bundle_sha256 } }, { execute: () => assert.fail('Must reject before process') });
@@ -436,4 +436,46 @@ test('CASE-1 target capture',async({page})=>{await test.step('CASE_STEP_1',async
   const registeredId=registered.step_replay.steps[0].assertions[0].target_capture.file_id;
   assert.equal(registeredId,'registered-run-'+capture.file_id);
   assert.ok(registered.files.some(f=>f.file_id===registeredId));
+});
+
+test('replay cancellation, deadline, and size caps preserve all settled native verdicts', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'native-verdict-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const workspace = path.join(root, 'source');
+  await fs.mkdir(workspace);
+  await fs.writeFile(path.join(workspace, 'case.spec.mjs'), "import {test} from '@playwright/test';test('CASE-1',async()=>{await test.step('CASE_STEP_1',async()=>{});});");
+  for (const [verdict, reason] of [['PASSED', 'STEP_REPLAY_CANCELLED'], ['FAILED', 'STEP_REPLAY_TIMEOUT'],
+    ['ERROR', 'REPLAY_SIZE_LIMIT_EXCEEDED'], ['PASSED', 'STEP_REPLAY_SKIPPED_BUDGET']]) {
+    const controller = new AbortController(), stages = [];
+    const runDirectory = path.join(root, reason);
+    const result = await executeNativeScript({ workspace, runDirectory, entry: 'case.spec.mjs', caseId: 'CASE-1',
+      executionMode: 'BACKGROUND', identity, frozenCaseContent: { steps: [content.steps[0]] },
+      signal: controller.signal, onProgress: event => { if (event.type === 'stage') stages.push(event.stage); },
+    }, {
+      execute: async (command, args, { env }) => {
+        const config = (await import(pathToFileURL(args.at(-1)).href)).default;
+        const status = verdict === 'FAILED' ? 'failed' : 'passed';
+        await fs.writeFile(config.reporter[0][1].outputFile, JSON.stringify({ status, finished_at: new Date().toISOString(),
+          tests: [{ title: 'CASE-1', status, expected_status: 'passed' }] }));
+        const { identity } = JSON.parse(await fs.readFile(env.NATIVE_EVIDENCE_CONFIG));
+        const dir = path.join(runDirectory, 'artifacts', 'step-evidence');
+        await fs.mkdir(dir, { recursive: true });
+        await fs.writeFile(path.join(dir, 'runtime-metadata.json'), JSON.stringify({ ...identity, mapping: { status: 'BOUND' },
+          test_count: 1, errors: verdict === 'ERROR' ? ['NATIVE_DSH_ACCOUNT_STEP_MISMATCH'] : [] }));
+        const assertions = reason === 'STEP_REPLAY_SKIPPED_BUDGET' ? Array(67).fill({ status: 'FAILED' }) : [];
+        await fs.writeFile(path.join(dir, 'step-observations.ndjson'), JSON.stringify({ ...identity, order: 1, step_id: 'CASE_STEP_1', status: verdict, assertions }));
+        return { exitCode: status === 'passed' ? 0 : 1 };
+      },
+      renderReplay: async ({ signal, deadlineMs }) => {
+        assert.notEqual(reason, 'STEP_REPLAY_SKIPPED_BUDGET');
+        assert.equal(deadlineMs, 33000);
+        if (reason === 'STEP_REPLAY_CANCELLED') { controller.abort(); signal.throwIfAborted(); }
+        return { replay: { status: 'UNAVAILABLE', reason } };
+      },
+    });
+    assert.equal(result.status, verdict);
+    assert.equal(result.evidence_status, 'INCOMPLETE');
+    assert.ok(result.evidence_errors.includes(reason), JSON.stringify(result.evidence_errors));
+    assert.deepEqual(stages, ['GENERATING_EVIDENCE']);
+  }
 });

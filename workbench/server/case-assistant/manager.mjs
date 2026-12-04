@@ -1,9 +1,22 @@
 import { randomUUID, createHash } from 'node:crypto';
+import { clearMatchingEdit } from '../requirements/workspace-store.mjs';
 import { CaseAssistantStore } from './store.mjs';
 import { checkAssistantOutput, exportAssistantWorkbook } from './output.mjs';
 
 const now = () => new Date().toISOString();
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+function linkageMessage(linkage, text) {
+  const {old_content, target_req_ids, items, prd_diff} = linkage;
+  const action = linkage.mode === 'prd_diff_revision' ? `修订 ${old_content.external_id}` : '按 PRD 生成用例';
+  const title = action + (target_req_ids.length ? `（${target_req_ids.join('、')}）` : '');
+  const targets = items.map(item => [item.req_id, item.title || item.text].filter(Boolean).join(' · '));
+  const changes = (prd_diff?.modified ?? []).filter(item => target_req_ids.includes(item.req_id)).flatMap(item =>
+    [['rules_added', '新增规则'], ['rules_removed', '移除规则'], ['criteria_added', '新增验收条件'], ['criteria_removed', '移除验收条件']]
+      .filter(([field]) => item[field]?.length)
+      .map(([field, label]) => `${item.req_id} ${label} ${item[field].length} 项：${item[field][0]}${item[field].length > 1 ? '等' : ''}`));
+  return {title, text: [old_content?.title ? `${action}《${old_content.title}》` : action,
+    ...targets, prd_diff?.summary, ...changes, text.trim()].filter(Boolean).join('\n')};
+}
 function effectiveTurn(turn) {
   return { ...turn, cases: (turn.cases ?? []).map((item, index) => turn.edited_cases?.[index] ?? item) };
 }
@@ -18,11 +31,14 @@ const publicConversation = (value, project) => ({ ...value, sources: value.sourc
     // Recheck older drafts with today's export rules without overwriting their history.
     if (turn.status === 'COMPLETED') {
       const checked = checkedTurn(value, turn);
-      const imported = new Map([...project?.cases ?? [], ...project?.deleted_cases ?? []]
-        .filter(item => item.root_source?.type === 'case-assistant')
-        .map(item => [item.root_source.stable_id, item]));
+      const imported = new Map();
+      for (const item of [...project?.cases ?? [], ...project?.deleted_cases ?? []]) {
+        if (item.root_source?.type === 'case-assistant') imported.set(item.root_source.stable_id, item);
+        if (item.root_source?.assistant_revision_id) imported.set(item.root_source.assistant_revision_id, item);
+      }
       visible.cases = checked.cases.map((item, index) => {
-        const entry = imported.get(draftSourceId(value.id, turn.id, index));
+        const draftId = draftSourceId(value.id, turn.id, index);
+        const entry = imported.get(draftId);
         return { ...item, ...(edited_cases?.[index] ? { original: turn.cases[index] } : {}),
           ...(entry ? { transferred_case_id: entry.case_id, transferred_deleted: Boolean(entry.deletion) } : {}) };
       });
@@ -61,14 +77,16 @@ function editCase(original, input, caseId) {
 }
 
 export class CaseAssistantManager {
-  constructor({ root, projectStore, caseLibrary, sourceStore, client, accepting = () => true, otherActive = () => false }) {
-    this.store = new CaseAssistantStore(root);
+  constructor({ root, store, workspaceStore, workspaceQueue = workspaceStore?.workspaceQueue, projectStore, caseLibrary, sourceStore, client, accepting = () => true, otherActive = () => false }) {
+    this.store = store ?? workspaceStore?.assistantStore ?? new CaseAssistantStore(root);
+    Object.assign(this, { workspaceStore, workspaceQueue });
     Object.assign(this, { projectStore, caseLibrary, sourceStore, client, accepting, otherActive });
     this.active = null;
     this.starting = false;
     this.shutdownRequested = false;
   }
-  async init() { await this.store.init(); }
+  async init() { await this.store.init(this.workspaceQueue); }
+  #serial(projectId, operation) { return this.workspaceQueue ? this.workspaceQueue(projectId, operation) : operation(); }
   async project(id) {
     const project = await this.projectStore.getProject(id);
     if (!project) throw Error('CASE_ASSISTANT_PROJECT_NOT_FOUND');
@@ -81,30 +99,46 @@ export class CaseAssistantManager {
   }
   async list(projectId) {
     await this.project(projectId);
-    return { capabilities: this.diagnostics(), conversations: (await this.store.list(projectId)).map(value => ({
+    return { capabilities: this.diagnostics(), conversations: (await this.#serial(projectId, () => this.store.list(projectId))).map(value => ({
       id: value.id, title: value.title, updated_at: value.updated_at, active_turn_id: value.active_turn_id,
     })) };
+  }
+  #write(projectId, conversationId, operation) {
+    if (!this.workspaceStore) return this.store.serial(() => operation(null));
+    return this.workspaceStore.mutate(projectId, workspace => {
+      if (conversationId && conversationId !== workspace.conversation_id) throw Error('WORKSPACE_HISTORY_READ_ONLY');
+      return this.store.serial(() => operation(workspace));
+    });
+  }
+  #updateTurn(projectId, operation) {
+    return this.#serial(projectId, () => this.store.serial(operation));
   }
   async create(projectId, { title = '新用例对话' } = {}) {
     await this.project(projectId);
     if (typeof title !== 'string' || !title.trim() || title.length > 120) throw Error('CASE_ASSISTANT_TITLE_INVALID');
-    return this.store.serial(async () => {
+    return this.#write(projectId, null, async workspace => {
+      if (workspace?.conversation_id) return this.#get(projectId, workspace.conversation_id);
       if (this.active?.projectId === projectId) {
         const running = await this.store.get(projectId, this.active.conversationId);
-        if (running.active_turn_id) return publicConversation(running);
+        if (running.active_turn_id) {
+          if (workspace) workspace.conversation_id = running.id;
+          return publicConversation(running);
+        }
       }
       const value = { schema: 'case-assistant/v1', id: `conversation-${randomUUID()}`, project_id: projectId,
         title: title.trim(), source_ids: [], sources: [], messages: [], turns: [], active_turn_id: null, created_at: now(), updated_at: now() };
       await this.store.write(value);
+      if (workspace) workspace.conversation_id = value.id;
       return publicConversation(value);
     });
   }
-  async get(projectId, id) {
+  get(projectId, id) { return this.#serial(projectId, () => this.#get(projectId, id)); }
+  async #get(projectId, id) {
     const project = await this.project(projectId);
     return publicConversation(await this.store.get(projectId, id), project);
   }
   async saveDraft(projectId, id, turnId, { revision, index, content } = {}) {
-    return this.store.serial(async () => {
+    return this.#write(projectId, id, async workspace => {
       if (!this.accepting() || this.shutdownRequested) throw Error('CASE_ASSISTANT_SERVICE_STOPPING');
       const project = await this.project(projectId);
       const value = await this.store.get(projectId, id);
@@ -112,7 +146,7 @@ export class CaseAssistantManager {
       const original = Number.isSafeInteger(index) ? turn.cases[index] : null;
       if (!original) throw Error('CASE_ASSISTANT_DRAFT_NOT_FOUND');
       const stableId = draftSourceId(id, turnId, index);
-      if ([...project.cases, ...project.deleted_cases ?? []].some(item => item.root_source?.stable_id === stableId))
+      if ([...project.cases, ...project.deleted_cases ?? []].some(item => item.root_source?.stable_id === stableId || item.root_source?.assistant_revision_id === stableId))
         throw Error('CASE_ASSISTANT_DRAFT_TRANSFERRED_CONFLICT');
       const edited = editCase(original, content, `${turnId}-case-${index + 1}`);
       turn.edited_cases = { ...turn.edited_cases, [index]: edited };
@@ -120,14 +154,15 @@ export class CaseAssistantManager {
       value.updated_at = now();
       const visible = publicConversation(value, project);
       await this.store.write(value);
+      if (workspace) clearMatchingEdit(workspace.assistant.draft_edits, `${turnId}:${index}`, content);
       return visible;
     });
   }
   async transferDrafts(projectId, id, turnId, { revision, indices } = {}) {
-    if (!Array.isArray(indices) || !indices.length || indices.length > 200 ||
-        indices.some(index => !Number.isSafeInteger(index) || index < 0) || new Set(indices).size !== indices.length)
-      throw Error('CASE_ASSISTANT_DRAFT_SELECTION_INVALID');
-    return this.store.serial(async () => {
+    return this.#write(projectId, id, async () => {
+      if (!Array.isArray(indices) || !indices.length || indices.length > 200 ||
+          indices.some(index => !Number.isSafeInteger(index) || index < 0) || new Set(indices).size !== indices.length)
+        throw Error('CASE_ASSISTANT_DRAFT_SELECTION_INVALID');
       if (!this.accepting() || this.shutdownRequested) throw Error('CASE_ASSISTANT_SERVICE_STOPPING');
       await this.project(projectId);
       const value = await this.store.get(projectId, id);
@@ -148,21 +183,35 @@ export class CaseAssistantManager {
             review_notes: draft.checks.issues },
         };
       });
-      return this.caseLibrary.transferAssistantCases(projectId, `assistant-${digest([id, turnId, selection])}`, candidates);
+      const batchId = `assistant-${digest([id, turnId, selection])}`;
+      if (turn.codegate) {
+        if (turn.transfers?.[batchId]) return turn.transfers[batchId];
+        const receipt = await this.codegate.transfer(projectId, turn.codegate, batchId, candidates);
+        (turn.transfers ??= {})[batchId] = receipt;
+        await this.store.write(value);
+        return receipt;
+      }
+      return this.caseLibrary.transferAssistantCases(projectId, batchId, candidates);
     });
   }
   async send(projectId, id, input) {
     await this.project(projectId);
-    const { request_id: requestId, text = '', source_ids: sourceIds = [] } = input || {};
-    if (typeof requestId !== 'string' || !/^[a-zA-Z0-9-]{8,100}$/.test(requestId)) throw Error('CASE_ASSISTANT_REQUEST_ID_INVALID');
-    if (!Array.isArray(sourceIds) || sourceIds.length > 20 || sourceIds.some(id => typeof id !== 'string' || !/^source-[a-f0-9-]{36}$/.test(id))) throw Error('CASE_ASSISTANT_SOURCES_INVALID');
-    if (typeof text !== 'string' || text.length > 12000 || (!text.trim() && !sourceIds.length)) throw Error('CASE_ASSISTANT_MESSAGE_INVALID');
-    return this.store.serial(async () => {
+    return this.#write(projectId, id, async workspace => {
+      const { request_id: requestId, text = '' } = input || {};
+      let {source_ids: sourceIds = []} = input || {};
+      if (input?.mode) sourceIds = [input.source_id];
+      if (typeof requestId !== 'string' || !/^[a-zA-Z0-9-]{8,100}$/.test(requestId)) throw Error('CASE_ASSISTANT_REQUEST_ID_INVALID');
+      if (!Array.isArray(sourceIds) || sourceIds.length > 20 || sourceIds.some(id => typeof id !== 'string' || !/^source-[a-f0-9-]{36}$/.test(id))) throw Error('CASE_ASSISTANT_SOURCES_INVALID');
+      if (typeof text !== 'string' || text.length > 12000 || (!text.trim() && !sourceIds.length)) throw Error('CASE_ASSISTANT_MESSAGE_INVALID');
       const value = await this.store.get(projectId, id);
-      const requestHash = digest({ text, source_ids: [...new Set(sourceIds)].sort() });
+      const requestHash = digest({ text, source_ids: [...new Set(sourceIds)].sort(), ...(input.mode && {linkage: input}) });
       const old = value.turns.find(turn => turn.request_id === requestId);
       if (old) {
         if (old.request_sha256 !== requestHash) throw Error('CASE_ASSISTANT_REQUEST_CONFLICT');
+        if (workspace?.assistant.pending_send?.request_id === requestId) {
+          workspace.assistant.pending_send = null;
+          if (workspace.assistant.input_text === text) workspace.assistant.input_text = '';
+        }
         return publicConversation(value);
       }
       if (!this.accepting() || this.shutdownRequested || this.storageFault) throw Error('CASE_ASSISTANT_SERVICE_STOPPING');
@@ -171,7 +220,12 @@ export class CaseAssistantManager {
       if (value.turns.length >= 40 || value.messages.reduce((n, m) => n + m.text.length, 0) + text.length > 180000) throw Error('CASE_ASSISTANT_CONVERSATION_LIMIT');
       this.starting = true;
       try {
-        const ids = [...new Set([...value.source_ids, ...sourceIds])];
+        const previous = value.turns.at(-1);
+        const continuing = previous?.codegate && !previous.transfers &&
+          (!sourceIds.length || sourceIds.includes(previous.codegate.source_id));
+        const linkage = input.mode ? await this.codegate.assistantContext(projectId, input) : continuing ? previous.codegate : null;
+        if (linkage) sourceIds = [...new Set([linkage.source_id, ...sourceIds])];
+        const ids = [...new Set(sourceIds)];
         if (ids.length > 20) throw Error('CASE_ASSISTANT_SOURCE_LIMIT');
         const sources = [];
         let bytes = 0;
@@ -183,10 +237,11 @@ export class CaseAssistantManager {
           sources.push({ ...source, body: await this.sourceStore.getSourceBytes(projectId, sourceId) });
         }
         if (!this.accepting() || this.shutdownRequested || this.otherActive()) throw Error('CASE_ASSISTANT_BUSY');
-        const message = { id: `message-${randomUUID()}`, role: 'user', text: text.trim() || '请结合本轮资料，帮助我设计测试用例。',
+        const linked = linkage && linkageMessage(linkage, text);
+        const message = { id: `message-${randomUUID()}`, role: 'user', text: linked?.text || text.trim() || '请结合本轮资料，帮助我设计测试用例。',
           source_ids: [...sourceIds], created_at: now() };
         const turn = { id: `turn-${randomUUID()}`, request_id: requestId, request_sha256: requestHash,
-          user_message_id: message.id, status: 'RUNNING', stage: '正在读取资料并准备对话', source_ids: ids,
+          ...(linkage && {codegate: linkage}), user_message_id: message.id, status: 'RUNNING', stage: '正在读取资料并准备对话', source_ids: ids,
           source_snapshots: sources.map(({ body, ...source }) => source),
           created_at: now(), reply: '', questions: [], cases: [], checks: { issues: [], ready_count: 0, pending_count: 0 } };
         value.messages.push(message);
@@ -195,8 +250,12 @@ export class CaseAssistantManager {
         value.turns.push(turn);
         value.active_turn_id = turn.id;
         value.updated_at = now();
-        if (value.turns.length === 1 && value.title === '新用例对话') value.title = message.text.slice(0, 45);
+        if (value.turns.length === 1 && value.title === '新用例对话') value.title = (linked?.title || message.text).slice(0, 45);
         await this.store.write(value);
+        if (workspace) {
+          workspace.assistant.pending_send = null;
+          if (workspace.assistant.input_text === text) workspace.assistant.input_text = '';
+        }
         const active = { projectId, conversationId: id, turnId: turn.id, controller: new AbortController() };
         this.active = active;
         this.completion = this.process(active, structuredClone(value), sources).finally(() => { if (this.active === active) this.active = null; });
@@ -212,12 +271,12 @@ export class CaseAssistantManager {
       const previousTurn = frozen.turns.slice(0, -1).findLast(turn => turn.status === 'COMPLETED');
       const previous = previousTurn ? checkedTurn(frozen, previousTurn) : null;
       const result = await this.client.generate({ taskId: active.turnId, projectId: active.projectId, turnId: active.turnId,
-        messages: frozen.messages, sources, previous, signal: active.controller.signal,
+        messages: frozen.messages, sources, previous, codegateContext: frozen.turns.at(-1)?.codegate ?? null, signal: active.controller.signal,
         onProgress: event => {
           const stage = typeof event === 'string' ? event : event?.stage;
           if (typeof stage !== 'string' || stage === lastStage) return;
           lastStage = stage;
-          void this.store.serial(async () => {
+          void this.#updateTurn(active.projectId, async () => {
             const value = await this.store.get(active.projectId, active.conversationId);
             const turn = value.turns.find(turn => turn.id === active.turnId);
             if (turn.status !== 'RUNNING') return;
@@ -226,7 +285,7 @@ export class CaseAssistantManager {
           }).catch(() => { this.storageFault = true; active.controller.abort(); });
         } });
       const checked = checkAssistantOutput(result, { sources: frozen.sources, messages: frozen.messages });
-      await this.store.serial(async () => {
+      await this.#updateTurn(active.projectId, async () => {
         const value = await this.store.get(active.projectId, active.conversationId);
         const turn = value.turns.find(turn => turn.id === active.turnId);
         if (active.controller.signal.aborted) Object.assign(turn, { status: 'CANCELLED', stage: '本轮已停止' });
@@ -240,7 +299,7 @@ export class CaseAssistantManager {
         await this.store.write(value);
       });
     } catch (error) {
-      await this.store.serial(async () => {
+      await this.#updateTurn(active.projectId, async () => {
         const value = await this.store.get(active.projectId, active.conversationId);
         const turn = value.turns.find(turn => turn.id === active.turnId);
         Object.assign(turn, { status: active.controller.signal.aborted ? 'CANCELLED' : 'FAILED',
@@ -254,13 +313,13 @@ export class CaseAssistantManager {
   }
   async cancel(projectId, id) {
     await this.project(projectId);
-    const value = await this.store.get(projectId, id);
+    const value = await this.#serial(projectId, () => this.store.get(projectId, id));
     if (this.active?.projectId === projectId && this.active.conversationId === id) this.active.controller.abort();
     return publicConversation(value);
   }
   async export(projectId, id, turnId, caseType) {
     await this.project(projectId);
-    const conversation = await this.store.get(projectId, id);
+    const conversation = await this.#serial(projectId, () => this.store.get(projectId, id));
     const turn = conversation.turns.find(turn => turn.id === turnId);
     if (!turn) throw Error('CASE_ASSISTANT_TURN_NOT_FOUND');
     if (turn.status !== 'COMPLETED') throw Error('CASE_ASSISTANT_EXPORT_NOT_READY');

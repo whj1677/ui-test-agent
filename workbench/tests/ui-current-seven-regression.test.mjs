@@ -1,3 +1,4 @@
+import { manualCheckFields } from '../web-v2/manual-check-plan.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -74,7 +75,7 @@ function editorHarness() {
   const item = {case_id:'c',external_id:'CASE-1',current_version:1};
   const version = {version:1,content};
   const context=vm.createContext({
-    state, location, document, URLSearchParams, encodeURIComponent, structuredClone, esc,
+    manualCheckFields, state, location, document, URLSearchParams, encodeURIComponent, structuredClone, esc,
     route:()=>({query:new URLSearchParams(location.hash.split('?')[1] || '')}),
     setBreadcrumb(){}, showPage(){}, hasExecutionFeedbackDraft:()=>false, render(){rendered++;},
     confirm(){confirms++;return allowLeave;}, FormData:class {get(key){return fields[key] ?? null;}},
@@ -140,3 +141,14 @@ test('saving a new case version clears stale result and script identifiers', asy
   assert.equal(query.get('return'),h.origin);
   for (const key of ['run_id','native_run','batch_id','script_task','candidate']) assert.equal(query.has(key),false,`${key} belongs to the previous version`);
 });
+
+for (const status of ['BLOCKED', 'PARTIAL']) {
+  test(`${status} rerun shows the disk budget and a collapsed technical code`, () => {
+    const html = testBlockersHtml({ kind: 'FROZEN_SCRIPT_RERUN', status, error: 'LOW_DISK',
+      disk_budget: { free_bytes: 320 * 1024 ** 2, required_bytes: 1.25 * 1024 ** 3 } }, 'p');
+    assert.match(html, /当前剩余 320 MB，至少需要 1.25 GB/);
+    const [primary, detail] = html.split('</p><details class="error-tech-details">');
+    assert.doesNotMatch(primary, /LOW_DISK/);
+    assert.match(detail, /^<summary>查看技术详情<\/summary>.*<code>LOW_DISK<\/code>/);
+  });
+}

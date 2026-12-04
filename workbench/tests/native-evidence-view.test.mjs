@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { executionSteps, executionMediaUrl, executionMediaFiles, verifiedWindowTimeline, mediaStepPosition } from '../web-v2/execution-media.js';
-import { nativeMediaRun, nativeEvidenceHtml, nativeAssertionDetails, nativePrimaryActualLabel, nativeRerunItems, nativeRerunHtml, nativeConsoleModel, nativeTaskProgress, nativeStepActualHtml, nativeAssertionCoverage } from '../web-v2/native-console-view.js';
+import { nativeTasksHtml, nativeMediaRun, nativeEvidenceHtml, nativeAssertionDetails, nativePrimaryActualLabel, nativeRerunItems, nativeRerunHtml, nativeConsoleModel, nativeTaskProgress, nativeStepActualHtml, nativeAssertionCoverage } from '../web-v2/native-console-view.js';
 
 const H='a'.repeat(64),S='b'.repeat(64),B='c'.repeat(64);
 const content={steps:[{order:1,action:'查询',expected:'原用例预期原文'},{order:2,action:'核对',expected:'第二步预期'}]};
@@ -34,8 +34,8 @@ test('native legacy pass retains original expected but cannot invent step actual
 test('collection failures stay visibly explained while complete mapping details can collapse',()=>{
  const html=nativeEvidenceHtml(project,{...row,evidence_status:'INCOMPLETE',evidence_mapping:{status:'UNAVAILABLE',reason:'STEP_BOUNDARY_AMBIGUOUS'},evidence_errors:['CAPTURE_FAILED <img src=x>'],step_replay:{status:'UNAVAILABLE',reason:'STEP_MAPPING_NOT_VERIFIED'},window_timeline:{status:'UNAVAILABLE',reason:'WINDOW_RECORDING_NOT_COMPLETE'}});
  const notice=html.match(/<div class="notice warning native-evidence-issues"[^>]*>([\s\S]*?)<\/div>/)?.[1];
- assert.ok(notice);assert.match(notice,/步骤映射：STEP_BOUNDARY_AMBIGUOUS/);assert.match(notice,/采集错误：CAPTURE_FAILED &lt;img src=x&gt;/);
- assert.match(notice,/步骤回放：STEP_MAPPING_NOT_VERIFIED/);assert.doesNotMatch(notice,/WINDOW_RECORDING_NOT_COMPLETE|<img/);
+ assert.ok(notice);assert.match(notice,/无法确定步骤的起止位置/);assert.match(notice,/采集错误：[^<]*请/);
+ assert.match(notice,/步骤与录像的对应关系尚未核验/);assert.doesNotMatch(notice,/STEP_BOUNDARY_AMBIGUOUS|STEP_MAPPING_NOT_VERIFIED|CAPTURE_FAILED|WINDOW_RECORDING_NOT_COMPLETE|<img/);
  assert.match(html,/<details class="window-recording-technical">[\s\S]*WINDOW_RECORDING_NOT_COMPLETE/);
  const visibleNotice=html.match(/<p class="notice warning" data-testid="window-recording-notice">([\s\S]*?)<\/p>/)?.[1]||'';assert.doesNotMatch(visibleNotice,/WINDOW_RECORDING_NOT_COMPLETE/);
  const complete=nativeEvidenceHtml(project,{...row,evidence_status:'COMPLETE',evidence_mapping:{status:'BOUND'},evidence_errors:[],step_replay:{status:'READY',steps:[]}});
@@ -89,7 +89,8 @@ test('native timeline retains exact run and frozen script identity for playback 
 
 test('rerun selections preserve frozen source identities and reject duplicate cases or incomplete hashes',()=>{
  const items=nativeRerunItems([row]);assert.deepEqual(items,[{source_task_id:'t',source_run_id:'r',case_id:'c',case_version:1,content_sha256:H,script_sha256:S,bundle_sha256:B}]);
- assert.throws(()=>nativeRerunItems([row,row]),/同一用例/);assert.throws(()=>nativeRerunItems([{...row,bundle_sha256:''}]),/身份不完整/);assert.throws(()=>nativeRerunItems([]),/1–20/);
+ assert.throws(()=>nativeRerunItems([row,row]),/同一用例/);assert.throws(()=>nativeRerunItems([{...row,bundle_sha256:''}]),/身份不完整/);assert.throws(()=>nativeRerunItems([]),/至少选择/);
+ assert.equal(nativeRerunItems(Array.from({length:21},(_,i)=>({...row,case_id:'case-'+i}))).length,21);
  const html=nativeRerunHtml(project,[{external_id:'TC-001',rows:[{...row,display_version:'D3'}]}]);assert.match(html,/不调用模型/);assert.match(html,/data-native-rerun-preview/);assert.match(html,/D3/);assert.match(html,new RegExp(B));
 });
 
@@ -156,4 +157,10 @@ test('a failed assertion stays visible before successful observations even witho
   const protectedHtml=nativeEvidenceHtml(project,{...input,step_replay:{steps:[{...captured(null,'FAILED'),assertions:[limited]}]}});
   const card=protectedHtml.match(/<aside class="assertion-failure"[^>]*>([\s\S]*?)<\/aside>/)[1];
   assert.doesNotMatch(card,/hidden-target|hidden-expectation|data-failure-line/);
+});
+
+test('stop-unconfirmed history exposes a scoped stop recheck without allowing a new execution',()=>{
+  const html=nativeTasksHtml({project_id:'p',cases:[]},{project_id:'p',tasks:[{task_id:'t',status:'STOP_UNCONFIRMED',kind:'FROZEN_SCRIPT_RERUN',items:[]}],records:[]});
+  assert.match(html,/data-native-task-stop="t"[^>]*>核对停止结果/);
+  assert.doesNotMatch(html,/data-native-task-stop="t"[^>]*disabled/);
 });

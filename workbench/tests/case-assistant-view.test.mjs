@@ -1,7 +1,8 @@
+import { workspaceFacade } from './fixtures/workspace-frontend.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
-import { activeAssistantConversation, assistantLocalWordPath, assistantErrorText, assistantMessagesHtml, assistantProgressHtml, assistantResultHtml, assistantResultContext, assistantSourceFilesHtml, assistantSourcePickerHtml, createAssistantPoller, renderCaseAssistant } from '../web-v2/case-assistant.js';
+import { activeAssistantConversation, assistantLocalWordPath, assistantErrorText, assistantFailureReason, assistantMessagesHtml, assistantProgressHtml, assistantResultHtml, assistantResultContext, assistantSourceFilesHtml, assistantSourcePickerHtml, createAssistantPoller, renderCaseAssistant } from '../web-v2/case-assistant.js';
 import { errorMessage as requirementsErrorMessage } from '../web-v2/requirements.js';
 
 test('Python document reading errors explain the outcome and next step in both upload views', () => {
@@ -12,6 +13,9 @@ test('Python document reading errors explain the outcome and next step in both u
     REQUIREMENT_PYTHON_READ_CANCELLED: /取消.*未导入/,
     REQUIREMENT_PYTHON_OUTPUT_LIMIT: /超过处理上限.*拆分/,
     REQUIREMENT_PYTHON_SEMANTIC_MISMATCH: /一致性检查.*管理员/,
+    REQUIREMENT_LOCAL_SELECTION_TIMEOUT: /等待选择.*5 分钟/,
+    REQUIREMENT_LOCAL_PYTHON_TIMEOUT: /已选定.*读取超时.*30 秒/,
+    REQUIREMENT_LOCAL_STOP_UNCONFIRMED: /正在核实读取窗口是否已关闭/,
   };
   for (const [code, message] of Object.entries(expected)) {
     const error = { code };
@@ -43,6 +47,30 @@ import { caseAssistantApi } from '../web-v2/case-assistant-api.js';
 
 const goodCase = { case_id: 'c1', external_id: 'UI-01', case_type: 'UI', title: '新增电价', preconditions: '已登录', test_data: '值为 1', steps: [{ order: 1, action: '点击保存', expected: '列表出现新记录' }], checks: { ready: true, issues: [] } };
 const tick = () => new Promise(resolve => setImmediate(resolve));
+
+test('failed turn details translate safe process evidence without displaying raw provider or OS messages', () => {
+  for (const [process, reason] of [
+    [{ provider_error: 'QUOTA' }, /余额.*QUOTA/],
+    [{ provider_error: 'AUTH' }, /密钥.*AUTH/],
+    [{ provider_error: 'MISSING_CREDENTIAL' }, /密钥.*MISSING_CREDENTIAL/],
+    [{ provider_error: 'HTTP_502' }, /服务端.*HTTP_502/],
+    [{ provider_error: 'CONTEXT_WINDOW_EXCEEDED' }, /上下文.*CONTEXT_WINDOW_EXCEEDED/],
+    [{ provider_error: 'INVALID_REQUEST' }, /拒绝.*INVALID_REQUEST/],
+    [{ provider_error: 'RATE_LIMIT' }, /频率.*RATE_LIMIT/],
+    [{ provider_error: 'TIMEOUT' }, /超时.*TIMEOUT/],
+    [{ spawn_error_code: 'ENOENT' }, /原生 DSH.*ENOENT/],
+    [{ startup_error_seen: true, exit_code: 1 }, /启动失败.*退出码 1/],
+    [{ turn_end_reason: 'aborted' }, /本轮已中止/],
+    [{ provider_error: 'private-provider', spawn_error_code: 'private-os', turn_end_reason: 'private-ending' }, /CASE_ASSISTANT_DSH_FAILED/],
+  ]) {
+    const turn = { status: 'FAILED', error: 'CASE_ASSISTANT_DSH_FAILED', execution: { process: { ...process, stderr: 'private-stderr' } } };
+    assert.match(assistantFailureReason(turn), reason);
+    const html = assistantResultHtml(turn);
+    assert.match(html, /<details><summary>查看原因/);
+    assert.match(html, reason);
+    assert.doesNotMatch(html, /private-/);
+  }
+});
 
 test('JSON format repair progress and exhaustion explain the actual condition', () => {
   const progress = assistantProgressHtml({ status: 'RUNNING', stage: 'REPAIRING_FORMAT', created_at: new Date().toISOString() });
@@ -91,18 +119,18 @@ test('content warnings leave format-valid drafts downloadable and keep engineer 
   assert.doesNotMatch(assistantErrorText({ code: 'CASE_ASSISTANT_EXPORT_EMPTY' }), /回答|业务/);
 });
 
-test('materials retained in conversation are visibly read-only while newly selected materials can be removed', () => {
+test('previously used materials remain optional for the next turn', () => {
   const sources = [{ snapshot_id: 'old', file_name: '原需求.docx' }, { snapshot_id: 'new', file_name: '补充.md' }];
   const input = { sources, conversationSourceIds: ['old'], selectedIds: ['new'], files: [{ name: '待上传.png' }] };
   const chips = assistantSourceFilesHtml(input);
-  assert.match(chips, /原需求.docx · 已在本对话/);
+  assert.doesNotMatch(chips, /原需求.docx/);
   assert.doesNotMatch(chips, /data-ca-remove-source="old"/);
   assert.match(chips, /data-ca-remove-source="new"/);
   assert.match(chips, /data-ca-remove-file="0"/);
   const picker = assistantSourcePickerHtml(input);
-  assert.match(picker, /data-ca-source="old" checked disabled/);
+  assert.doesNotMatch(picker, /data-ca-source="old"[^>]*(?:checked|disabled)/);
   assert.match(picker, /data-ca-source="new" checked >/);
-  const escaped = assistantSourceFilesHtml({ sources: [{ snapshot_id: 'old', file_name: '<img src=x>' }], conversationSourceIds: ['old'] });
+  const escaped = assistantSourceFilesHtml({ sources: [{ snapshot_id: 'old', file_name: '<img src=x>' }], selectedIds: ['old'] });
   assert.doesNotMatch(escaped, /<img/);
   assert.match(escaped, /&lt;img src=x&gt;/);
 });
@@ -188,13 +216,32 @@ test('poller retries only reads after connection errors and stops on terminal re
 
 function fakeRoot() {
   const nodes = new Map();
-  for (const name of ['error', 'text', 'compose-hint', 'files', 'source-list', 'send', 'upload', 'local', 'new', 'messages', 'progress', 'results', 'form', 'history', 'local-status', 'local-files', 'retry-local', 'remove-local', 'open-workbench']) {
+  for (const name of ['error', 'text', 'compose-hint', 'files', 'source-list', 'send', 'upload', 'local', 'messages', 'progress', 'results', 'form', 'history', 'local-status', 'local-files', 'retry-local', 'remove-local', 'open-workbench']) {
     nodes.set(`[data-ca-${name}]`, { innerHTML: '', value: '', disabled: false, hidden: false, events: {}, addEventListener(type, fn) { this.events[type] = fn; }, focus() {}, dataset: {} });
   }
   return { nodes, querySelector: selector => nodes.get(selector) || null, querySelectorAll: () => [] };
 }
-const materials = { listSources: async () => ({ sources: [] }) };
+const materials = workspaceFacade();
 const emptyConversation = id => ({ id, messages: [], turns: [], source_ids: [], active_turn_id: null });
+
+test('21 selected sources block click and form submission until one is removed', async t => {
+  const ids = Array.from({length:21}, (_, i) => 'source-' + i);
+  const root = fakeRoot(), requirementsApi = workspaceFacade({selected_source_ids:ids});
+  const remove = {dataset:{caRemoveSource:ids[0]}, addEventListener(_, fn) { this.click = fn; }};
+  root.querySelectorAll = selector => selector === '[data-ca-remove-source]' ? [remove] : [];
+  let creates = 0;
+  const dispose = await renderCaseAssistant({project:{project_id:'source-limit'}, showPage(){}, root, requirementsApi,
+    assistantApi:{list:async () => ({conversations:[]}), create:async () => { creates++; }}});
+  t.after(dispose);
+  assert.equal(root.nodes.get('[data-ca-compose-hint]').textContent, '已选 21/20 个来源，请移除 1 个后发送');
+  assert.equal(root.nodes.get('[data-ca-send]').disabled, true);
+  await root.nodes.get('[data-ca-form]').events.submit({preventDefault(){}});
+  assert.equal(creates, 0);
+  remove.click();
+  assert.equal(root.nodes.get('[data-ca-send]').disabled, false);
+  assert.equal(root.nodes.get('[data-ca-compose-hint]').textContent, '');
+  assert.match(assistantErrorText('CASE_ASSISTANT_SOURCES_INVALID'), /20/);
+});
 
 test('empty send explains what to add without making a model request', async () => {
   const root = fakeRoot();
@@ -211,11 +258,11 @@ test('native Word/Excel selection adds a Python snapshot without a model and pre
   const root=fakeRoot(),calls=[];let html='';
   const dispose=await renderCaseAssistant({project:{project_id:'native-office-no-model'},showPage:value=>html=value,root,
     assistantApi:{list:async()=>({capabilities:{available:false},conversations:[]}),create:()=>assert.fail('no conversation'),send:()=>assert.fail('no generation')},
-    requirementsApi:{...materials,uploadLocal:async(id,metadata)=>{calls.push([id,metadata]);return {snapshot_id:'native-source',file_name:'原始.docx',reading_method:'python-local-path',read_status:'PARTIAL'};}}});
+    requirementsApi:{...materials,startLocalRead:async(id,metadata)=>{calls.push([id,metadata]);return materials.completed(id,{snapshot_id:'native-source',file_name:'原始.docx',reading_method:'python-local-path',read_status:'PARTIAL'});}}});
   const input=root.nodes.get('[data-ca-text]');input.value='核对重复账号';input.events.input({target:input});
   assert.equal(root.nodes.get('[data-ca-send]').disabled,true);
   await root.nodes.get('[data-ca-local]').events.click();
-  assert.deepEqual(calls,[['native-office-no-model',{kind:'PRD'}]]);
+  assert.equal(calls.length,1); assert.deepEqual(calls[0],['native-office-no-model',{kind:'PRD', epoch:1, request_id: calls[0][1].request_id}]); assert.ok(calls[0][1].request_id);
   assert.match(root.nodes.get('[data-ca-files]').innerHTML,/本机 Python 读取/);assert.equal(input.value,'核对重复账号');
   assert.equal(root.nodes.get('[data-ca-send]').disabled,true);assert.match(html,/data-ca-local/);assert.doesNotMatch(html,/粘贴原件的完整路径/);
   input.value='D:/需求/原始.docx';input.events.input({target:input});
@@ -242,18 +289,19 @@ test('pasted and dropped attachments use the same assistant input and preserve t
 
 test('chat drop reads Word and Excel sequentially through the original-file bridge without a model',async()=>{
   const root=fakeRoot(), calls=[];
+  Object.assign(materials.state('direct-drop-sequence'), { conversation_id:'retained', selected_source_ids:['old-source'] });
   const files=[{name:'原件.docx',size:100},{name:'策略.xlsx',size:200}];
   let active=0,peak=0;
   const dispose=await renderCaseAssistant({project:{project_id:'direct-drop-sequence'},query:new URLSearchParams('conversation=retained'),showPage(){},root,
     assistantApi:{list:async()=>({conversations:[]}),get:async()=>({...emptyConversation('retained'),source_ids:['old-source']}),send:()=>assert.fail('no model from drop'),create:()=>assert.fail('no conversation from drop')},
-    requirementsApi:{...materials,listSources:async()=>({sources:[{snapshot_id:'old-source',file_name:'原资料.md'}]}),upload:()=>assert.fail('documents must not use byte upload')},
-    localDocuments:{importFile:async(file,metadata)=>{calls.push({file,metadata});peak=Math.max(peak,++active);await tick();active--;return {snapshot_id:'direct-'+calls.length,file_name:file.name,reading_method:'python-local-path'};}}});
+    requirementsApi:{...materials,listSources:async id=>({sources:[{snapshot_id:'old-source',file_name:'原资料.md'},...(await materials.listSources(id)).sources]}),upload:()=>assert.fail('documents must not use byte upload')},
+    localDocuments:{importFile:async(file,metadata)=>{calls.push({file,metadata});peak=Math.max(peak,++active);await tick();active--;return materials.completed(metadata.projectId,{snapshot_id:'direct-'+calls.length,file_name:file.name,reading_method:'python-local-path'});}}});
   const text=root.nodes.get('[data-ca-text]');text.value='保留原测试范围';text.events.input({target:text});
   let prevented=0;
   await root.nodes.get('[data-ca-form]').events.drop({dataTransfer:{files},preventDefault(){prevented++;}});
   assert.equal(prevented,1);assert.equal(peak,1);assert.equal(calls.length,2);
   assert.equal(calls[0].file,files[0]);assert.equal(calls[1].file,files[1]);
-  assert.deepEqual(calls[0].metadata,{projectId:'direct-drop-sequence',kind:'PRD'});
+  assert.equal(calls[0].metadata.epoch,1); assert.equal(calls[0].metadata.projectId,'direct-drop-sequence'); assert.notEqual(calls[0].metadata.request_id,calls[1].metadata.request_id);
   assert.equal(text.value,'保留原测试范围');
   for(const name of ['原资料.md','原件.docx','策略.xlsx'])assert.ok(root.nodes.get('[data-ca-files]').innerHTML.includes(name));
   assert.match(root.nodes.get('[data-ca-local-status]').textContent,/本次已读取 2 份/);
@@ -265,7 +313,7 @@ test('a failed original-file drop remains retryable and cannot silently become a
   const dispose=await renderCaseAssistant({project:{project_id:'direct-drop-retry'},showPage(){},root,
     assistantApi:{list:async()=>({conversations:[]}),send:()=>assert.fail('failed source must not send'),create:()=>assert.fail('no generation')},
     requirementsApi:{...materials,upload:()=>assert.fail('no encrypted byte upload')},
-    localDocuments:{importFile:async next=>{assert.equal(next,file);if(++attempts===1)throw Error('REQUIREMENT_LOCAL_PYTHON_READ_FAILED');return {snapshot_id:'retried-source',file_name:file.name,reading_method:'python-local-path'};}}});
+    localDocuments:{importFile:async next=>{assert.equal(next,file);if(++attempts===1)throw Error('REQUIREMENT_LOCAL_PYTHON_READ_FAILED');return materials.completed('direct-drop-retry',{snapshot_id:'retried-source',file_name:file.name,reading_method:'python-local-path'});}}});
   const text=root.nodes.get('[data-ca-text]');text.value='保留范围';text.events.input({target:text});
   await root.nodes.get('[data-ca-form]').events.drop({dataTransfer:{files:[file]},preventDefault(){}});
   assert.match(root.nodes.get('[data-ca-local-files]').innerHTML,/失败原件.docx.*未读取/s);
@@ -285,13 +333,14 @@ test('busy reading and active generation explain rejected drops beside the chat 
   const root=fakeRoot();let finish,calls=0;
   const dispose=await renderCaseAssistant({project:{project_id:'drop-during-read'},showPage(){},root,
     assistantApi:{list:async()=>({conversations:[]})},requirementsApi:materials,
-    localDocuments:{importFile:file=>{calls++;return new Promise(resolve=>{finish=()=>resolve({snapshot_id:'busy-source',file_name:file.name});});}}});
+    localDocuments:{importFile:file=>{calls++;return new Promise(resolve=>{finish=()=>resolve(materials.completed('drop-during-read',{snapshot_id:'busy-source',file_name:file.name}));});}}});
   const drop=files=>root.nodes.get('[data-ca-form]').events.drop({dataTransfer:{files},preventDefault(){}});
   const first=drop([{name:'正在读取.docx',size:100}]);
   assert.match(root.nodes.get('[data-ca-local-status]').textContent,/正在读取 1\/1/);
   await drop([{name:'不应加入.xlsx',size:100}]);
-  assert.equal(calls,1);assert.match(root.nodes.get('[data-ca-local-status]').textContent,/此次拖入未加入队列/);
-  finish();await first;assert.doesNotMatch(root.nodes.get('[data-ca-files]').innerHTML,/不应加入/);dispose();
+  await tick(); assert.equal(calls,1);assert.match(root.nodes.get('[data-ca-local-status]').textContent,/此次拖入未加入队列/);
+  await tick(); finish();await first;assert.doesNotMatch(root.nodes.get('[data-ca-files]').innerHTML,/不应加入/);dispose();
+  materials.state('drop-during-generation').conversation_id='running';
   const runningRoot=fakeRoot();
   const active=await renderCaseAssistant({project:{project_id:'drop-during-generation'},query:new URLSearchParams('conversation=running'),showPage(){},root:runningRoot,
     assistantApi:{list:async()=>({conversations:[]}),get:async()=>({...emptyConversation('running'),active_turn_id:'turn',turns:[{id:'turn',status:'RUNNING'}]})},requirementsApi:materials,
@@ -329,15 +378,15 @@ test('chat document batches and sizes are bounded with visible feedback',async()
   assert.match(root.nodes.get('[data-ca-local-files]').innerHTML,/过大.docx.*10 MiB/s);assert.equal(reads,0);dispose();
 });
 
-test('unavailable model still allows preparing documents without uploading or generating',async()=>{
+test('unavailable model still allows atomic uploads without generating',async()=>{
   const root=fakeRoot();
   const dispose=await renderCaseAssistant({project:{project_id:'model-unavailable-materials'},showPage(){},root,
     assistantApi:{list:async()=>({capabilities:{available:false},conversations:[]}),create:()=>assert.fail('no conversation while disabled'),send:()=>assert.fail('no model request while disabled')},
-    requirementsApi:{...materials,upload:()=>assert.fail('choosing a local file does not upload it')}});
+    requirementsApi:materials});
   const upload=root.nodes.get('[data-ca-upload]'),send=root.nodes.get('[data-ca-send]');
   assert.equal(upload.disabled,false);assert.equal(send.disabled,true);
   assert.match(root.nodes.get('[data-ca-error]').innerHTML,/启用模型工作台\.cmd/);
-  upload.events.change({target:{files:[{name:'需求.md',size:100}],value:'selected'}});
+  await upload.events.change({target:{files:[{name:'需求.md',size:100}],value:'selected'}});
   const files=root.nodes.get('[data-ca-files]').innerHTML;
   assert.match(files,/需求.md/);assert.doesNotMatch(files,/data-ca-remove-file[^>]*disabled/);
   assert.match(root.nodes.get('[data-ca-error]').innerHTML,/启用模型工作台\.cmd/);
@@ -345,15 +394,15 @@ test('unavailable model still allows preparing documents without uploading or ge
   assert.equal(send.disabled,true);dispose();
 });
 
-test('a fresh tab and new-dialogue entry restore this project active generation without creating or sending',async()=>{
-  const root=fakeRoot(),destinations=[];
-  const dispose=await renderCaseAssistant({project:{project_id:'resume-current'},query:new URLSearchParams('new=clicked-again'),showPage(){},go:path=>destinations.push(path),root,
-    assistantApi:{list:async()=>({capabilities:{project_id:'resume-current',active_turn_id:'running-turn',conversation_id:'existing-conversation'},conversations:[]}),create:()=>assert.fail('no new conversation'),send:()=>assert.fail('no repeated generation')},requirementsApi:materials});
-  assert.deepEqual(destinations,['#/projects/resume-current/requirements?conversation=existing-conversation']);dispose();
-  assert.equal(activeAssistantConversation({capabilities:{project_id:'another-project',active_turn_id:'foreign-turn',conversation_id:'foreign-conversation'},conversations:[]},'resume-current'),'');
+test('a fresh tab opens the workspace conversation without creating or sending',async()=>{
+  const root=fakeRoot(), calls=[];
+  materials.state('resume-current').conversation_id='existing-conversation';
+  const dispose=await renderCaseAssistant({project:{project_id:'resume-current'},showPage(){},root,
+    assistantApi:{list:async()=>({conversations:[]}),get:async(_id, conversation)=>{calls.push(conversation);return emptyConversation(conversation);}},requirementsApi:materials});
+  assert.deepEqual(calls,['existing-conversation']); await dispose();
 });
 
-test('running conversation disables new dialogue and a creation race preserves draft without resending',async()=>{
+test('a creation race preserves draft without resending',async()=>{
   const root=fakeRoot(),destinations=[];
   const running={...emptyConversation('running-conversation'),active_turn_id:'turn-active',turns:[{id:'turn-active',status:'RUNNING',created_at:new Date().toISOString()}]};
   const dispose=await renderCaseAssistant({project:{project_id:'race-resume'},showPage(){},go:path=>destinations.push(path),root,
@@ -361,7 +410,7 @@ test('running conversation disables new dialogue and a creation race preserves d
   const input=root.nodes.get('[data-ca-text]');input.value='尚未发送的补充';input.events.input({target:input});
   await root.nodes.get('[data-ca-form]').events.submit({preventDefault(){}});
   assert.deepEqual(destinations,['#/projects/race-resume/requirements?conversation=running-conversation']);
-  assert.equal(input.value,'尚未发送的补充');assert.equal(root.nodes.get('[data-ca-new]').disabled,true);dispose();
+  assert.equal(input.value,'尚未发送的补充');assert.equal(root.nodes.has('[data-ca-new]'),false);dispose();
 });
 
 test('duplicate submits are blocked, accepted text clears, and newer typed draft survives response', async () => {

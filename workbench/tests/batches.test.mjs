@@ -1,3 +1,6 @@
+import {createWorkbenchServer} from '../server/app.mjs';
+import {Readable} from 'node:stream';
+import {EventEmitter} from 'node:events';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -106,4 +109,170 @@ test('whole-project explicit script choice resolves ambiguity and freezes that v
  const done=await f.batches.get(b.batch_id),run=await f.runStore.getRun(done.items[0].run_id);
  assert.equal(run.candidate_version,2);assert.equal(run.bundle_sha256,chosen.bundle_sha256);
  assert.equal(run.model_calls,0);assert.equal(f.counts().executes,1);
+});
+
+test('freeze and start have distinct project-scoped receipts and replay independently',async t=>{
+  const f=await batchFixture(t);
+  const request={...input(f),preview_request_id:'preview-receipt-123'};
+  assert.deepEqual(await f.batches.requestReceipt(request.project_id,request.preview_request_id),{status:'NOT_FOUND',task:null});
+  const freeze=f.batches.preview(request);
+  assert.equal((await f.batches.requestReceipt(request.project_id,request.preview_request_id)).status,'STARTING');
+  const b=await freeze;
+  assert.equal((await f.batches.preview(request)).batch_id,b.batch_id);
+  await assert.rejects(f.batches.preview({...request,software_version:'changed'}),/CONFLICT/);
+  await assert.rejects(f.batches.start(b.batch_id,b.project_id,{...receipt,request_id:b.preview_request_id}),/CONFLICT/);
+  const start=f.batches.start(b.batch_id,b.project_id,receipt);
+  assert.equal((await f.batches.requestReceipt(b.project_id,receipt.request_id)).status,'STARTING');
+  await start;await f.batches.completion;
+  for(const id of [b.preview_request_id,receipt.request_id]){
+    assert.equal((await f.batches.requestReceipt(b.project_id,id)).task.batch_id,b.batch_id);
+    assert.equal((await f.batches.requestReceipt('other-project',id)).status,'NOT_FOUND');
+  }
+  assert.equal((await f.batches.list()).length,1);assert.equal(f.counts().executes,1);
+});
+
+test('stop during item validation aborts before a failed STOPPING write and launches zero runs',async t=>{
+  const f=await batchFixture(t), b=await f.batches.preview(input(f));
+  const entered=Promise.withResolvers(), release=Promise.withResolvers();
+  f.batches.validateEnvironment=async()=>{if(f.batches.active){entered.resolve();await release.promise;}};
+  const save=f.batches.save.bind(f.batches);
+  f.batches.save=async value=>{
+    if(value.state==='STOPPING'){
+      assert.equal(f.batches.active.controller.signal.aborted,true);
+      throw Error('STOP_WRITE_FAILED');
+    }
+    return save(value);
+  };
+  await f.batches.start(b.batch_id,b.project_id,receipt);
+  await entered.promise;
+  await assert.rejects(f.batches.stop(b.batch_id,b.project_id),/STOP_WRITE_FAILED/);
+  release.resolve();await f.batches.completion;
+  const done=await f.batches.get(b.batch_id);
+  assert.equal(done.state,'CANCELLED');assert.equal(done.items[0].state,'NOT_RUN');
+  assert.equal(done.items[0].run_id,undefined);assert.equal(f.counts().executes,0);
+});
+
+test('cancelling a child awaiting its environment lease prevents browser dispatch',async t=>{
+  const f=await batchFixture(t), b=await f.batches.preview(input(f));
+  const env=f.manager.candidateTrialEnvironments[0],acquire=env.acquire;
+  const entered=Promise.withResolvers(), release=Promise.withResolvers();
+  env.acquire=async lane=>{entered.resolve();await release.promise;return acquire(lane);};
+  await f.batches.start(b.batch_id,b.project_id,receipt);
+  await entered.promise;
+  const stop=f.batches.stop(b.batch_id,b.project_id);
+  release.resolve();await stop;await f.batches.completion;
+  assert.equal(f.counts().executes,0);
+  assert.equal((await f.batches.get(b.batch_id)).state,'CANCELLED');
+});
+
+async function routeRequest(server,path,method='GET',body={}){
+  const req=Readable.from(method==='POST'?[Buffer.from(JSON.stringify(body))]:[]);
+  Object.assign(req,{url:'/api/case-library/projects/p/'+path,method,headers:{host:'127.0.0.1:4322',origin:'http://127.0.0.1:4322','content-type':'application/json'}});
+  return new Promise(resolve=>{
+    const res=new EventEmitter();
+    res.writeHead=status=>{res.status=status;};
+    res.end=bytes=>{res.emit('finish');resolve([res.status,JSON.parse(String(bytes))]);};
+    server.emit('request',req,res);
+  });
+}
+
+test('HTTP receipt reads stay project scoped and STOP_UNCONFIRMED tasks can reconcile while degraded',async()=>{
+  const seen=[];
+  const receipt=(project,id)=>{seen.push([project,id]);return {status:'STARTING',task:null};};
+  const server=createWorkbenchServer({batchManager:{requestReceipt:receipt},nativeDshManager:{storageFault:true,
+    requestReceipt:receipt,reconcileStop:(project,id)=>{seen.push([project,id]);return {id,status:'CANCELLED'};}}});
+  const request=(...args)=>routeRequest(server,...args);
+  for(const kind of ['batches','native-dsh'])assert.deepEqual(await request(kind+'/requests/receipt'),[200,{status:'STARTING',task:null}]);
+  assert.deepEqual(await request('native-dsh/tasks/locked/reconcile-stop','POST'),[202,{id:'locked',status:'CANCELLED'}]);
+  assert.deepEqual(seen,[['p','receipt'],['p','receipt'],['p','locked']]);
+});
+
+test('a running candidate receives cancellation before the STOPPING write can fail',async t=>{
+  const f=await batchFixture(t,true), batch=await f.batches.preview(input(f));
+  await f.batches.start(batch.batch_id,batch.project_id,receipt);
+  while(!f.counts().executes)await new Promise(resolve=>setTimeout(resolve,5));
+  const stop=f.manager.stopCandidateTrial.bind(f.manager),save=f.batches.save.bind(f.batches);
+  let notified, failed=false;
+  f.manager.stopCandidateTrial=id=>{notified=id;return stop(id);};
+  f.batches.save=async value=>{
+    if(value.state==='STOPPING' && !failed){
+      failed=true;
+      assert.equal(notified,f.manager.active.runId);
+      assert.equal(f.batches.active.controller.signal.aborted,true);
+      throw Error('STOP_WRITE_FAILED');
+    }
+    return save(value);
+  };
+  await assert.rejects(f.batches.stop(batch.batch_id,batch.project_id),/STOP_WRITE_FAILED/);
+  await f.batches.completion;
+  const saved=await f.batches.get(batch.batch_id);
+  assert.equal(saved.items[0].run_id,notified);assert.equal(saved.state,'CANCELLED');
+  assert.equal(f.counts().executes,1);
+});
+
+test('stopping a batch during replay preserves its saved trial verdict', async t => {
+  const f = await batchFixture(t);
+  const entered = Promise.withResolvers();
+  f.manager.renderReplay = async ({ signal }) => {
+    entered.resolve();
+    await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }));
+    throw Error('STEP_REPLAY_CANCELLED');
+  };
+  const batch = await f.batches.preview(input(f));
+  await f.batches.start(batch.batch_id, batch.project_id, receipt);
+  await entered.promise;
+  const before = await f.runStore.getRun(f.manager.active.runId);
+  assert.equal(before.business_verdict_settled, true);
+  assert.equal(before.complete_pass, true);
+  await f.batches.stop(batch.batch_id, batch.project_id);
+  await f.batches.completion;
+  const done = await f.batches.get(batch.batch_id);
+  const run = await f.runStore.getRun(before.run_id);
+  assert.equal(run.execution_status, 'FINISHED');
+  assert.equal(run.evidence_error, 'STEP_REPLAY_CANCELLED');
+  assert.equal(run.evidence_status, 'INCOMPLETE');
+  assert.equal(done.items[0].state, 'FINISHED');
+  assert.equal(done.items[0].result, 'PASSED');
+  assert.equal(done.items[0].complete_pass, true);
+});
+
+test('large JSON budgets are scoped to batch admission, native reruns and generation',async()=>{
+  const rows=Array.from({length:200},(_,i)=>({case_id:'case-'+i,case_version:1,content_sha256:'a'.repeat(64)}));
+  const submitted=body=>({count:body.items.length});
+  const native=(_project,body)=>submitted(body);
+  const server=createWorkbenchServer({batchManager:{preview:submitted},nativeDshManager:{previewRerun:native,createRerun:native,create:native}});
+  assert.ok(Buffer.byteLength(JSON.stringify({items:rows}))>16*1024);
+  for(const [route,status] of [['batches/preflight',200],['batches',200],['native-dsh/reruns/preflight',200],['native-dsh/reruns',202],['native-dsh/tasks',202]]){
+    assert.deepEqual(await routeRequest(server,route,'POST',{items:rows}),[status,{count:200}]);
+    const limit=route==='native-dsh/tasks'?256*1024:8*1024*1024;
+    const exact={items:rows,pad:''};
+    exact.pad='x'.repeat(limit-Buffer.byteLength(JSON.stringify(exact)));
+    assert.deepEqual(await routeRequest(server,route,'POST',exact),[status,{count:200}]);
+    assert.equal((await routeRequest(server,route,'POST',{...exact,pad:exact.pad+'x'}))[0],413);
+  }
+  for(const action of ['start','stop'])assert.equal((await routeRequest(server,'batches/id/'+action,'POST',{items:rows}))[0],413);
+});
+
+test('batch preview and start each probe one shared account and environment for 51 candidate bindings',async t=>{
+  const f=await batchFixture(t),{manager,caseStore,batches,request}=f, projectId=request.project_id;
+  const count=51, ids=Array.from({length:count},(_,i)=>i?'mapped-'+i:request.case_id);
+  const original=await caseStore.getProject(projectId);
+  await caseStore.updateProject(projectId,original.revision,p=>({...p,cases:ids.map(case_id=>({...p.cases[0],case_id}))}));
+  const env=manager.candidateTrialEnvironments[0], auth_requirement={environment_id:env.id,role:'qa'};
+  const url='http://sut.invalid';
+  env.configurationIdentity={kind:'registered-auth-target',normal_url:url};
+  manager.developmentEnvironments=[{id:env.id,normal_url:url,auth_requirement}];
+  await f.store.updateTask(request.source_task_id,task=>({...task,auth_requirement}));
+  for(const case_id of ids.slice(1))manager.candidateTrialAuthorizations.push({...request,case_id,lanes:['normal'],source_binding:{case_id:request.case_id}});
+  let reads=0,probes=0,auth=0;
+  const get=caseStore.getProject.bind(caseStore);
+  caseStore.getProject=async id=>{reads++;return get(id);};
+  env.check=async()=>{probes++;};
+  manager.authSessions={environment:()=>({origin:url}),check:async()=>{auth++;return {status:'VALID'};}};
+  const preview=await batches.preview({project_id:projectId,scope:'project'});
+  assert.ok(preview.items.every(i=>i.state==='QUEUED'),JSON.stringify(preview.items[0]));
+  assert.equal(preview.items.length,count);assert.deepEqual([reads,probes,auth],[1,1,1]);
+  batches.execute=async()=>{}; // isolate admission from the separately tested execution-time checks
+  await batches.start(preview.batch_id,projectId,receipt);
+  assert.deepEqual([reads,probes,auth],[2,2,2]);
 });

@@ -1,6 +1,7 @@
+import { describeError, isErrorCode } from './error-messages.js';
 import {loadNativeConsole,nativeConsoleModel,nativeRecordsHtml,bindNativeConsole} from './native-console-view.js';
 import { executionSteps, displayFailureStep } from './execution-media.js';
-import { esc, stateLabel, batchReasons } from './workflow.js';
+import { esc, stateLabel, batchReasons, bindTableRows } from './workflow.js';
 
 const abnormal = row => row.kind !== 'passed' && !['QUEUED', 'RUNNING'].includes(row.state);
 const backendRun = run => run?.runner_kind === 'HTTP_JSON' || run?.selection?.kind === 'HTTP_JSON' || run?.schema === 'workbench/backend-run-v1';
@@ -179,22 +180,22 @@ export function symptomFor(row) {
   if (row.failure_category === 'ENVIRONMENT_BLOCKED') return { key: 'classification:ENVIRONMENT_BLOCKED', label: '环境阻塞：先恢复共用环境，再复跑原脚本' };
   if (row.failure_category === 'BUSINESS_DIFFERENCE') return { key: 'classification:BUSINESS_DIFFERENCE', label: '疑似产品差异：保留失败，核对原预期与实际结果' };
   if (row.failure_category === 'SCRIPT_ERROR') return { key: 'classification:SCRIPT_ERROR', label: '脚本实现问题：核对原运行后反馈修订' };
-  if (row.kind === 'blocked') return { key: `blocked:${row.reason || 'unknown'}`, label: `阻塞：${batchReasons[row.reason] || row.reason || '原因未登记'}` };
-  if (row.kind === 'not-run') return { key: `not-run:${row.reason || row.state}`, label: `${row.state === 'QUEUED' ? '排队中' : '未执行'}：${batchReasons[row.reason] || row.reason || stateLabel(row.state)}` };
+  if (row.kind === 'blocked') return { key: `blocked:${row.reason || 'unknown'}`, label: `阻塞：${row.reason ? batchReasons[row.reason] || describeError(row.reason) : '原因未登记'}` };
+  if (row.kind === 'not-run') return { key: `not-run:${row.reason || row.state}`, label: `${row.state === 'QUEUED' ? '排队中' : '未执行'}：${row.reason ? batchReasons[row.reason] || describeError(row.reason) : stateLabel(row.state)}` };
   if (row.kind === 'cancelled') return { key: `cancelled:${row.failure_phase || 'unknown'}:${row.failure_group_path || 'unknown'}`, label: `已取消：${row.failure_request_method ? `${row.failure_request_method} ${row.failure_group_path || ''}` : '请核对已发生的请求与清理证据'}` };
   if (row.runner_kind === 'HTTP_JSON' && row.kind === 'failed' && row.failure_request_id) {
     const context = `${row.failure_request_method || ''} ${row.failure_group_path || row.failure_request_id}`.trim();
-    const observed = brief(row.technical_error_code || visibleActual(row), 100);
+    const observed = brief(row.technical_error_code ? describeError(row.technical_error_code) : visibleActual(row), 100);
     const target = row.assertion_target === 'status' ? 'HTTP 状态' : row.assertion_pointer || '';
     return { key: `http:${row.failure_phase}:${row.failure_step}:${context}:${target}:${valueText(row.expected)}:${row.actual_exists}:${row.actual_recorded}:${valueText(row.actual)}:${row.technical_error_code || ''}`,
       label: `HTTP ${row.failure_phase === 'cleanup' ? '清理失败' : row.failure_phase === 'setup' ? '初始化失败' : '请求失败'}：${context}${target ? ` · ${target}` : ''}${observed ? ` · ${observed}` : ''}` };
   }
-  if (row.technical_error_code) return { key: `technical:${row.technical_error_code}`, label: `技术错误：${row.technical_error_code}` };
+  if (row.technical_error_code) return { key: `technical:${row.technical_error_code}`, label: `技术错误：${describeError(row.technical_error_code)}` };
   if (row.kind === 'evidence') return { key: `evidence:${row.reason || row.evidence_status}`, label: row.reason === 'RUN_RECORD_NOT_AVAILABLE' ? '批次所指运行记录未取得或身份不匹配' : '执行证据不完整' };
   if (row.kind === 'failed') {
     const observed = brief(row.error_message || row.actual || '', 160);
     const key = `failure:${row.failure_step || 'unknown'}:${row.error_type || 'unknown'}:${observed || 'unobserved'}`;
-    return { key, label: observed ? `同一步骤 / 报错：${brief(observed, 80)}` : `执行失败：${row.failure_step || '失败步骤未取得'}` };
+    return { key, label: observed ? `同一步骤 / 报错：${isErrorCode(observed) ? describeError(observed) : brief(observed, 80)}` : `执行失败：${row.failure_step || '失败步骤未取得'}` };
   }
   return { key: `other:${row.state}:${row.status}`, label: `其他状态：${stateLabel(row.state)} / ${stateLabel(row.status || 'UNKNOWN')}` };
 }
@@ -260,9 +261,10 @@ export function executionRowSummaryHtml(row) {
   const failure = ['failed', 'evidence', 'cancelled'].includes(row.kind);
   const category = row.failure_category ? `<small><strong>系统分类：${esc(failureCategories[row.failure_category])}</strong></small>${row.failure_feedback?.classification?.next_action ? `<small>建议：${esc(brief(row.failure_feedback.classification.next_action, 160))}</small>` : ''}` : '';
   const evidence = row.run_id && row.record_available ? `<small><a data-nav href="${detailLink(row,row.project_id)}">核对原运行与媒体证据</a></small>` : '';
-  const technical = row.error_message ? `<details><summary>技术报错</summary><pre>${esc(brief(row.error_message, 1600))}</pre></details>` : '';
+  const rawError = row.error_message || row.technical_error_code;
+  const technical = rawError ? `<details><summary>技术报错</summary><pre>${esc(brief(rawError, 1600))}</pre></details>` : '';
   const observation = row.actual_technical
-    ? `<small>请求错误：${esc(brief(row.actual))}</small>`
+    ? `<small>请求错误：${esc(describeError(row.actual))}</small>`
     : `<small>可信实际：${esc(visibleActual(row))}</small>`;
   return `${category}${row.failure_step ? `<strong>${esc(row.failure_step)}</strong>` : ''}${request}${failure ? `<small>原预期：${esc(visibleValue(row.expected))}</small>${observation}${evidence}${technical}` : technical || '<small>—</small>'}`;
 }
@@ -339,12 +341,13 @@ export function hasExecutionFeedbackDraft(doc = document) {
   return Boolean(form && !form.hidden && form.querySelector('#execution-feedback')?.value.trim());
 }
 
-export async function renderExecutionList({ project, query, showPage, go, api, onRerun, onRevise }) {
+export async function renderExecutionList({ project, query, showPage, go, api, signal: routeSignal, onRerun, onRevise }) {
   const expectedHash = location.hash;
-  const validPage = () => location.hash === expectedHash && location.hash.startsWith(`${baseFor(project.project_id)}/execution-list`);
+  const validPage = () => !routeSignal?.aborted && location.hash === expectedHash && location.hash.startsWith(`${baseFor(project.project_id)}/execution-list`);
   const id = encodeURIComponent(project.project_id);
+  showPage(`<div class="page-heading"><h1>${esc(project.name)} · 执行结果</h1></div><p role="status">正在读取执行记录…</p>`);
   const readResults = () => {
-    const signal = AbortSignal.timeout(20000);
+    const signal = AbortSignal.any([routeSignal, AbortSignal.timeout(20000)].filter(Boolean));
     return Promise.all([
       api(`/api/case-library/projects/${id}/execution-records`, { signal }),
       api(`/api/case-library/projects/${id}/batches`, { signal }),
@@ -378,63 +381,108 @@ export async function renderExecutionList({ project, query, showPage, go, api, o
     go(value === 'history' ? `${root}/execution-list?view=history` : `${root}/execution-list?batch_id=${encodeURIComponent(value)}`);
   });
   const body = host.querySelector('#execution-list-body');
-  const renderRows = () => {
+  let page = 1, visible = [], groups = [], revisionRows = [];
+  const pageSize = 25;
+  const selectable = () => Boolean(model.batch && !model.invalidBatch);
+  const chosenRows = () => visible.filter(row => selected.has(row.id));
+  const rerunnable = rows => rows.length > 0 && new Set(rows.map(row => row.case_id)).size === rows.length && rows.every(row => row.eligible_to_rerun);
+  const metrics = () => `<div class="execution-list-metrics" aria-label="当前范围统计"><span>请求 / 记录 <strong>${model.totals.requested}</strong></span><span>通过 <strong>${model.totals.passed}</strong></span><span>失败 <strong>${model.totals.failed}</strong></span><span>阻塞 <strong>${model.totals.blocked}</strong></span><span>证据不完整 <strong>${model.totals.evidence}</strong></span><span>未执行（含排队） <strong>${model.totals.notRun}</strong></span><span>已取消 <strong>${model.totals.cancelled}</strong></span><span>其他 <strong>${model.totals.other}</strong></span></div>`;
+  body.innerHTML = `<div id="execution-metrics">${metrics()}</div>
+    <div class="execution-list-filters"><label>搜索<input id="execution-search" value="${esc(filter.search)}" placeholder="用例、请求路径、失败步骤、预期或实际"></label><label>状态<select id="execution-status"><option value="all">全部状态</option>${[['passed','通过'],['failed','失败'],['blocked','阻塞'],['evidence','证据不完整'],['not-run','未执行 / 排队中'],['cancelled','已取消'],['other','其他']].map(([value,label])=>`<option value="${value}" ${filter.status===value?'selected':''}>${label}</option>`).join('')}</select></label><label>异常筛选<select id="execution-issue"><option value="all">全部</option><option value="abnormal" ${filter.issue==='abnormal'?'selected':''}>只看需处理（异常与未执行）</option><option value="with-actual" ${filter.issue==='with-actual'?'selected':''}>有实际值</option></select></label><span id="execution-visible"></span></div>
+    <p id="execution-invalid" role="alert" hidden>请选择本项目其他批次或切换跨批次历史。</p>
+    <div id="execution-groups"></div>
+    <div class="execution-list-table-wrap"><table><thead><tr><th id="execution-select-heading">选择</th><th>用例 / 版本</th><th>本次结果</th><th>失败摘要</th><th>原始记录</th></tr></thead><tbody></tbody></table><p class="execution-list-empty" hidden>当前范围和筛选下没有记录。</p></div>
+    <div class="pagination"><span id="execution-page" role="status"></span><div><button type="button" class="button small" id="execution-prev">上一页</button><button type="button" class="button small" id="execution-next">下一页</button></div></div>
+    <div class="execution-list-actions"><span id="execution-chosen"></span><button type="button" id="execution-rerun">复跑选中记录</button><button type="button" id="execution-revise">反馈问题并修订</button><span id="execution-reason" role="status"></span><button type="button" id="execution-clear">清空选择</button></div>
+    <div id="execution-revision-form" hidden><div class="execution-feedback-summary" role="status"></div><label>实际观察（用户补充）<textarea id="execution-feedback" rows="4" placeholder="只补充你实际观察到的现象；系统已绑定原运行与版本，不修改原用例预期"></textarea></label><label><input type="checkbox" id="execution-revision-ack">我已核对原运行证据；原用例动作和预期保持不变。</label><button type="button" id="execution-revision-submit" disabled>带反馈进入修订确认</button><button type="button" id="execution-revision-cancel">取消反馈</button></div>`;
+  const find = selector => body.querySelector(selector);
+  const form = find('#execution-revision-form'), feedback = find('#execution-feedback'), ack = find('#execution-revision-ack');
+  const tbody = find('tbody'), updateRows = bindTableRows(tbody);
+  const pageCount = () => Math.max(1, Math.ceil(visible.length / pageSize));
+  const updatePagination = () => {
+    find('#execution-prev').disabled = !form.hidden || page <= 1;
+    find('#execution-next').disabled = !form.hidden || page >= pageCount();
+    find('#execution-page').textContent = `第 ${page} / ${pageCount()} 页`;
+  };
+  const updateSelection = () => {
+    const chosen = chosenRows();
+    const duplicateCases = new Set(chosen.map(row => row.case_id)).size !== chosen.length;
+    const revision = executionRevisionAvailability(chosen);
+    find('#execution-chosen').textContent = `已选 ${chosen.length} 条${duplicateCases?'；同一用例重复，请只保留一次':''}`;
+    find('#execution-rerun').disabled = !rerunnable(chosen);
+    find('#execution-revise').disabled = !revision.enabled;
+    find('#execution-reason').textContent = revision.reason || '';
+    find('#execution-clear').disabled = !chosen.length;
+  };
+  const syncChecks = () => {
+    for (const box of tbody.querySelectorAll('[data-select-row]')) box.checked = selected.has(box.dataset.selectRow);
+  };
+  const rowHtml = row => `<tr data-row-id="${esc(row.id)}">${selectable()?`<td><input type="checkbox" data-select-row="${esc(row.id)}" aria-label="选择 ${esc(row.external_id)} v${row.case_version}"></td>`:''}<td><strong>${esc(row.external_id)}</strong> v${esc(row.case_version)}<small>${esc(row.title)}</small><small>${esc(executionArtifactLabel(row))} · ${row.software_version?esc(row.software_version):'软件版本未提供'}</small></td><td><span class="execution-list-badge ${esc(row.kind)}">${esc(executionRowStatusLabel(row))}</span><small>${esc(row.reason ? batchReasons[row.reason] || describeError(row.reason) : '')}</small></td><td>${executionRowSummaryHtml(row)}</td><td>${row.record_available?`<a data-nav href="${detailLink(row,project.project_id)}">查看详情</a>`:row.run_id?'记录未取得或身份不匹配':'无运行记录'}${executionRowActivityHtml(row)}<details><summary>身份</summary><code>run ${esc(row.run_id || '无')}<br>candidate ${esc(row.candidate_sha256 || row.bundle_sha256 || '无')}<br>build ${esc(row.source_task_id || '无')}</code></details></td></tr>`;
+  function renderPage() {
+    page = Math.min(page, pageCount());
+    const start = (page - 1) * pageSize;
+    updateRows(visible.slice(start, start + pageSize).map(row => [row.id, rowHtml(row)]));
+    syncChecks();
+    updatePagination();
+  }
+  function renderRows() {
     if (!validPage() || !body.isConnected) return;
-    const visible = filterExecutionRows(model.rows, filter);
+    visible = filterExecutionRows(model.rows, filter);
     const visibleIds = new Set(visible.map(row => row.id));
     for (const id of selected) if (!visibleIds.has(id)) selected.delete(id);
-    const groups = groupExecutionSymptoms(visible);
-    const selectable = model.batch && !model.invalidBatch;
-    const chosen = visible.filter(row => selected.has(row.id));
-    const duplicateCases = new Set(chosen.map(row => row.case_id)).size !== chosen.length;
-    const rerunnable = chosen.length && !duplicateCases && chosen.every(row => row.eligible_to_rerun);
-    const revisionAvailability = executionRevisionAvailability(chosen);
-    const revisable = revisionAvailability.enabled;
-    body.innerHTML = `<div class="execution-list-metrics" aria-label="当前范围统计"><span>请求 / 记录 <strong>${model.totals.requested}</strong></span><span>通过 <strong>${model.totals.passed}</strong></span><span>失败 <strong>${model.totals.failed}</strong></span><span>阻塞 <strong>${model.totals.blocked}</strong></span><span>证据不完整 <strong>${model.totals.evidence}</strong></span><span>未执行（含排队） <strong>${model.totals.notRun}</strong></span><span>已取消 <strong>${model.totals.cancelled}</strong></span><span>其他 <strong>${model.totals.other}</strong></span></div>
-      <div class="execution-list-filters"><label>搜索<input id="execution-search" value="${esc(filter.search)}" placeholder="用例、请求路径、失败步骤、预期或实际"></label><label>状态<select id="execution-status"><option value="all">全部状态</option>${[['passed','通过'],['failed','失败'],['blocked','阻塞'],['evidence','证据不完整'],['not-run','未执行 / 排队中'],['cancelled','已取消'],['other','其他']].map(([value,label])=>`<option value="${value}" ${filter.status===value?'selected':''}>${label}</option>`).join('')}</select></label><label>异常筛选<select id="execution-issue"><option value="all">全部</option><option value="abnormal" ${filter.issue==='abnormal'?'selected':''}>只看需处理（异常与未执行）</option><option value="with-actual" ${filter.issue==='with-actual'?'selected':''}>有实际值</option></select></label><span>当前显示 ${visible.length} / ${model.rows.length} 条</span></div>
-      ${model.invalidBatch ? '<p role="alert">请选择本项目其他批次或切换跨批次历史。</p>' : ''}
-      ${groups.length ? `<section class="execution-symptoms"><h2>相同现象 · 待核对</h2><p>按已记录的状态或报错归组，不判定共同根因，也不自动修改用例预期。</p>${groups.map((group,index)=>`<div class="execution-symptom"><span>${esc(group.label)} · ${group.rows.length} 条</span>${selectable?`<button type="button" data-select-group="${index}">选择本组当前显示的 ${group.rows.length} 条</button>`:''}</div>`).join('')}</section>` : ''}
-      <div class="execution-list-table-wrap"><table><thead><tr>${selectable?'<th>选择</th>':''}<th>用例 / 版本</th><th>本次结果</th><th>失败摘要</th><th>原始记录</th></tr></thead><tbody>${visible.map(row=>`<tr data-row-id="${esc(row.id)}">${selectable?`<td><input type="checkbox" data-select-row="${esc(row.id)}" aria-label="选择 ${esc(row.external_id)} v${row.case_version}" ${selected.has(row.id)?'checked':''}></td>`:''}<td><strong>${esc(row.external_id)}</strong> v${esc(row.case_version)}<small>${esc(row.title)}</small><small>${esc(executionArtifactLabel(row))} · ${row.software_version?esc(row.software_version):'软件版本未提供'}</small></td><td><span class="execution-list-badge ${esc(row.kind)}">${esc(executionRowStatusLabel(row))}</span><small>${esc(batchReasons[row.reason] || row.reason || '')}</small></td><td>${executionRowSummaryHtml(row)}</td><td>${row.record_available?`<a data-nav href="${detailLink(row,project.project_id)}">查看详情</a>`:row.run_id?'记录未取得或身份不匹配':'无运行记录'}${executionRowActivityHtml(row)}<details><summary>身份</summary><code>run ${esc(row.run_id || '无')}<br>candidate ${esc(row.candidate_sha256 || row.bundle_sha256 || '无')}<br>build ${esc(row.source_task_id || '无')}</code></details></td></tr>`).join('')}</tbody></table>${visible.length?'':'<p class="execution-list-empty">当前范围和筛选下没有记录。</p>'}</div>
-      ${selectable?`<div class="execution-list-actions"><span>已选 ${chosen.length} 条${duplicateCases?'；同一用例重复，请只保留一次':''}</span><button type="button" id="execution-rerun" ${rerunnable?'':'disabled'}>复跑选中记录</button><button type="button" id="execution-revise" ${revisable?'':'disabled'}>反馈问题并修订</button>${revisionAvailability.reason?`<span role="status">${esc(revisionAvailability.reason)}</span>`:''}<button type="button" id="execution-clear" ${chosen.length?'':'disabled'}>清空选择</button></div><div id="execution-revision-form" hidden><label>脚本问题反馈<textarea id="execution-feedback" maxlength="${chosen.some(row=>row.runner_kind==='HTTP_JSON')?3000:6000}" rows="4" placeholder="写明证据显示的脚本问题；不要修改原用例动作或预期"></textarea></label><label><input type="checkbox" id="execution-revision-ack">我已核对运行证据，认为需要修订脚本技术实现；原用例动作和预期保持不变。</label><button type="button" id="execution-revision-submit" disabled>带反馈进入修订确认</button></div>`:''}`;
-    const revisionForm = body.querySelector('#execution-revision-form');
-    if (revisionForm) {
-      revisionForm.querySelector('#execution-feedback').parentElement.firstChild.textContent = '实际观察（用户补充）';
-      revisionForm.querySelector('#execution-feedback').placeholder = '只补充你实际观察到的现象；系统已绑定原运行与版本，不修改原用例预期';
-      revisionForm.querySelector('#execution-revision-ack').parentElement.lastChild.textContent = '我已核对原运行证据；原用例动作和预期保持不变。';
-      revisionForm.insertAdjacentHTML('afterbegin', `<div class="execution-feedback-summary" role="status"><strong>系统已绑定 ${chosen.length} 条原运行</strong><small>填写反馈期间暂不能更改结果范围、筛选或选择；完成或取消反馈后可继续操作。</small>${chosen.map(row=>`<small>${esc(row.external_id)} v${esc(row.case_version)} · ${esc(executionArtifactLabel(row))} · ${esc(row.run_id)} · ${esc(failureCategories[row.failure_category] || '待分析')}</small>`).join('')}${chosen.some(row=>row.failure_category==='ENVIRONMENT_BLOCKED')?'<small>存在共用环境阻塞：先恢复环境并复跑；无需仅因环境失败改脚本。</small>':''}${chosen.some(row=>row.failure_category==='BUSINESS_DIFFERENCE')?'<small>疑似产品差异保留原失败，请核对业务预期与实际结果。</small>':''}</div>`);
-      revisionForm.insertAdjacentHTML('beforeend', '<button type="button" id="execution-revision-cancel">取消反馈</button>');
-    }
-    const search = body.querySelector('#execution-search');
-    search.addEventListener('input', event => {
-      const next = event.target.value; filter.search = next; selected.clear();
-      const position = event.target.selectionStart; renderRows();
-      const replacement = body.querySelector('#execution-search'); replacement.focus(); replacement.setSelectionRange(position, position);
+    groups = groupExecutionSymptoms(visible);
+    find('#execution-visible').textContent = `当前显示 ${visible.length} / ${model.rows.length} 条`;
+    find('#execution-groups').innerHTML = groups.length ? `<section class="execution-symptoms"><h2>相同现象 · 待核对</h2><p>按已记录的状态或报错归组，不判定共同根因，也不自动修改用例预期。</p>${groups.map((group,index)=>`<div class="execution-symptom"><span>${esc(group.label)} · ${group.rows.length} 条</span>${selectable()?`<button type="button" data-select-group="${index}">选择本组当前显示的 ${group.rows.length} 条</button>`:''}</div>`).join('')}</section>` : '';
+    find('#execution-invalid').hidden = !model.invalidBatch;
+    find('.execution-list-empty').hidden = Boolean(visible.length);
+    find('#execution-select-heading').hidden = !selectable();
+    find('.execution-list-actions').hidden = !selectable();
+    renderPage();
+    updateSelection();
+  }
+  for (const [name,event] of [['search','input'],['status','change'],['issue','change']]) {
+    find('#execution-'+name).addEventListener(event, e => {
+      filter[name] = e.target.value;
+      selected.clear(); page = 1; renderRows();
     });
-    body.querySelector('#execution-status').addEventListener('change', event => { filter.status = event.target.value; selected.clear(); renderRows(); });
-    body.querySelector('#execution-issue').addEventListener('change', event => { filter.issue = event.target.value; selected.clear(); renderRows(); });
-    body.querySelectorAll('[data-select-row]').forEach(input => input.addEventListener('change', event => {
-      event.target.checked ? selected.add(event.target.dataset.selectRow) : selected.delete(event.target.dataset.selectRow); renderRows();
-    }));
-    body.querySelectorAll('[data-select-group]').forEach(button => button.addEventListener('click', () => {
-      for (const row of groups[Number(button.dataset.selectGroup)].rows) selected.add(row.id);
-      renderRows();
-    }));
-    body.querySelector('#execution-clear')?.addEventListener('click', () => { selected.clear(); renderRows(); });
-    body.querySelector('#execution-rerun')?.addEventListener('click', () => { if (rerunnable && validPage()) onRerun(chosen); });
-    const lockFeedback = createExecutionFeedbackLock(body, host.querySelector('#execution-scope'));
-    body.querySelector('#execution-revise')?.addEventListener('click', () => { lockFeedback(true); body.querySelector('#execution-revision-form').hidden = false; body.querySelector('#execution-feedback').focus(); });
-    const form = body.querySelector('#execution-revision-form');
-    if (form) {
-      form.querySelector('#execution-revision-cancel').addEventListener('click', () => { form.hidden = true; lockFeedback(false); host.querySelector('#execution-refresh-status').textContent = '已取消反馈，现在可以筛选、更改选择或刷新结果。'; body.querySelector('#execution-revise')?.focus(); });
-      const update = () => { form.querySelector('#execution-revision-submit').disabled = !form.querySelector('#execution-feedback').value.trim() || !form.querySelector('#execution-revision-ack').checked; };
-      form.querySelector('#execution-feedback').addEventListener('input', update);
-      form.querySelector('#execution-revision-ack').addEventListener('change', update);
-      form.querySelector('#execution-revision-submit').addEventListener('click', () => {
-        const feedback = form.querySelector('#execution-feedback').value.trim();
-        if (revisable && feedback && form.querySelector('#execution-revision-ack').checked && validPage()) onRevise(chosen, feedback);
-      });
-    }
-  };
+  }
+  tbody.addEventListener('change', event => {
+    const {selectRow} = event.target.dataset;
+    if (!form.hidden || selectRow === undefined) return;
+    event.target.checked ? selected.add(selectRow) : selected.delete(selectRow);
+    updateSelection();
+  });
+  find('#execution-groups').addEventListener('click', event => {
+    const button = event.target.closest('[data-select-group]');
+    if (!button) return;
+    for (const row of groups[Number(button.dataset.selectGroup)].rows) selected.add(row.id);
+    syncChecks(); updateSelection();
+  });
+  find('#execution-clear').addEventListener('click', () => { selected.clear(); syncChecks(); updateSelection(); });
+  find('#execution-prev').addEventListener('click', () => { if (form.hidden && page > 1) {page--; renderPage();} });
+  find('#execution-next').addEventListener('click', () => { if (form.hidden && page < pageCount()) {page++; renderPage();} });
+  find('#execution-rerun').addEventListener('click', () => {
+    const chosen = chosenRows();
+    if (validPage() && rerunnable(chosen)) onRerun(chosen);
+  });
+  const lockControls = createExecutionFeedbackLock(body, host.querySelector('#execution-scope'));
+  const lockFeedback = editing => { lockControls(editing); updatePagination(); };
+  find('#execution-revise').addEventListener('click', () => {
+    const chosen = chosenRows();
+    if (!validPage() || !executionRevisionAvailability(chosen).enabled) return;
+    revisionRows = chosen;
+    feedback.value = ''; ack.checked = false; find('#execution-revision-submit').disabled = true;
+    feedback.maxLength = chosen.some(row => row.runner_kind === 'HTTP_JSON') ? 3000 : 6000;
+    find('.execution-feedback-summary').innerHTML = `<strong>系统已绑定 ${chosen.length} 条原运行</strong><small>填写反馈期间暂不能更改结果范围、筛选或选择；完成或取消反馈后可继续操作。</small>${chosen.map(row=>`<small>${esc(row.external_id)} v${esc(row.case_version)} · ${esc(executionArtifactLabel(row))} · ${esc(row.run_id)} · ${esc(failureCategories[row.failure_category] || '待分析')}</small>`).join('')}${chosen.some(row=>row.failure_category==='ENVIRONMENT_BLOCKED')?'<small>存在共用环境阻塞：先恢复环境并复跑；无需仅因环境失败改脚本。</small>':''}${chosen.some(row=>row.failure_category==='BUSINESS_DIFFERENCE')?'<small>疑似产品差异保留原失败，请核对业务预期与实际结果。</small>':''}`;
+    form.hidden = false; lockFeedback(true); feedback.focus();
+  });
+  form.querySelector('#execution-revision-cancel').addEventListener('click', () => { form.hidden = true; lockFeedback(false); host.querySelector('#execution-refresh-status').textContent = '已取消反馈，现在可以筛选、更改选择或刷新结果。'; body.querySelector('#execution-revise')?.focus(); });
+  const updateFeedback = () => { find('#execution-revision-submit').disabled = !feedback.value.trim() || !ack.checked; };
+  feedback.addEventListener('input', updateFeedback);
+  ack.addEventListener('change', updateFeedback);
+  find('#execution-revision-submit').addEventListener('click', () => {
+    if (!form.hidden && feedback.value.trim() && ack.checked && validPage()) onRevise(revisionRows, feedback.value.trim());
+  });
   renderRows();
   const nativeHost = host.querySelector('#execution-native-records');
   const refreshStatus = host.querySelector('#execution-refresh-status');
@@ -450,8 +498,6 @@ export async function renderExecutionList({ project, query, showPage, go, api, o
     status: text => { refreshStatus.textContent = text; },
     apply: ([recordData, batchData, nativeResult]) => {
       const oldSelected = selected.size;
-      const focusSearch = document.activeElement === body.querySelector('#execution-search');
-      const cursor = focusSearch ? document.activeElement.selectionStart : null;
       const nextModel = buildExecutionListModel({ project, records: recordData.records, batches: batchData.batches, query: refreshQuery });
       const nextNativeHtml = !query.get('batch_id') ? nativeRecordsHtml(project, nativeConsoleModel(project, nativeResult), { selectedRunId: query.get('native_run') }) : '';
       records = recordData.records; batches = batchData.batches; nativeData = nativeResult; model = nextModel;
@@ -461,8 +507,8 @@ export async function renderExecutionList({ project, query, showPage, go, api, o
       const scope = host.querySelector('#execution-scope');
       scope.innerHTML = `<option value="history" ${model.history ? 'selected' : ''}>跨批次历史（各次运行独立）</option>${model.batches.map(batch => `<option value="${esc(batch.batch_id)}" ${model.batch?.batch_id === batch.batch_id ? 'selected' : ''}>${esc(batch.created_at)} · ${esc(batch.software_version || '软件版本未提供')} · ${batch.items.length} 条</option>`).join('')}`;
       host.querySelector('#execution-scope-description').textContent = model.invalidBatch ? '指定批次不存在或不属于当前项目；没有替换其他批次。' : model.batch ? `当前批次 ${model.batch.batch_id} · ${model.batch.software_version || '软件版本未提供'}（用户标签）` : '跨批次历史，不能汇总为一次回归';
+      find('#execution-metrics').innerHTML = metrics();
       renderRows();
-      if (focusSearch) { const search = body.querySelector('#execution-search'); search.focus(); search.setSelectionRange(cursor, cursor); }
       return oldSelected - selected.size;
     },
   });

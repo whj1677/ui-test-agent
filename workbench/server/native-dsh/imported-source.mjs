@@ -5,8 +5,7 @@ import {formalEntry} from './execution-purpose.mjs';
 const same=(a,b)=>typeof a==='string'&&typeof b==='string'&&a.toLowerCase()===b.toLowerCase();
 // Resolve only an owned, current imported UI case. Native diagnostics and ordinary
 // DSH draft registrations cannot acquire execution rights through this source type.
-export function importedRerunSource(project,selection){
-  const item=project?.cases.find(row=>row.case_id===selection.case_id);
+export function importedRerunSource(project,selection,item=project.cases.find(row=>row.case_id===selection.case_id)){
   const version=item?.versions.find(row=>row.version===selection.case_version);
   if(!version||item.current_version!==selection.case_version||!same(version.content_sha256,selection.content_sha256)||
     !same(contentHash(version.content),selection.content_sha256)||version.content.status!=='CONFIRMED'||version.content.case_type!=='UI')throw Error('NATIVE_DSH_CASE_CHANGED');

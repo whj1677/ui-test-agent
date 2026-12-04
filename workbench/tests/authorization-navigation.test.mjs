@@ -65,7 +65,7 @@ test('response body decode finishing after close cannot authorize a followup',as
 });
 
 test('current failure shows an error and permits an explicit retry',async t=>{
- const f=fixture(t);await f.open();const first=f.submit();f.settle(0,false);await first;assert.equal(f.control('trial-auth-error').textContent,'AUTHORIZATION_REJECTED');assert.equal(f.control('trial-authorize').disabled,false);assert.ok(f.root.firstElementChild);
+ const f=fixture(t);await f.open();const first=f.submit();f.settle(0,false);await first;assert.match(f.control('trial-auth-error').textContent,/检查授权/);assert.match(f.control('trial-auth-error').innerHTML,/<details[^>]*>.*<code>AUTHORIZATION_REJECTED<\/code>/);assert.equal(f.control('trial-authorize').disabled,false);assert.ok(f.root.firstElementChild);
  const retry=f.submit();f.settle(1);await retry;assert.equal(f.authorizations.length,1);assert.equal(f.calls.length,2);
 });
 
@@ -92,7 +92,7 @@ test('authorization modal manages actual browser focus and permits pending close
  const server=http.createServer(async(req,res)=>{
   const pathname=new URL(req.url,'http://127.0.0.1').pathname;
   if(pathname==='/') {res.writeHead(200,{'content-type':'text/html'});res.end('<button id="open">授权</button><button id="background">背景</button><div id="modal-root"></div>');return;}
-  if(pathname==='/web-v2/project-target-access.js'||pathname==='/web-v2/workflow.js'){
+  if(pathname==='/web-v2/project-target-access.js'||pathname==='/web-v2/workflow.js'||pathname==='/web-v2/error-messages.js'){
    res.writeHead(200,{'content-type':'text/javascript'});res.end(await fs.readFile(path.join(webRoot,path.basename(pathname))));return;
   }
   if(pathname.endsWith('/trial-authorizations')) {requests++; respond=()=>{res.writeHead(200,{'content-type':'application/json'});res.end('{"authorization_id":"auth-one"}');};return;}

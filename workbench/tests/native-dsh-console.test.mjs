@@ -289,3 +289,38 @@ test('console exposes only bound sanitized task diagnostics without inventing ru
   const legacy = f.task(f.p, { status: 'FAILED' }); await f.save(f.p, [legacy]);
   assert.equal(Object.hasOwn((await f.manager.console(f.p.project_id)).tasks[0], 'diagnostics'), false);
 });
+
+test('progress reads the active task and waiting manual check entirely from memory, then projects the persisted terminal task', async t => {
+  const f=await fixture(t), task=f.task(f.p);
+  const waiting={id:'check',phase:'OBSERVE',action:'操作',expected:'预期',deadline:'2026-10-01',executed_external_id:'TC-001',order:2,status:'WAITING'};
+  Object.assign(task,{status:'RUNNING',stage:'执行',manual_checks:[waiting,{...waiting,id:'old',status:'PASSED'}],
+    pending_approvals:[{id:'ask'}],batch_progress:{current:1,total:2},events:[{type:'progress',summary:'正在执行'},{type:'internal',summary:'private'}]});
+  task.items[0].status='RUNNING';
+  f.manager.active={projectId:f.p.project_id, taskId:task.id, task, evidenceStage:'GENERATING_EVIDENCE'};
+  const get=async()=>{
+    let result;
+    const url=new URL('/api/case-library/projects/'+f.p.project_id+'/native-dsh/tasks/'+task.id+'?view=progress','http://127.0.0.1:4322');
+    await nativeDshRoute({url,request:{method:'GET'},manager:f.manager,sendJson:(_res,status,body)=>{assert.equal(status,200);result=body;}});
+    return result;
+  };
+  const reads=t.mock.method(fs,'readFile',()=>assert.fail('progress touched disk'));
+  const writes=t.mock.method(f.manager,'save',()=>assert.fail('progress rewrote session'));
+  const progress=await get();
+  assert.deepEqual(progress.manual_checks,[waiting]);
+  assert.equal(progress.stage,'GENERATING_EVIDENCE');
+  assert.equal(progress.current_item.case_id,task.items[0].case_id);
+  assert.equal(progress.events[0].summary,'正在执行');
+  assert.deepEqual(progress.pending_approvals,[{id:'ask'}]);
+  assert.deepEqual(progress.batch_progress,{current:1,total:2});
+  assert.equal(progress.total,task.items.length);
+  assert.equal(progress.items[0].content,undefined);
+  assert.equal(reads.mock.callCount(),0);assert.equal(writes.mock.callCount(),0);
+  reads.mock.restore();writes.mock.restore();
+  f.manager.active=null;
+  Object.assign(task,{status:'BLOCKED',stage:'LOW_DISK',error:'LOW_DISK',manual_checks:[],disk_budget:{code:'LOW_DISK'}});
+  task.items[0].status='NOT_RUN';await f.save(f.p,[task]);
+  const terminal=await get();
+  assert.equal(terminal.status,'BLOCKED');assert.equal(terminal.error,'LOW_DISK');
+  assert.deepEqual(terminal.disk_budget,{code:'LOW_DISK'});assert.deepEqual(terminal.manual_checks,[]);
+  assert.equal(terminal.runs,undefined);
+});

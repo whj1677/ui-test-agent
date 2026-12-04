@@ -1,3 +1,4 @@
+import { describeError, errorCode } from './error-messages.js';
 const messages = {
   WORKBENCH_WINDOW_REQUIRED: '请使用程序工作台窗口，将原件直接拖到聊天输入区。普通浏览器无法交付本机原件路径。',
   WORKBENCH_WINDOW_SOURCE_INVALID: '当前聊天页面或项目已变化，无法确认这次读取结果。请核对原对话的资料后，再按需重新拖入。',
@@ -13,10 +14,11 @@ const messages = {
   REQUIREMENT_DOCX_INVALID_ZIP: 'Word 上传副本无法读取，可能受企业加密保护。请点击“添加本机 Word/Excel”选择本机原件。',
   XLSX_INVALID_ZIP: 'Excel 上传副本无法读取，可能受企业加密保护。请点击“添加本机 Word/Excel”选择本机原件。',
   REQUIREMENT_LOCAL_PICK_CANCELLED: '已取消本机文件选择或读取，原文件与已有资料保留。',
-  REQUIREMENT_LOCAL_READER_BUSY: '另一个本机文档正在选择或读取，请完成后再试。',
   REQUIREMENT_LOCAL_PERMISSION_DENIED: 'Python 未获准读取本机原件，请检查文档权限，并保留诊断日志。原文件未修改。',
   REQUIREMENT_LOCAL_PYTHON_READ_FAILED: 'Python 读取本机原件失败，资料未导入。请检查企业文档权限，并导出诊断日志协助排查。',
-  REQUIREMENT_LOCAL_PYTHON_TIMEOUT: 'Python 读取本机原件超时，资料未导入。请检查权限提示后重试；诊断日志已保留失败阶段。',
+  REQUIREMENT_LOCAL_SELECTION_TIMEOUT: '等待选择本机文档已超过 5 分钟。请重新选择 Word/Excel 原件。',
+  REQUIREMENT_LOCAL_PYTHON_TIMEOUT: '已选定原件，读取超时（30 秒），资料未导入。请检查权限提示后重试，或导出诊断日志。',
+  REQUIREMENT_LOCAL_STOP_UNCONFIRMED: '正在核实读取窗口是否已关闭，请等待确认后再选择文档。',
   REQUIREMENT_LOCAL_SOURCE_CHANGED: '读取期间原件发生变化，资料未导入。请保存文档后重新选择。',
   REQUIREMENT_LOCAL_SNAPSHOT_INVALID: '本机原件与可读快照未通过校验，资料未导入。请导出诊断日志协助排查。',
   REQUIREMENT_LOCAL_READER_INTEGRITY_INVALID: '本机文档读取组件缺失或校验失败，请联系管理员修复安装。',
@@ -25,4 +27,4 @@ const messages = {
   REQUIREMENT_LOCAL_PROCESS_OWNERSHIP_FAILED: '本机读取进程未通过归属校验，资料未导入。请导出诊断日志协助排查。',
 };
 
-export const localDocumentErrorMessage = error => messages[error?.code || error?.message || error] || '';
+export const localDocumentErrorMessage = error => messages[errorCode(error)] || describeError(error);

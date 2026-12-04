@@ -1,7 +1,10 @@
 import { protectTaskAccounts } from './task-accounts.mjs';
 import path from 'node:path';
+import os from 'node:os';
+import fs from 'node:fs/promises';
 import { freezeEnvironmentSnapshot } from './environment-snapshot.mjs';
 import { randomUUID, createHash } from 'node:crypto';
+import { artifactsFor, bindingFor, frozenSource } from './console.mjs';
 import { importedRerunSource } from './imported-source.mjs';
 
 const now = () => new Date().toISOString();
@@ -11,63 +14,159 @@ const safeError = error => /^[A-Z][A-Z0-9_]{3,120}$/.test(error?.message || '') 
 const unavailable = manager => !manager.accepting() || manager.shutdownRequested || manager.storageFault ? 'NATIVE_DSH_SERVICE_STOPPING'
   : manager.active || manager.starting || manager.otherActive() ? 'NATIVE_DSH_BUSY' : null;
 
-async function resolveSelection(manager, projectId, input, {requireEnvironmentIdentity=false}={}) {
-  if (!Array.isArray(input?.items) || !input.items.length || input.items.length > 20 || input.items.some(item => !item || typeof item !== 'object' || Array.isArray(item)) || new Set(input.items.map(item => item.case_id)).size !== input.items.length) throw Error('NATIVE_DSH_CASES_INVALID');
-  const [projection, stored, project] = await Promise.all([manager.console(projectId), manager.load(projectId), manager.caseStore.getProject(projectId)]);
-  const items = [], sources = [];
-  let binding = null, environment = null, environmentSnapshot = null;
-  for (const selection of input.items) {
-    const imported=selection.source_kind==='IMPORTED_SCRIPT';
-    let source = imported ? projection.drafts.find(row=>row.origin==='IMPORTED_SCRIPT'&&row.draft_id===selection.source_draft_id&&row.case_id===selection.case_id&&row.case_version===selection.case_version)
-      : projection.records.find(record => record.task_id === selection.source_task_id && record.run_id === selection.source_run_id);
-    const sourceTask = stored.tasks.find(task => task.id === selection.source_task_id);
-    let reason = selection.source_kind!==undefined&&!['RUN','IMPORTED_SCRIPT'].includes(selection.source_kind) || imported&&(selection.source_run_id!=null||selection.source_task_id!=null) ? 'NATIVE_DSH_RERUN_SOURCE_INVALID' : null;
-    if(imported&&!reason&&source){
-      try{const resolved=importedRerunSource(project,selection);source={...source,frozen_case_content:resolved.content};}
-      catch(error){reason=safeError(error);}
+// Index immutable run receipts once. Execution retains only the selected references
+// and verifies their frozen bytes again immediately before dispatch.
+function sourceGroups(stored, project, requested) {
+  const groups = new Map();
+  const requestedCases = requested && new Set(requested.map(row => row.case_id));
+  for (const [index, current] of project.cases.entries()) {
+    if (!requestedCases || requestedCases.has(current.case_id)) groups.set(current.case_id, {index, current, candidates: []});
+  }
+  const requestedRuns = requested && new Map(requested.map(row => [row.source_run_id, row.source_task_id]));
+  const requestedTasks = requested && new Set(requestedRuns.values());
+  for (const task of stored.tasks) {
+    if (requestedTasks && !requestedTasks.has(task.id)) continue;
+    if (task.project_id && task.project_id !== project.project_id) continue;
+    const runs = (task.runs || []).filter(run => groups.has(run.case_id) && (!requestedRuns || requestedRuns.get(run.id) === task.id));
+    if (!runs.length) continue;
+    const items = new Map(task.items.map(item => [item.case_id, item]));
+    for (const run of runs) {
+      const group = groups.get(run.case_id), item = items.get(run.case_id);
+      if (!item || !requested && (run.purpose === 'diagnostic' || item.case_version !== group.current.current_version)) continue;
+      group.candidates.push({task, run, item, selection: {source_task_id: task.id, source_run_id: run.id,
+        case_id: run.case_id, case_version: run.case_version ?? item.case_version,
+        content_sha256: run.case_content_sha256 ?? item.content_sha256, script_sha256: run.script_sha256, bundle_sha256: run.bundle_sha256}});
     }
-    if(!reason){
-      if (!source || (!imported&&!sourceTask)) reason = 'NATIVE_DSH_RERUN_SOURCE_NOT_FOUND';
-      else if (!imported&&(source.purpose !== 'case' || !source.recorded_counts_for_case)) reason = 'NATIVE_DSH_RERUN_FORMAL_SOURCE_REQUIRED';
-      else if (!source.source.available) reason = source.source.reason;
-      else if (!source.frozen_case_content || !Array.isArray(source.frozen_case_content.steps)) reason = 'NATIVE_DSH_RERUN_CASE_SNAPSHOT_MISSING';
-      else if (!source.applies_to_current_version || source.case_id !== selection.case_id || source.case_version !== selection.case_version ||
-        !sameSha(source.content_sha256, selection.content_sha256)) reason = 'NATIVE_DSH_CASE_CHANGED';
-      else if (!sameSha(source.script_sha256, selection.script_sha256) || !sameSha(source.bundle_sha256, selection.bundle_sha256)) reason = 'NATIVE_DSH_RERUN_SOURCE_CHANGED';
+  }
+  return groups;
+}
+
+async function verifySource(manager, project, current, selection, ref) {
+  if (selection.source_kind === 'IMPORTED_SCRIPT') {
+    if (selection.source_task_id != null || selection.source_run_id != null) throw Error('NATIVE_DSH_RERUN_SOURCE_INVALID');
+    const source = importedRerunSource(project, selection, current);
+    return {...source, external_id: source.content.external_id, title: source.content.title};
+  }
+  if (selection.source_kind !== undefined && selection.source_kind !== 'RUN') throw Error('NATIVE_DSH_RERUN_SOURCE_INVALID');
+  if (!ref) throw Error('NATIVE_DSH_RERUN_SOURCE_NOT_FOUND');
+  const {task, run, item} = ref;
+  const classified = await manager.classifyRun(project.project_id, run, item);
+  if (!classified.counts_for_case) throw Error('NATIVE_DSH_RERUN_FORMAL_SOURCE_REQUIRED');
+  const binding = bindingFor(project, task, run, item, current);
+  if (!binding.applies_to_current_version || binding.case_version !== selection.case_version ||
+      !sameSha(binding.content_sha256, selection.content_sha256)) throw Error('NATIVE_DSH_CASE_CHANGED');
+  if (!Array.isArray(binding.frozen_case_content?.steps)) throw Error('NATIVE_DSH_RERUN_CASE_SNAPSHOT_MISSING');
+  if (!sameSha(run.script_sha256, selection.script_sha256) || !sameSha(run.bundle_sha256, selection.bundle_sha256)) throw Error('NATIVE_DSH_RERUN_SOURCE_CHANGED');
+  const verified = await frozenSource(manager, project.project_id, {...run, ...classified, external_id: binding.external_id}, artifactsFor(project.project_id, task.id, run));
+  if (!verified.available) throw Error(verified.reason);
+  return {runDirectory: path.join(manager.directory(project.project_id), 'runs', run.id), entry: classified.entry,
+    script_sha256: run.script_sha256, bundle_sha256: run.bundle_sha256, content: binding.frozen_case_content,
+    external_id: binding.external_id, title: binding.title};
+}
+
+async function resolveSelection(manager, projectId, input, {project, stored, requireEnvironmentIdentity = false} = {}) {
+  const all = input?.scope === 'project', requested = input?.items;
+  if (all ? requested !== undefined : !Array.isArray(requested) || !requested.length ||
+      requested.some(row => !row || typeof row.case_id !== 'string') || new Set(requested.map(row => row.case_id)).size !== requested.length)
+    throw Error('NATIVE_DSH_CASES_INVALID');
+  project ??= await manager.caseStore.getProject(projectId);
+  if (!project) throw Error('NATIVE_DSH_PROJECT_NOT_FOUND');
+  stored ??= await manager.loadSession(projectId);
+  if (project.project_id !== projectId || stored.project_id !== projectId) throw Error('NATIVE_DSH_PROJECT_MISMATCH');
+  const groups = sourceGroups(stored, project, requested);
+  const jobs = all ? [...groups.values()].map(group => {
+    group.candidates.sort((a,b) => String(b.run.finished_at || b.run.started_at || b.task.created_at).localeCompare(String(a.run.finished_at || a.run.started_at || a.task.created_at)) || b.run.id.localeCompare(a.run.id));
+    const version = group.current.versions.find(v => v.version === group.current.current_version);
+    for (const draft of [...(version?.imported_scripts || [])].reverse()) {
+      group.candidates.push({selection: {source_kind: 'IMPORTED_SCRIPT', source_draft_id: draft.id, case_id: group.current.case_id,
+        case_version: version.version, content_sha256: version.content_sha256, script_sha256: draft.package.script_sha256, bundle_sha256: draft.package.bundle_sha256}});
     }
-    if (!reason) {
+    return {group, candidates: group.candidates};
+  }) : requested.map(selection => {
+    const group = groups.get(selection.case_id);
+    const ref = group?.candidates.find(({task, run}) => task.id === selection.source_task_id && run.id === selection.source_run_id);
+    return {group, candidates: [{...ref, selection}]};
+  });
+  const results = new Array(jobs.length);
+  let cursor = 0;
+  await Promise.all(Array.from({length: Math.min(8, jobs.length)}, async () => {
+    while (cursor < jobs.length) {
+      const index = cursor++, {group, candidates} = jobs[index];
+      let reason = 'NATIVE_DSH_RERUN_SOURCE_NOT_FOUND';
+      for (const ref of candidates) {
+        try {
+          if (!group) throw Error('NATIVE_DSH_RERUN_SOURCE_NOT_FOUND');
+          const source = await verifySource(manager, project, group.current, ref.selection, ref.run && ref);
+          const {content, external_id, title, entry} = source;
+          results[index] = {selection: ref.selection, ref, source: {content, external_id, title, entry}, index: group.index};
+          break;
+        } catch (error) {
+          if (safeError(error) !== error.message) throw error;
+          reason = error.message;
+        }
+      }
+      results[index] ??= {selection: all ? {case_id: group.current.case_id} : candidates[0].selection, reason};
+    }
+  }));
+  const selected = all ? results.filter(row => row.source) : results;
+  if (!selected.length) throw Error('NATIVE_DSH_CASES_INVALID');
+  const skipped = all ? results.filter(row => row.reason).map(row => ({case_id: row.selection.case_id, reason: row.reason})) : [];
+  const sessions = new Map();
+  let environmentCheck, binding, environment, environmentSnapshot, defaultSession;
+  async function loadEnvironment(sourceTask) {
+    const id = sourceTask ? sourceTask.environment_id : (await manager.projectEnvironments.binding(projectId, project)).ui_environment_id;
+    binding = await manager.projectEnvironments.assert(projectId, 'ui', id, project);
+    environment = manager.buildManager.developmentEnvironments.find(e => e.id === id && (!e.user_registered_target || e.project_id === projectId));
+    if (!environment) throw Error('NATIVE_DSH_ENVIRONMENT_NOT_FOUND');
+    environmentSnapshot = freezeEnvironmentSnapshot(projectId, binding.ui_identity, environment);
+    await checkRerunEnvironment(manager, environment);
+  }
+  const items = [];
+  for (const row of selected) {
+    const {selection, source, ref} = row;
+    let reason = row.reason;
+    if (source) {
       try {
-        const target=imported ? await manager.projectEnvironments.binding(projectId) : null;
-        const environmentId=imported?target.ui_environment_id:sourceTask.environment_id;
-        const current = await manager.projectEnvironments.assert(projectId, 'ui', environmentId);
-        if(imported&&requireEnvironmentIdentity&&!selection.environment_identity)throw Error('NATIVE_DSH_ENVIRONMENT_CONFIRMATION_REQUIRED');
-        const expected=imported?selection.environment_identity:sourceTask.environment_identity;
-        if (expected&&hash(current.ui_identity) !== hash(expected)) throw Error('NATIVE_DSH_ENVIRONMENT_CHANGED');
-        const configured = manager.buildManager.developmentEnvironments.find(value => value.id === environmentId && (!value.user_registered_target || value.project_id===projectId));
-        if (!configured) throw Error('NATIVE_DSH_ENVIRONMENT_NOT_FOUND');
-        if (environment && environment.id !== configured.id) throw Error('NATIVE_DSH_ENVIRONMENT_CHANGED');
-        binding = current; environment = configured;
-        // Freeze the display facts before login checks or later selections await.
-        environmentSnapshot = freezeEnvironmentSnapshot(projectId, current.ui_identity, configured);
-      } catch (error) { reason = safeError(error); }
+        const imported = selection.source_kind === 'IMPORTED_SCRIPT';
+        await (environmentCheck ??= loadEnvironment(ref.task));
+        const environmentId = imported ? environment.id : ref.task.environment_id;
+        if (environmentId !== binding.ui_identity.environment_id) throw Error('NATIVE_DSH_ENVIRONMENT_CHANGED');
+        const confirmed = selection.environment_identity ?? input.environment_identity;
+        if (imported && requireEnvironmentIdentity && !confirmed) throw Error('NATIVE_DSH_ENVIRONMENT_CONFIRMATION_REQUIRED');
+        for (const expected of [selection.environment_identity, input.environment_identity, ref.task?.environment_identity]) {
+          if (expected && hash(binding.ui_identity) !== hash(expected)) throw Error('NATIVE_DSH_ENVIRONMENT_CHANGED');
+        }
+        row.account_plan = ref.item?.account_plan && structuredClone(ref.item.account_plan);
+        if (environment.auth_requirement) {
+          for (const bound of row.account_plan ? row.account_plan.accounts : [null]) {
+            const account = bound?.account;
+            if (!sessions.has(account)) sessions.set(account, manager.buildManager.authSessions.check({project_id: projectId, ...environment.auth_requirement, ...(bound && {account})}));
+            const session = await sessions.get(account);
+            if (session.status !== 'VALID' || bound && !session.identity_confirmation) throw Error(bound ? 'NATIVE_DSH_ACCOUNT_LOGIN_REQUIRED' : 'NATIVE_DSH_LOGIN_REQUIRED');
+            if (bound) Object.assign(bound, {session_version: session.session_version, confirmation: session.identity_confirmation});
+            else defaultSession = session;
+          }
+        }
+      } catch (error) {
+        if (safeError(error) !== error.message) throw error;
+        reason = error.message;
+      }
     }
-    items.push({ ...selection, external_id: source?.external_id || '', title: source?.title || '', entry: source?.entry || null,
-      source_status: imported?'NOT_RUN':source?.status || null, environment_id: imported?environment?.id||null:sourceTask?.environment_id || null,
-      ...(imported&&binding?{environment_identity:structuredClone(binding.ui_identity),environment_url:environment.normal_url}:{}),ready: !reason, reason });
-    const original = sourceTask?.items.find(item => item.case_id === selection.case_id);
-    sources.push(source && { ...source, account_plan: original?.account_plan && structuredClone(original.account_plan) });
+    items.push({...selection, external_id: source?.external_id, title: source?.title, entry: source?.entry,
+      source_status: ref?.run?.status || 'NOT_RUN', environment_id: environment?.id,
+      ...(selection.source_kind === 'IMPORTED_SCRIPT' && binding && {environment_identity: binding.ui_identity, environment_url: environment?.normal_url}),
+      ready: !reason, reason: reason || null});
   }
-  let reason = items.find(item => item.reason)?.reason || null;
-  if (!reason && environment.auth_requirement) {
-    const scope = { project_id: projectId, ...environment.auth_requirement };
-    if (sources.some(source => !source.account_plan) && (await manager.buildManager.authSessions.check(scope)).status !== 'VALID') reason = 'NATIVE_DSH_LOGIN_REQUIRED';
-    for (const source of sources) for (const bound of source.account_plan?.accounts || []) {
-      const session = await manager.buildManager.authSessions.check({ ...scope, account: bound.account });
-      if (session.status !== 'VALID' || !session.identity_confirmation) reason = 'NATIVE_DSH_ACCOUNT_LOGIN_REQUIRED';
-      else Object.assign(bound, { session_version: session.session_version, confirmation: session.identity_confirmation });
-    }
-  }
-  return { preview: { project_id: projectId, kind: 'FROZEN_SCRIPT_RERUN', model_calls: 0, allowed: !reason, reason, items }, sources, binding, environment, environmentSnapshot };
+  const reason = items.find(item => item.reason)?.reason || null;
+  const selectionSha = hash(selected.map(row => row.selection));
+  if (all && input.selection_sha256 && input.selection_sha256 !== selectionSha) throw Error('NATIVE_DSH_RERUN_SOURCE_CHANGED');
+  return {preview: {project_id: projectId, kind: 'FROZEN_SCRIPT_RERUN', model_calls: 0, allowed: !reason, reason, items, skipped,
+    environment_identity: binding?.ui_identity, selection_sha256: selectionSha}, selected, binding, environmentSnapshot, defaultSession};
+}
+
+function checkRerunEnvironment(manager, environment) {
+  const target = manager.buildManager.candidateTrialEnvironments?.find(e => e.id === environment.id);
+  return (target || environment).check?.();
 }
 
 export async function previewNativeRerun(manager, projectId, input) {
@@ -77,20 +176,37 @@ export async function previewNativeRerun(manager, projectId, input) {
 }
 
 export async function assertNativeRerunSource(manager, projectId, item) {
-  const { preview } = await resolveSelection(manager, projectId, { items: [item.rerun_source] });
-  if (!preview.allowed) throw Error(preview.reason);
-  if(item.rerun_source.source_kind==='IMPORTED_SCRIPT')return importedRerunSource(await manager.caseStore.getProject(projectId),item.rerun_source);
-  return { runDirectory: path.join(manager.directory(projectId), 'runs', item.rerun_source.source_run_id), entry: item.formal_entry,
-    script_sha256: item.rerun_source.script_sha256, bundle_sha256: item.rerun_source.bundle_sha256 };
+  const {index, ref} = manager.active.sourceRefs.get(item.case_id);
+  const project = await manager.caseStore.getProject(projectId);
+  const current = project?.cases[index]?.case_id === item.case_id ? project.cases[index] : project?.cases.find(row => row.case_id === item.case_id);
+  if (!current) throw Error('NATIVE_DSH_CASE_CHANGED');
+  const environment = manager.active.environment;
+  await checkRerunEnvironment(manager, environment);
+  for (const bound of item.account_plan?.accounts || []) {
+    const session = await manager.buildManager.authSessions.check({project_id: projectId, ...environment.auth_requirement, account: bound.account});
+    if (session.status !== 'VALID' || !session.identity_confirmation || session.session_version !== bound.session_version)
+      throw Error('NATIVE_DSH_ACCOUNT_LOGIN_REQUIRED');
+  }
+  return verifySource(manager, project, current, item.rerun_source, ref);
+}
+
+function markLowDisk(task, disk, completed) {
+  task.status = completed ? 'PARTIAL' : 'BLOCKED';
+  task.error = disk.code;
+  task.stage = disk.code;
+  task.disk_budget = { ...disk, completed_count: completed, pending_count: task.items.length - completed };
+  for (const item of task.items.slice(completed)) item.reason = disk.code;
 }
 
 export function createNativeRerun(manager, projectId, input = {}) {
-  return manager.serial(async () => {
+  return manager.startingRequests.track(projectId, input.request_id, manager.serial(async () => {
     if (!/^[a-zA-Z0-9-]{8,100}$/.test(input.request_id || '')) throw Error('NATIVE_DSH_REQUEST_INVALID');
     if (input.allow_execution !== true || input.allow_model === true) throw Error('NATIVE_DSH_EXECUTION_NOT_AUTHORIZED');
     const executionMode=input.execution_mode ?? 'BACKGROUND';
     if(!['BACKGROUND','FOREGROUND'].includes(executionMode))throw Error('NATIVE_DSH_EXECUTION_MODE_INVALID');
-    const stored = await manager.load(projectId), requestSha = hash(input);
+    const project = await manager.caseStore.getProject(projectId);
+    if (!project) throw Error('NATIVE_DSH_PROJECT_NOT_FOUND');
+    const stored = await manager.loadSession(projectId), requestSha = hash(input);
     const previous = stored.tasks.find(task => task.request_id === input.request_id);
     if (previous) {
       if (previous.kind !== 'FROZEN_SCRIPT_RERUN' || previous.request_sha256 !== requestSha) throw Error('NATIVE_DSH_REQUEST_CONFLICT');
@@ -100,28 +216,35 @@ export function createNativeRerun(manager, projectId, input = {}) {
     if (blocked) throw Error(blocked);
     manager.starting = true;
     try {
-      const { preview, sources, binding, environmentSnapshot } = await resolveSelection(manager, projectId, input,{requireEnvironmentIdentity:true});
+      const { preview, selected, binding, environmentSnapshot, defaultSession } = await resolveSelection(manager, projectId, input, {project, stored, requireEnvironmentIdentity:true});
       if (!preview.allowed) throw Error(preview.reason);
       const task = { id: `native-${randomUUID()}`, project_id: projectId, request_id: input.request_id, request_sha256: requestSha,
         kind: 'FROZEN_SCRIPT_RERUN', model_calls: 0, status: 'RUNNING', stage: '正在准备冻结脚本复跑（无模型）', created_at: now(),
         session_id: stored.session_id, environment_id: binding.ui_identity.environment_id, environment_identity: binding.ui_identity, completion_policy: 'FROZEN_RUNS_FINISHED', execution_mode: executionMode,
         environment_snapshot: environmentSnapshot,
-        items: sources.map((source, index) => ({ case_id: source.case_id, case_version: source.case_version, content_sha256: source.content_sha256,
-          external_id: source.external_id, formal_entry: source.entry, content: source.frozen_case_content, status: 'NOT_RUN',
-          ...(source.account_plan ? { account_plan: source.account_plan } : {}), rerun_source: { ...input.items[index] } })), runs: [], reply: '', revision_notes: '', runtime: { kind: 'FROZEN_SCRIPT_RUNNER', model: null } };
-      stored.tasks.push(task); await manager.save(stored);
-      const active = { projectId, taskId: task.id, controller: new AbortController(), token: randomUUID() + randomUUID(), executePromise: null };
+        items: selected.map(({selection, source, account_plan}) => ({case_id: selection.case_id, case_version: selection.case_version,
+          content_sha256: selection.content_sha256, external_id: source.external_id, formal_entry: source.entry, content: source.content,
+          status: 'NOT_RUN', ...(account_plan && {account_plan}), rerun_source: selection})), runs: [], reply: '', revision_notes: '', runtime: { kind: 'FROZEN_SCRIPT_RUNNER', model: null } };
+      const runRoot = path.join(manager.directory(projectId), 'runs');
+      await fs.mkdir(runRoot, { recursive: true });
+      const volumePaths = [runRoot, os.tmpdir()];
+      const disk = await manager.diskPreflight(volumePaths);
+      if (!disk.ok) { markLowDisk(task, disk, 0); task.finished_at = now(); }
+      if (!await manager.acceptTask(stored, task) || !disk.ok) return structuredClone(task);
+      const sourceRefs = new Map(selected.map(({selection, index, ref}) => [selection.case_id, {index, ref}]));
+      const active = { projectId, taskId: task.id, task, sourceRefs, controller: new AbortController(), token: randomUUID() + randomUUID(), executePromise: null };
       manager.active = active;
-      manager.completion = processNativeRerun(manager, active, task).finally(() => { if (manager.active === active && !active.unconfirmed) manager.active = null; });
+      manager.completion = processNativeRerun(manager, active, task, volumePaths, defaultSession).finally(() => { if (manager.active === active && !active.unconfirmed) manager.active = null; });
       manager.completion.catch(() => {});
       return structuredClone(task);
     } finally { manager.starting = false; }
-  });
+  }));
 }
 
-async function processNativeRerun(manager, active, task) {
+async function processNativeRerun(manager, active, task, volumePaths, defaultSession) {
   const started = Date.now();
-  let release;
+  let release, failure = null, diskBudget;
+  let dispatched = 0;
   try {
     const environment = manager.buildManager.developmentEnvironments.find(value => value.id === task.environment_id);
     if (!environment) throw Error('NATIVE_DSH_ENVIRONMENT_NOT_FOUND');
@@ -131,33 +254,48 @@ async function processNativeRerun(manager, active, task) {
       const releaseNamed = protectTaskAccounts(manager.buildManager.authSessions, scope, task.items);
       release = releaseNamed;
       if (task.items.some(item => !item.account_plan)) {
-        const auth = await manager.buildManager.authSessions.check(scope);
-        if (auth.status !== 'VALID') throw Error('NATIVE_DSH_LOGIN_REQUIRED');
-        active.authScope = scope; active.authVersion = auth.session_version;
-        const releaseDefault = manager.buildManager.authSessions.beginTaskProtection(scope, auth.session_version);
+        active.authScope = scope; active.authVersion = defaultSession.session_version;
+        const releaseDefault = manager.buildManager.authSessions.beginTaskProtection(scope, defaultSession.session_version);
         release = () => { releaseDefault(); releaseNamed(); };
       }
     }
     for (const item of task.items) {
-      if (active.controller.signal.aborted) break;
+      if (!manager.acceptingWork() || active.stopRequested || active.controller.signal.aborted) break;
+      const disk = await manager.diskPreflight(volumePaths);
+      if (!disk.ok) {
+        diskBudget = disk;
+        failure = disk.code;
+        break;
+      }
+      if (!manager.acceptingWork() || active.controller.signal.aborted) break;
       await manager.executeRequest(active.projectId, task.id, { request_id: randomUUID(), case_id: item.case_id, entry: item.formal_entry, purpose: 'case' }, `Bearer ${active.token}`);
+      dispatched++;
       if (active.unconfirmed) break;
     }
+  } catch (error) {
+    failure = safeError(error);
+  }
+  try {
     await manager.update(active.projectId, task.id, value => {
-      value.status = active.unconfirmed ? 'STOP_UNCONFIRMED' : active.controller.signal.aborted ? active.controller.signal.reason === 'timeout' ? 'TIMED_OUT' : 'CANCELLED'
-        : value.items.every(item => item.status === 'PASSED') && !value.items.some(item=>value.runs.filter(run=>run.case_id===item.case_id&&run.counts_for_case).at(-1)?.evidence_status==='INCOMPLETE') ? 'COMPLETED' : value.runs.length ? 'PARTIAL' : 'FAILED';
-      value.stage = active.unconfirmed ? '尚未确认复跑进程停止，保留运行锁' : value.status === 'COMPLETED' ? '冻结脚本复跑完成（无模型）' : '复跑已结束，保留实际结果与证据';
+      const latest = new Map(value.runs.filter(run => run.counts_for_case).map(run => [run.case_id, run]));
+      const complete = value.items.every(item => item.status === 'PASSED' && latest.get(item.case_id)?.evidence_status !== 'INCOMPLETE');
+      value.status = active.unconfirmed ? 'STOP_UNCONFIRMED' : !manager.acceptingWork() ? 'INTERRUPTED'
+        : active.controller.signal.aborted ? active.controller.signal.reason === 'timeout' ? 'TIMED_OUT' : 'CANCELLED'
+        : failure ? failure.includes('LOGIN') ? 'BLOCKED' : 'FAILED' : complete ? 'COMPLETED' : value.runs.length ? 'PARTIAL' : 'FAILED';
+      value.error = failure;
+      value.stage = active.unconfirmed ? '尚未确认复跑进程停止，保留运行锁' : failure || (value.status === 'COMPLETED' ? '冻结脚本复跑完成（无模型）' : '复跑已结束，保留实际结果与证据');
+      if (diskBudget) markLowDisk(value, diskBudget, dispatched);
+      if (!active.unconfirmed) value.finished_at = now();
+      value.elapsed_ms = Date.now() - started;
     });
   } catch (error) {
-    await manager.update(active.projectId, task.id, value => {
-      value.error = safeError(error); value.status = active.unconfirmed ? 'STOP_UNCONFIRMED' : active.controller.signal.aborted ? active.controller.signal.reason === 'timeout' ? 'TIMED_OUT' : 'CANCELLED' : value.error.includes('LOGIN') ? 'BLOCKED' : 'FAILED';
-      value.stage = value.error;
-    });
+    manager.storageFault = true;
+    active.unconfirmed = true;
+    await manager.recordDiagnostic(active.projectId, task.id, error, 'SAVE_TERMINAL_STATE');
+    throw error;
   } finally {
-    if (active.executePromise) await active.executePromise.catch(() => {});
     if (active.unconfirmed) active.release = release;
-    else if (typeof release === 'function') release();
-    await manager.update(active.projectId, task.id, value => { if (!active.unconfirmed) value.finished_at = now(); value.elapsed_ms = Date.now() - started; });
+    else release?.();
   }
 }
 

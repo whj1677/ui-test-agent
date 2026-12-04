@@ -1,3 +1,6 @@
+import { describeError, errorCode, isErrorCode } from './error-messages.js';
+import { getProjectWorkspaceSync, workspacePanel, mountWorkspacePanel } from './workspace-sync.js';
+import { caseAssistantApi } from './case-assistant-api.js';
 import {manualCheckFields} from './manual-check-plan.js';
 import { xlsxCoverageMessages, xlsxErrorMessage } from './xlsx-coverage.js';
 import { localDocumentErrorMessage } from './local-document.js';
@@ -37,7 +40,11 @@ const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, char => ({
 const projectPath = project => `#/projects/${encodeURIComponent(project.project_id)}`;
 const available = (facade, method) => typeof facade?.[method] === 'function' && facade.capabilities?.[method] !== false;
 const rowsOf = (value, key) => Array.isArray(value) ? value : Array.isArray(value?.[key]) ? value[key] : [];
-const issueText = issue => `${issue?.partition === 'UI' ? '前端分区：' : issue?.partition === 'BACKEND' ? '后端分区：' : ''}${issue?.message || issue?.code || String(issue || '待核对')}`;
+const issueText = issue => {
+  const partition = issue?.partition === 'UI' ? '前端分区：' : issue?.partition === 'BACKEND' ? '后端分区：' : '';
+  const text = issue?.message || issue?.code || String(issue || '待核对');
+  return partition + (isErrorCode(text) ? describeError(text) : text);
+};
 const normalizedKind = source => String(source?.kind || source?.source_kind || '').toUpperCase();
 const sourceId = source => source?.snapshot_id || source?.source_id || '';
 const sourceLabel = source => (source?.file_name || source?.fileName || sourceId(source)) + (source?.reading_method === 'python-local-path' ? ' · 本机 Python 读取' : '');
@@ -71,14 +78,14 @@ const generationErrorLabel = (code, networkCode, transportErrorKind) => ({
   REQUIREMENT_IMAGE_OBSERVATIONS_INVALID: '模型图像观察缺失或格式不完整，未形成候选。原图与失败记录已保留。',
   REQUIREMENT_IMAGE_OBSERVATIONS_SOURCE_INVALID: '模型图像观察没有对应本次所选原图，未形成候选。',
   REQUIREMENT_DOCX_IMAGE_PATH_UNSAFE: 'Word 内嵌图片关系路径不安全，资料未导入。请将正文原图另存为 PNG/JPEG 后单独上传。',
-})[code] || '资料分析失败，未形成可审阅候选。';
+})[code] || describeError(code);
 export function generationFailureHtml(generation, candidateCount = 0, design = null) {
   const code = generation.error?.code || generation.error || 'REQUIREMENT_MODEL_FAILED';
   const outcome = candidateCount ? '本次生成未完整结束，已产出的用例草稿已保留，仍需完成检查和人工核对。' : '本次未产出可审阅的测试用例。';
   const next = ['DEEPSEEK_OUTPUT_TRUNCATED','REQUIREMENT_MODEL_INPUT_LIMIT_EXCEEDED'].includes(code)
     ? '请缩小本轮范围后重新生成；已有记录保留。'
     : '请检查所选资料和范围；服务不可用时联系工作台管理员，恢复后再点击生成测试用例。';
-  return `<div class="notice warning req-generation-error" role="alert"><strong>${escapeHtml(outcome)}</strong><p>${escapeHtml(next)}不会自动重试。</p><details><summary>技术详情</summary><p>${escapeHtml(generationErrorLabel(code, generation.diagnostic?.network_error_code, generation.diagnostic?.transport_error_kind))}</p><p>${escapeHtml(generationUsageLabel(generation))}</p><code>${escapeHtml(code)}</code><pre>${escapeHtml(JSON.stringify({ transport: generation.diagnostic || null, validation: design?.quality?.failed_stage_output?.validation || null }, null, 2))}</pre></details></div>`;
+  return `<div class="notice warning req-generation-error" role="alert"><strong>${escapeHtml(outcome)}</strong><p>${escapeHtml(describeError(code))} ${escapeHtml(next)}不会自动重试。</p><details><summary>技术详情</summary><p>${escapeHtml(generationErrorLabel(code, generation.diagnostic?.network_error_code, generation.diagnostic?.transport_error_kind))}</p><p>${escapeHtml(generationUsageLabel(generation))}</p><code>${escapeHtml(code)}</code><pre>${escapeHtml(JSON.stringify({ transport: generation.diagnostic || null, validation: design?.quality?.failed_stage_output?.validation || null }, null, 2))}</pre></details></div>`;
 }
 
 function generationUsageLabel(generation) {
@@ -187,7 +194,7 @@ export async function startNextRequirementsScope(plan, { projectId, requirements
     }
     return { item, taskId };
   } catch (error) {
-    const code = error?.code || error?.message || 'REQUIREMENT_MODEL_FAILED';
+    const code = errorCode(error) || 'REQUIREMENT_MODEL_FAILED';
     if (code === 'REQUIREMENT_MODEL_BUSY') { item.status = 'PREPARED'; plan.lastError = code; plan.halted = true; plan.haltedReason = 'MODEL_BUSY'; }
     else if (dispatchAttempted) { item.status = 'START_UNKNOWN'; item.error = code; plan.halted = true; plan.haltedReason = 'START_UNKNOWN'; }
     else { item.status = 'FAILED'; item.error = code; }
@@ -199,7 +206,7 @@ export async function startNextRequirementsScope(plan, { projectId, requirements
 
 export function finishRequirementsScope(plan, taskId, generation) {
   if (!plan || plan.currentTaskId !== taskId) return false;
-  const item = plan.items.find(row => row.status === 'RUNNING' && row.taskId === taskId);
+  const item = plan.items.find(row => row.taskId === taskId);
   if (!item) return false;
   item.status = generation?.status || 'FAILED';
   item.usage = generation?.usage || generation?.diagnostic?.usage || null;
@@ -225,7 +232,7 @@ function stateFor(project) {
 }
 
 export function errorMessage(error) {
-  const code = error?.code || error?.message || 'UNKNOWN';
+  const code = errorCode(error) || 'UNKNOWN';
   const labels = {
     REQUIREMENT_PYTHON_RUNTIME_MISSING: '本机文档读取组件缺失或无法启动，资料未导入。请联系工作台管理员修复安装后重试。',
     REQUIREMENT_PYTHON_READ_FAILED: '文档读取失败，资料未导入。请重试；仍失败时联系工作台管理员排查。',
@@ -246,7 +253,7 @@ export function errorMessage(error) {
     BINDING_CONFIRM_BLOCKED: '技术映射仍缺少必需字段或协议原文引用，不能确认完整绑定。',
     BINDING_CONFLICT_UNRESOLVED: '此用例版本与协议快照已有业务冲突；请先完成待审业务修订，不能用空冲突说明覆盖。',
   };
-  return localDocumentErrorMessage(code) || xlsxErrorMessage(code) || labels[code] || `操作未完成：${code}`;
+  return xlsxErrorMessage(code) || labels[code] || localDocumentErrorMessage(error);
 }
 
 function notice(text, warning = false) {
@@ -339,7 +346,7 @@ const qualityLabel = value => ({ GENERATE: '生成首稿', REVIEW: '独立审查
   UNREVIEWED: '尚未完整审查', REVIEWED: '模型审查结束，待人工核对', COMPLETED: '流程结束，待人工核对',
   NO_FINDINGS: '本次模型未发现问题', NEEDS_REVISION: '模型提出修订', NEEDS_CLARIFICATION: '模型提出待澄清项',
 })[value] || statusLabel(value);
-const qualityFindings = (findings, sources) => (findings || []).map(item => `<li>${escapeHtml(item.code || '')}${item.step_order ? ` · 步骤 ${escapeHtml(item.step_order)}` : ''}<p>${escapeHtml(item.message)}</p>${item.source_refs?.length ? `<details><summary>问题来源</summary><ul>${sourceRefs(item, sources)}</ul></details>` : ''}</li>`).join('');
+const qualityFindings = (findings, sources) => (findings || []).map(item => `<li>${escapeHtml(item.code ? describeError(item.code) : '')}${item.step_order ? ` · 步骤 ${escapeHtml(item.step_order)}` : ''}<p>${escapeHtml(isErrorCode(item.message) ? describeError(item.message) : item.message)}</p>${item.source_refs?.length ? `<details><summary>问题来源</summary><ul>${sourceRefs(item, sources)}</ul></details>` : ''}</li>`).join('');
 
 export function qualityCandidateDetail(candidate, sources = []) {
   if (!candidate?.quality_check && !candidate?.quality_review) return '';
@@ -432,7 +439,7 @@ export function candidateContentFromPanel(candidate, panel, design = null) {
     const rows = [...panel.querySelectorAll('[data-correction-step]')];
     if (!rows.length) return null;
     return caseCorrectionContent(candidate, {
-      title: panel.querySelector('[name="title"]')?.value.trim(),
+      title: panel.querySelector('[name="title"]')?.value,
       preconditions: panel.querySelector('[name="preconditions"]')?.value,
       test_data: panel.querySelector('[name="test_data"]')?.value,
       steps: rows.map(row => ({ action: row.querySelector('[data-correction-action]').value,
@@ -447,8 +454,8 @@ export function candidateContentFromPanel(candidate, panel, design = null) {
   if (!panel.querySelector('[data-step-expected]')) return null;
   const old = candidate.content || {};
   return candidateEditContent(candidate, {
-    title: panel.querySelector('[name="title"]')?.value.trim(),
-    module: panel.querySelector('[name="module"]')?.value.trim(),
+    title: panel.querySelector('[name="title"]')?.value,
+    module: panel.querySelector('[name="module"]')?.value,
     preconditions: panel.querySelector('[name="preconditions"]')?.value,
     test_data: panel.querySelector('[name="test_data"]')?.value,
     actions: Object.fromEntries((old.steps || []).map(step => [step.order, panel.querySelector(`[data-step-action="${step.order}"]`)?.value])),
@@ -457,38 +464,132 @@ export function candidateContentFromPanel(candidate, panel, design = null) {
   });
 }
 
-export async function renderRequirements({ project, query, showPage, go, toast, requirementsApi = {}, isCurrent = () => true }) {
+function restoreWorkspace(state, ws, entering) {
+  const legacy = ws.legacy;
+  state.selectedSources = new Set(ws.selected_source_ids);
+  state.selectedCandidates = new Set(legacy.selected_candidate_ids);
+  state.candidateType = legacy.candidate_partition || 'UI';
+  state.candidateTypeChosen = Boolean(legacy.candidate_partition);
+  state.scopeText = legacy.scope;
+  state.qualityMode = legacy.quality_mode;
+  state.requirementsStage = legacy.stage;
+  const { scopeMode = legacy.scope ? 'SELECTED' : 'ALL', batchScopeDraft = '', candidateId = '', ...meta } = legacy.upload_meta;
+  state.uploadDraft = { kind: 'PRD', version: '', status: 'TO_CHECK', replacesSourceId: '', file: state.uploadDraft.file, ...meta };
+  Object.assign(state, { scopeMode, batchScopeDraft, candidateId });
+  if (entering) {
+    state.designId = ws.current_design_id || '';
+    state.generationId = ''; state.requirementsQueryKey = '';
+    state.batchPlan = structuredClone(legacy.batch_plan);
+    if (state.batchPlan) {
+      state.batchPlan.paused = true; state.batchPlan.startingItemId = null;
+      for (const item of state.batchPlan.items) {
+        item.designId ??= item.design_id;
+        if (item.status === 'DRAFT' && item.designId) item.status = 'PREPARED';
+      }
+    }
+  }
+}
+
+export async function renderRequirements(options) {
+  const { project, requirementsApi, isCurrent = () => true, assistantApi = caseAssistantApi } = options;
+  const projectId = project.project_id;
   if (!isCurrent()) return;
-  const state = stateFor(project), projectId = project.project_id;
+  options.showPage(`<section class="requirements-workspace"><div class="page-heading"><h1>旧版资料与用例设计</h1></div><p role="status">正在读取项目资料与设计…</p></section>`);
+  const sync = getProjectWorkspaceSync(projectId, { api: requirementsApi });
+  await sync.open();
+  if (!isCurrent()) return;
+  const state = stateFor(project);
+  const epoch = sync.workspace.epoch;
+  if (state.workspaceEpoch !== epoch) {
+    state.uploadDraft.file = null; state.allowImages = false; state.confirmedForAutomation = false;
+    state.workspaceEpoch = epoch;
+  }
+  restoreWorkspace(state, sync.workspace, true);
+  let version = 0, panel, timer, closed = false;
+  const stopPoll = () => {
+    clearInterval(timer);
+    if (requirementsPollers.get(projectId) === timer) requirementsPollers.delete(projectId);
+  };
+  const life = { sync, assistantApi, setTimer(value) { timer = value; requirementsPollers.set(projectId, value); }, setPanel(value) { panel = value; },
+    async draw(refresh = false) {
+      const stamp = ++version;
+      panel?.dispose(); panel = null; stopPoll();
+      if (refresh) { await sync.flush(); await sync.refresh(); }
+      const current = () => isCurrent() && !closed && version === stamp;
+      if (!current()) return;
+      if (sync.workspace.epoch !== epoch) { options.go(projectPath(project) + '/requirements?view=legacy', true); return; }
+      const id = options.query?.get('design') || options.query?.get('design_id');
+      if (!id || sync.workspace.active_design_ids.includes(id)) restoreWorkspace(state, sync.workspace, false);
+      if (!id) state.designId = sync.workspace.current_design_id || '';
+      await drawRequirements({ ...options, isCurrent: current }, life);
+    }
+  };
+  await life.draw();
+  return async () => {
+    closed = true; panel?.dispose(); stopPoll();
+    if (sync.workspace.epoch === epoch && state.batchPlan?.confirmed && !state.batchPlan.paused) {
+      state.batchPlan.paused = true;
+      await sync.flush();
+      await sync.refresh();
+      const latest = sync.workspace;
+      if (latest.epoch === epoch && latest.legacy.batch_plan) {
+        sync.change({ legacy: { batch_plan: { ...latest.legacy.batch_plan, paused: true } } });
+      }
+    }
+    return sync.flush();
+  };
+}
+function planData(plan) {
+  const { refreshActiveView, ...data } = plan;
+  return structuredClone(data);
+}
+
+async function drawRequirements({ project, query, showPage, go, toast, requirementsApi, isCurrent }, life) {
+  const state = stateFor(project), projectId = project.project_id, sync = life.sync;
   const viewCurrent = () => isCurrent() && lastProjectId === projectId;
+  const requestedDesign = query?.get('design') || query?.get('design_id') || '';
+  if (requestedDesign) state.designId = requestedDesign;
+  const historical = Boolean(state.designId && !sync.workspace.active_design_ids.includes(state.designId));
+  const readonly = sync.readonly || historical;
+  const save = (legacy, immediate = true) => { if (!readonly) sync.change({ legacy }, immediate); };
+  const saveMeta = (immediate = true) => {
+    const { file, ...metadata } = state.uploadDraft;
+    save({ upload_meta: { ...metadata, scopeMode: state.scopeMode, batchScopeDraft: state.batchScopeDraft, candidateId: state.candidateId } }, immediate);
+  };
+  const savePlan = () => save({ batch_plan: planData(state.batchPlan) });
+  const saveSources = () => sync.change({ selected_source_ids: [...state.selectedSources] }, true);
+  const saveCandidates = () => save({ selected_candidate_ids: [...state.selectedCandidates], candidate_partition: state.candidateType });
   const errors = [];
   let sources = [], designs = [], design = null, generation = null, batchGeneration = null, serviceCapabilities = null;
-  if (available(requirementsApi, 'listSources')) {
-    try { const result = await requirementsApi.listSources(projectId); sources = rowsOf(result, 'sources'); serviceCapabilities = result?.capabilities || null; }
-    catch (error) { errors.push(errorMessage(error)); }
-    if (!viewCurrent()) return;
-  }
-  if (available(requirementsApi, 'listDesigns')) {
-    try { designs = rowsOf(await requirementsApi.listDesigns(projectId), 'designs'); }
-    catch (error) { errors.push(errorMessage(error)); }
-    if (!viewCurrent()) return;
-  }
-  const requestedDesign = query?.get?.('design') || query?.get?.('design_id') || '';
+  const summaries = await Promise.allSettled([
+    available(requirementsApi, 'listSources') && requirementsApi.listSources(projectId),
+    available(requirementsApi, 'listDesigns') && requirementsApi.listDesigns(projectId),
+    life.assistantApi.list(projectId),
+  ]);
+  if (!viewCurrent()) return;
+  for (const result of summaries) if (result.status === 'rejected') errors.push(errorMessage(result.reason));
+  const [sourceResult, designResult, assistantResult] = summaries;
+  sources = rowsOf(sourceResult.value, 'sources');
+  designs = rowsOf(designResult.value, 'designs');
+  serviceCapabilities = sourceResult.value?.capabilities || null;
+  const assistantRecord = assistantResult.value?.conversations.find(c => c.active_turn_id);
   const openingRequestedDesign = Boolean(requestedDesign && requestedDesign !== state.requirementsQueryKey);
   if (openingRequestedDesign) {
     state.requirementsQueryKey = requestedDesign;
     state.designId = requestedDesign;
-    state.requirementsStage = '';
-    state.candidateId = '';
-    state.selectedCandidates.clear();
+    if (historical || !sync.workspace.legacy.stage) state.requirementsStage = '';
+    if (historical) { state.candidateId = ''; state.selectedCandidates.clear(); }
   }
-  if (!state.designId && designs.length) state.designId = designs[0].design_id;
   if (state.designId && available(requirementsApi, 'getDesign')) {
     try { design = await requirementsApi.getDesign(projectId, state.designId); }
     catch (error) { errors.push(errorMessage(error)); }
     if (!viewCurrent()) return;
   }
   if (design) state.generationId = design.generation?.task_id || '';
+  const runningItem = state.batchPlan?.items.find(item => item.designId === design?.design_id && item.status === 'RUNNING');
+  if (runningItem && state.generationId) {
+    runningItem.taskId = state.generationId; state.batchPlan.currentTaskId = state.generationId;
+  }
   if (state.generationId && available(requirementsApi, 'getGeneration')) {
     try { generation = await requirementsApi.getGeneration(projectId, state.generationId); }
     catch (error) { errors.push(errorMessage(error)); }
@@ -509,7 +610,7 @@ export async function renderRequirements({ project, query, showPage, go, toast, 
   }
   const candidates = design?.candidates || { UI: [], BACKEND: [] };
   const allCandidates = [...rowsOf(candidates.UI, 'candidates'), ...rowsOf(candidates.BACKEND, 'candidates')];
-  if (openingRequestedDesign) state.candidateTypeChosen = false;
+  if (openingRequestedDesign && !sync.workspace.legacy.candidate_partition) state.candidateTypeChosen = false;
   const correctionSelection = openingRequestedDesign && correctionInitialSelection(design);
   if (correctionSelection) {
     state.candidateType = correctionSelection.type;
@@ -521,7 +622,9 @@ export async function renderRequirements({ project, query, showPage, go, toast, 
   }
   const activeCandidates = rowsOf(candidates[state.candidateType], 'candidates');
   if (!activeCandidates.some(item => item.candidate_id === state.candidateId)) state.candidateId = activeCandidates[0]?.candidate_id || '';
-  const activeCandidate = activeCandidates.find(item => item.candidate_id === state.candidateId);
+  let activeCandidate = activeCandidates.find(item => item.candidate_id === state.candidateId);
+  const buffered = !readonly && activeCandidate && sync.workspace.legacy.candidate_edits[activeCandidate.candidate_id];
+  if (buffered) activeCandidate = { ...activeCandidate, content: buffered };
   const selected = activeCandidates.filter(item => state.selectedCandidates.has(item.candidate_id) && !candidateBlockers(item).length
     && !needsCoverageDecision(item, sources) && item.confirmation_status !== 'CONFIRMED');
   const selectedSources = sources.filter(source => state.selectedSources.has(sourceId(source)));
@@ -537,8 +640,8 @@ export async function renderRequirements({ project, query, showPage, go, toast, 
   const qualityPending = qualityConfirmationPending(design, generation);
   const confirmationReady = !qualityPending && !globalBlockers.length && serviceCapabilities?.confirm_sink_available === true
     && available(requirementsApi, 'confirmCandidates');
-  const canConfirm = confirmationReady && selected.length > 0;
-  const canConfirmCurrent = confirmationReady && activeCandidate && !candidateBlockers(activeCandidate).length
+  const canConfirm = confirmationReady && selected.length > 0 && !selected.some(c => sync.workspace.legacy.candidate_edits[c.candidate_id]);
+  const canConfirmCurrent = confirmationReady && !buffered && activeCandidate && !candidateBlockers(activeCandidate).length
     && !needsCoverageDecision(activeCandidate, sources) && activeCandidate.confirmation_status !== 'CONFIRMED';
   const generationActive = ACTIVE_GENERATION.includes(generation?.status);
   const currentLabel = activeCandidate?.content?.external_id || activeCandidate?.candidate_id || '';
@@ -548,6 +651,7 @@ export async function renderRequirements({ project, query, showPage, go, toast, 
   const sourceError = !available(requirementsApi, 'listSources') ? notice('资料读取接口尚未接入，不能上传或分析。', true) : '';
   showPage(`<div class="req-page" data-req-root data-req-project="${escapeHtml(projectId)}">
     <div class="page-heading"><div><h1 data-req-heading>${generationActive ? '正在设计测试用例' : allCandidates.length ? '核对生成的测试用例' : '准备测试用例'}</h1><p>已有用例可以直接导入；只有需求资料时，先起草，再由你核对。</p></div><div class="req-actions"><button type="button" class="button" data-req-go-workbench>返回工作台</button></div></div>
+    ${historical ? `<p>历史设计 · 只读 <a data-nav class="button" href="${projectPath(project)}/requirements?view=legacy">返回当前工作台</a></p>` : ''}${workspacePanel}
     <nav class="req-stage-nav" aria-label="测试用例准备步骤"><button type="button" data-req-stage="sources">准备资料</button><button type="button" data-req-stage="generation">生成进度与记录</button><button type="button" data-req-stage="review">核对用例</button></nav>
     ${errors.map(error => notice(error, true)).join('')}${sourceError}
     <div class="req-entry-grid" data-req-stage-panel="sources"><section class="panel req-design-entry"><div class="panel-body"><div class="req-entry-icon" aria-hidden="true">▤</div><h2>根据需求设计用例</h2><p class="req-muted">导入需求说明，生成待核对的前端和后端用例。</p>
@@ -559,7 +663,7 @@ export async function renderRequirements({ project, query, showPage, go, toast, 
       <label class="req-check"><input type="checkbox" data-req-image-consent ${state.allowImages ? 'checked' : ''} ${imageModelAvailable ? '' : 'disabled'}>同时分析所选图片 ${imageModelAvailable ? `（当前选中 ${selectedImageCount} 张，含 Word 正文图片）` : '（当前暂不支持图片分析）'}</label>
       <details class="req-generation-options"><summary>高级设置</summary><p class="req-muted">图片最多 3 张 PNG/JPEG，单张 10 MiB，合计 20 MiB；不勾选则仅分析文字。外链、页眉页脚图片仍未分析。</p>
       <label class="req-check"><input type="checkbox" data-req-quality-mode ${state.qualityMode === 'CHECKED' ? 'checked' : ''} ${qualityAvailable ? '' : 'disabled'}>增强检查：独立审查，必要时修订一次并复审${qualityAvailable ? '' : '（当前服务尚未提供）'}</label><p class="req-muted">${state.qualityMode === 'CHECKED' ? '增强检查需选择“指定功能”并填写范围；检查结束后仍需人工核对。' : '全部功能按前端、后端依次生成；结果仍需人工审阅。'}</p></details>
-      <details class="req-scope-plan"><summary>分批处理较多需求（最多 4 份）</summary><p class="req-muted">每行写一份用户确定的范围。开始前固定同一组已选资料；每份独立保留成功/失败状态，失败不自动重试或确认。离开此页会停止轮询和后续项调度；已提交请求继续运行，返回后读取状态且不重发。整页刷新不恢复未启动队列，但各已保存设计和请求记录保留。</p><label class="req-field">子范围说明（每行一份）<textarea data-req-batch-scopes rows="4" maxlength="8000" placeholder="图书检索与筛选\n借阅与归还状态">${escapeHtml(state.batchScopeDraft)}</textarea></label><button type="button" class="button" data-req-plan-scopes ${canGenerate ? '' : 'disabled'}>预览范围</button>${state.batchPlan ? `<div class="req-batch-plan"><strong>${state.batchPlan.confirmed ? '执行状态' : '待确认'} · ${state.batchPlan.items.length} 份范围</strong><ol>${state.batchPlan.items.map(item => `<li>${escapeHtml(item.scope)} · ${escapeHtml(statusLabel(item.status))}${item.designId ? ` · 设计 ${escapeHtml(item.designId)}` : ''}${item.error ? ` · 原因 ${escapeHtml(item.error)}` : ''}</li>`).join('')}</ol>${!state.batchPlan.confirmed ? '<p>确认后先创建各自独立的冻结设计快照，再串行开始；候选仍分别待审。</p><button type="button" class="button primary" data-req-start-plan>确认并开始串行分析</button>' : ''}${state.batchPlan.confirmed && state.batchPlan.items.some(item => ['PLANNED','PREPARED','STARTING','RUNNING'].includes(item.status)) ? '<button type="button" class="button" data-req-cancel-plan>取消当前调用并停止未开始项</button>' : ''}${state.batchPlan.confirmed && !state.batchPlan.cancelled && state.batchPlan.haltedReason !== 'START_UNKNOWN' && !state.batchPlan.items.some(item => ['STARTING','RUNNING'].includes(item.status)) && state.batchPlan.items.some(item => item.status === 'PREPARED') ? '<button type="button" class="button" data-req-resume-plan>继续已确认的串行计划</button>' : ''}</div>` : ''}</details>
+      <details class="req-scope-plan"><summary>分批处理较多需求（最多 4 份）</summary><p class="req-muted">每行写一份用户确定的范围。开始前固定同一组已选资料；每份独立保留成功/失败状态，失败不自动重试或确认。离开此页会停止轮询和后续项调度；已提交请求继续运行，返回后读取状态且不重发。刷新后显示已保存的计划，点击继续可恢复后续项。</p><label class="req-field">子范围说明（每行一份）<textarea data-req-batch-scopes rows="4" maxlength="8000" placeholder="图书检索与筛选\n借阅与归还状态">${escapeHtml(state.batchScopeDraft)}</textarea></label><button type="button" class="button" data-req-plan-scopes ${canGenerate ? '' : 'disabled'}>预览范围</button>${state.batchPlan ? `<div class="req-batch-plan"><strong>${state.batchPlan.confirmed ? '执行状态' : '待确认'} · ${state.batchPlan.items.length} 份范围</strong><ol>${state.batchPlan.items.map(item => `<li>${escapeHtml(item.scope)} · ${escapeHtml(statusLabel(item.status))}${item.designId ? ` · 设计 ${escapeHtml(item.designId)}` : ''}${item.error ? ` · 原因 ${escapeHtml(describeError(item.error))}` : ''}</li>`).join('')}</ol>${!state.batchPlan.confirmed ? '<p>确认后先创建各自独立的冻结设计快照，再串行开始；候选仍分别待审。</p><button type="button" class="button primary" data-req-start-plan>确认并开始串行分析</button>' : ''}${state.batchPlan.confirmed && state.batchPlan.items.some(item => ['PLANNED','PREPARED','STARTING','RUNNING'].includes(item.status)) ? '<button type="button" class="button" data-req-cancel-plan>取消当前调用并停止未开始项</button>' : ''}${state.batchPlan.confirmed && !state.batchPlan.cancelled && state.batchPlan.haltedReason !== 'START_UNKNOWN' && !state.batchPlan.items.some(item => ['STARTING','RUNNING'].includes(item.status)) && state.batchPlan.items.some(item => ['PLANNED','PREPARED'].includes(item.status)) ? '<button type="button" class="button" data-req-resume-plan>继续已确认的串行计划</button>' : ''}</div>` : ''}</details>
       ${serviceCapabilities && !serviceCapabilities.model_available ? notice('资料分析服务暂不可用，请联系工作台管理员后重试。', true) : ''}
       </details>
       ${!hasRequirementDocument ? notice('请先上传或选择一份需求说明；协议和截图作为补充资料。', true) : ''}
@@ -572,7 +676,7 @@ export async function renderRequirements({ project, query, showPage, go, toast, 
       ${generation?.image_analysis ? `<details class="req-generation-record"><summary>查看图片分析与来源</summary>${imageAnalysisView(generation.image_analysis, projectId)}</details>` : ''}
       ${design ? `<details class="req-generation-record" ${globalBlockers.length ? 'open' : ''}><summary>资料、范围与生成记录</summary><div class="req-design-summary"><strong>设计 ${escapeHtml(design.design_id || state.designId)} · ${escapeHtml(statusLabel(design.status))}</strong><small>修订 ${escapeHtml(design.revision)} · 本期范围 ${escapeHtml(typeof design.scope === 'string' ? design.scope : design.scope?.description || design.scope?.mode || '待核对')} · 候选：前端 ${uiCount} / 后端 ${backendCount}</small></div><div class="req-issues"><strong>设计范围问题</strong>${(design.issues || []).length ? `<ul>${design.issues.map(issue => `<li>${escapeHtml(issueText(issue))} · ${issue.resolved_at ? '已记录决定' : statusLabel(issue.severity)}</li>`).join('')}</ul>` : '<p>当前没有返回待核对问题；仍需人工检查业务语义。</p>'}</div>${globalBlockers.map(issue => `<details class="req-global-review" data-req-global-issue="${escapeHtml(issue.issue_id)}"><summary>${escapeHtml(issueText(issue))} · 记录影响范围与决定</summary><p class="req-muted">只勾选确实受影响的候选。无法判断时保留待核对，不要把影响范围默认为空。</p><label class="req-field">核对人<input data-req-global-reviewer maxlength="120"></label><label class="req-field">决定与依据<textarea data-req-global-decision rows="2"></textarea></label><div class="req-global-candidates">${allCandidates.map(item => `<label class="req-check"><input type="checkbox" data-req-affected="${escapeHtml(item.candidate_id)}">${escapeHtml(item.content?.external_id || item.candidate_id)} · ${escapeHtml(item.case_type)}</label>`).join('')}</div><label class="req-check"><input type="checkbox" data-req-none-affected>确认本期候选均不受影响</label><button type="button" class="button" data-req-review-global ${available(requirementsApi, 'reviewDesignIssue') ? '' : 'disabled'}>保存范围决定</button>${!available(requirementsApi, 'reviewDesignIssue') ? '<small>设计范围复核接口尚未接入，当前问题不能解除。</small>' : ''}</details>`).join('')}</details>` : '<div class="req-empty">选择已有生成记录或上传需求资料后，查看生成结果。</div>'}
     </div></section>
-    <section class="panel" data-req-candidates data-req-stage-panel="review"><div class="panel-header"><h2>核对业务步骤与预期</h2><span class="req-muted">确认业务预期不等于脚本或执行通过。</span></div><div class="panel-body">${state.confirmedForAutomation || allCandidates.some(item => item.confirmation_status === 'CONFIRMED') || (project.cases || []).some(item => (item.versions || []).some(version => version.content?.status === 'CONFIRMED')) ? '<div class="req-actions req-stage-next"><button type="button" class="button primary" data-req-go-automation>下一步：准备自动化</button></div>' : ''}${qualityPending || globalBlockers.length ? '<div class="req-actions"><span class="req-muted">当前仍有生成质量或设计范围审阅项待处理；确认保持禁用。</span><button type="button" class="button" data-req-stage="generation">前往生成步骤核对</button></div>' : ''}<div class="req-review-layout"><aside class="req-candidate-list"><div class="req-tabs"><button type="button" data-req-type="UI" aria-pressed="${state.candidateType === 'UI'}">前端用例 · ${uiCount}</button><button type="button" data-req-type="BACKEND" aria-pressed="${state.candidateType === 'BACKEND'}">后端用例 · ${backendCount}</button></div>${activeCandidates.map(item => candidateSummary(item, state.selectedCandidates.has(item.candidate_id), item.candidate_id === state.candidateId, sources)).join('') || '<div class="req-empty">本组暂无候选。</div>'}<footer class="req-batch-confirm"><strong>已选择 ${selected.length} 条</strong><p data-req-selected-ids>${selected.map(item => escapeHtml(item.content?.external_id || item.candidate_id)).join(' · ') || '尚未选择用例'}</p><details class="req-selection-identities"><summary>所选用例标识</summary><ul>${selected.map(item => `<li>${escapeHtml(item.content?.external_id || '候选')} · ${escapeHtml(item.candidate_id)}</li>`).join('')}</ul></details><button type="button" class="button primary" data-req-confirm ${canConfirm ? '' : 'disabled'}>确认所选 ${selected.length} 条</button><p class="req-muted">${escapeHtml(confirmationHint)}</p>${activeCandidate && !selected.some(item => item.candidate_id === activeCandidate.candidate_id) ? `<small>本次不包含右侧正在查看的 ${escapeHtml(currentLabel)}。</small>` : ''}</footer></aside><div class="req-candidate-detail"><p class="req-detail-viewing">当前查看 ${escapeHtml(currentLabel)}${activeCandidate ? selected.some(item => item.candidate_id === activeCandidate.candidate_id) ? ' · 已选入左侧批量操作' : ' · 未选入左侧批量操作' : ''}</p><div data-req-detail>${candidateDetail(activeCandidate, false, sources, available(requirementsApi, 'editCandidate'), design)}</div><div data-req-current-confirm>${currentConfirmationHtml()}</div></div></div>
+    <section class="panel" data-req-candidates data-req-stage-panel="review"><div class="panel-header"><h2>核对业务步骤与预期</h2><span class="req-muted">确认业务预期不等于脚本或执行通过。</span></div><div class="panel-body">${state.confirmedForAutomation || allCandidates.some(item => item.confirmation_status === 'CONFIRMED') || (project.cases || []).some(item => (item.versions || []).some(version => version.content?.status === 'CONFIRMED')) ? '<div class="req-actions req-stage-next"><button type="button" class="button primary" data-req-go-automation>下一步：准备自动化</button></div>' : ''}${qualityPending || globalBlockers.length ? '<div class="req-actions"><span class="req-muted">当前仍有生成质量或设计范围审阅项待处理；确认保持禁用。</span><button type="button" class="button" data-req-stage="generation">前往生成步骤核对</button></div>' : ''}<div class="req-review-layout"><aside class="req-candidate-list"><div class="req-tabs"><button type="button" data-req-type="UI" aria-pressed="${state.candidateType === 'UI'}">前端用例 · ${uiCount}</button><button type="button" data-req-type="BACKEND" aria-pressed="${state.candidateType === 'BACKEND'}">后端用例 · ${backendCount}</button></div>${activeCandidates.map(item => candidateSummary(item, state.selectedCandidates.has(item.candidate_id), item.candidate_id === state.candidateId, sources)).join('') || '<div class="req-empty">本组暂无候选。</div>'}<footer class="req-batch-confirm"><strong>已选择 ${selected.length} 条</strong><p data-req-selected-ids>${selected.map(item => escapeHtml(item.content?.external_id || item.candidate_id)).join(' · ') || '尚未选择用例'}</p><details class="req-selection-identities"><summary>所选用例标识</summary><ul>${selected.map(item => `<li>${escapeHtml(item.content?.external_id || '候选')} · ${escapeHtml(item.candidate_id)}</li>`).join('')}</ul></details><button type="button" class="button primary" data-req-confirm ${canConfirm ? '' : 'disabled'}>确认所选 ${selected.length} 条</button><p class="req-muted">${escapeHtml(confirmationHint)}</p>${activeCandidate && !selected.some(item => item.candidate_id === activeCandidate.candidate_id) ? `<small>本次不包含右侧正在查看的 ${escapeHtml(currentLabel)}。</small>` : ''}</footer></aside><div class="req-candidate-detail"><p class="req-detail-viewing">当前查看 ${escapeHtml(currentLabel)}${activeCandidate ? selected.some(item => item.candidate_id === activeCandidate.candidate_id) ? ' · 已选入左侧批量操作' : ' · 未选入左侧批量操作' : ''}</p><div data-req-detail>${candidateDetail(activeCandidate, Boolean(buffered), sources, available(requirementsApi, 'editCandidate'), design)}</div><div data-req-current-confirm>${currentConfirmationHtml()}</div></div></div>
     </div></section>
     <details class="req-export-details" data-req-stage-panel="review"><summary>导出已确认用例</summary><div class="panel-body"><p>按类型导出本项目当前已确认的全部前端或后端用例，并非仅导出当前设计的候选。Excel 供人工测试，JSON 接续自动化；后补协议不改旧导出文件。</p><div class="req-export-grid">${['UI', 'BACKEND'].map(type => `<div><strong>本项目当前已确认的${type === 'UI' ? '前端' : '后端'}用例</strong><div class="req-actions"><button type="button" class="button" data-req-export="${type}:xlsx" ${available(requirementsApi, 'exportCases') ? '' : 'disabled'}>导出 Excel</button><button type="button" class="button" data-req-export="${type}:json" ${available(requirementsApi, 'exportCases') ? '' : 'disabled'}>导出 JSON</button></div></div>`).join('')}</div>${!available(requirementsApi, 'exportCases') ? notice('分类型导出接口尚未接入，不能生成文件。', true) : ''}<div class="req-actions"><button type="button" class="button" data-req-go-cases>进入现有用例库</button><button type="button" class="button" data-req-go-bindings>为后端用例补协议</button></div></div></details>
   </div>`);
@@ -594,32 +698,71 @@ export async function renderRequirements({ project, query, showPage, go, toast, 
   if (state.uploadDraft.file && typeof DataTransfer === 'function') {
     const transfer = new DataTransfer(); transfer.items.add(state.uploadDraft.file); uploadFile.files = transfer.files;
   }
-  let busy = false;
+  let busy = false, checkpointing = false;
   const refresh = () => {
     if (!live()) return Promise.resolve();
     const settings = root.querySelector('.req-preparation-settings');
     if (typeof settings?.open === 'boolean') state.preparationSettingsOpen = settings.open;
     const history = root.querySelector('.req-source-history');
     if (typeof history?.open === 'boolean') state.sourceHistoryOpen = history.open;
-    return renderRequirements({ project, query, showPage, go, toast, requirementsApi, isCurrent });
+    return life.draw(true);
   };
+  async function checkpointPlan() {
+    // Creating/starting a design updates the workspace in the same backend transaction.
+    // Read that revision before saving the scheduler's new task id or pause point.
+    checkpointing = true;
+    try {
+      await sync.refresh();
+      if (!live()) return;
+      savePlan(); await sync.beforeMutation();
+    } finally { checkpointing = false; }
+  }
   if (state.batchPlan) state.batchPlan.refreshActiveView = () => live() ? refresh() : Promise.resolve();
   const advanceBatch = async () => {
     const plan = state.batchPlan;
     if (!plan || plan.halted || plan.cancelled || !live()) return;
     const started = await startNextRequirementsScope(plan, { projectId, requirementsApi, isActive: live });
     if (!live()) return;
+    await checkpointPlan();
     if (plan.refreshActiveView) await plan.refreshActiveView();
     return started;
   };
   if (requirementsPollers.has(projectId)) clearInterval(requirementsPollers.get(projectId));
   requirementsPollers.delete(projectId);
+  if (readonly) {
+    for (const el of root.querySelectorAll('input,textarea,select,button')) {
+      if (!el.matches('[data-req-stage],[data-req-design],[data-req-refresh],[data-req-open-candidate],[data-req-type],[data-req-export],[data-req-go-workbench],[data-req-go-cases]')) el.disabled = true;
+    }
+  }
+  const localMetadata = () => ({ kind: state.uploadDraft.kind, documentVersion: state.uploadDraft.version.trim(),
+    documentStatus: state.uploadDraft.status, replacesSourceId: state.uploadDraft.replacesSourceId });
+  const startRead = () => panel.start(localMetadata());
+  const panel = mountWorkspacePanel(sync, root, { historical, onRetry: startRead,
+    onReset: () => go(projectPath(project) + '/requirements?view=legacy', true),
+    onWorkspace: () => { if (!busy && !checkpointing && live()) void life.draw().catch(err => toast(errorMessage(err), 'error')); },
+    onCompleted: () => live() && refresh(),
+    blocker: () => assistantRecord?.active_turn_id ||
+      designs.find(d => ['RUNNING','CONFIRMING'].includes(d.status))?.design_id,
+    taskAction: () => {
+      if (assistantRecord) return { label: '停止助手生成', run: async () => {
+        await life.assistantApi.cancel(projectId, assistantRecord.id); await refresh();
+      } };
+      const task = sync.view.generation;
+      if (task) return { label: '停止旧版生成', run: async () => {
+        await requirementsApi.cancelGeneration(projectId, task.task_id); await refresh();
+      } };
+      const confirming = designs.find(d => d.status === 'CONFIRMING');
+      if (confirming) return { label: '查看设计', run: () => go(projectPath(project) + '/requirements?view=legacy&design=' + encodeURIComponent(confirming.design_id)) };
+    }
+  });
+  life.setPanel(panel);
   let batchReconciled = false;
   if (batchTaskId && generationTerminal(batchGeneration)) {
     batchReconciled = finishRequirementsScope(state.batchPlan, batchTaskId, batchGeneration);
     if (state.batchPlan.cancelled) {
       for (const item of state.batchPlan.items) if (item.status === 'PREPARED') item.status = 'CANCELLED';
     }
+    if (batchReconciled) savePlan();
   }
   // Read the active batch task again after awaits above. A competing render may
   // have completed the STARTING reservation and installed a task since entry.
@@ -641,11 +784,11 @@ export async function renderRequirements({ project, query, showPage, go, toast, 
         const statusText = root.querySelector('[data-req-generation-status]');
         if (statusText && polledTaskId === state.generationId) statusText.innerHTML = generationStatusHtml(latest);
         if (generationTerminal(latest)) {
-          if (!polledBatchTaskId && latest.status === 'COMPLETED') state.requirementsStage = 'review';
+          if (!polledBatchTaskId && latest.status === 'COMPLETED') { state.requirementsStage = 'review'; save({ stage: 'review' }); }
           clearInterval(timer); requirementsPollers.delete(projectId);
           let batchAdvanced = false;
           if (state.batchPlan?.currentTaskId === polledTaskId) {
-            finishRequirementsScope(state.batchPlan, polledTaskId, latest);
+            finishRequirementsScope(state.batchPlan, polledTaskId, latest); savePlan();
             if (state.batchPlan.cancelled) {
               for (const item of state.batchPlan.items) if (item.status === 'PREPARED') item.status = 'CANCELLED';
             } else if (live() && !state.batchPlan.paused) {
@@ -671,18 +814,56 @@ export async function renderRequirements({ project, query, showPage, go, toast, 
       } catch { /* A later poll can recover from a transient read failure. */ }
       finally { polling = false; }
     }, 1500);
-    requirementsPollers.set(projectId, timer);
+    life.setTimer(timer);
   }
-  if (state.batchPlan?.confirmed && !state.batchPlan.cancelled && !state.batchPlan.paused && !state.batchPlan.halted
-    && !state.batchPlan.currentTaskId && !state.batchPlan.startingItemId
-    && state.batchPlan.items.some(item => item.status === 'PREPARED')) {
-    void advanceBatch();
-  } else if (batchReconciled && live()) void refresh();
+  if (batchReconciled && live()) void refresh();
   const act = async (button, operation, refreshOnError = true) => {
     if (busy || !live()) return; busy = true; button.disabled = true;
-    try { await operation(); } catch (error) { if (live()) { toast(errorMessage(error), 'error'); button.disabled = false; if (refreshOnError && state.designId) void refresh(); } }
+    try { await sync.beforeMutation(); await operation(); } catch (error) { if (live()) { toast(errorMessage(error), 'error'); button.disabled = false; if (refreshOnError && state.designId) void refresh(); } }
     finally { busy = false; }
   };
+  function captureCandidate(immediate) {
+    if (!activeCandidate) return;
+    const detail = root.querySelector('[data-req-detail]');
+    const content = candidateContentFromPanel(activeCandidate, detail, design);
+    if (content) save({ candidate_edits: { ...sync.workspace.legacy.candidate_edits, [activeCandidate.candidate_id]: content } }, immediate);
+  }
+  const reviewKey = activeCandidate && 'candidate:' + activeCandidate.candidate_id;
+  function captureReview(detail) {
+    const value = selector => detail.querySelector(selector)?.value || '';
+    const review = { reviewer: value('[data-req-reviewer]'), scope: value('[data-req-coverage-scope]'), note: value('[data-req-coverage-note]'),
+      issues: Object.fromEntries([...detail.querySelectorAll('[data-req-issue]')].map(row => [row.dataset.reqIssue,
+        { text: row.querySelector('[data-req-review-text]').value, step: row.querySelector('[data-req-review-step]').value }])) };
+    save({ issue_edits: { ...sync.workspace.legacy.issue_edits, [reviewKey]: review } }, false);
+  }
+  function restoreReview() {
+    const edit = sync.workspace.legacy.issue_edits[reviewKey];
+    if (!edit || readonly) return;
+    const detail = root.querySelector('[data-req-detail]');
+    for (const [selector, value] of [['[data-req-reviewer]', edit.reviewer], ['[data-req-coverage-scope]', edit.scope], ['[data-req-coverage-note]', edit.note]]) {
+      const el = detail.querySelector(selector); if (el) el.value = value;
+    }
+    for (const row of detail.querySelectorAll('[data-req-issue]')) {
+      const issue = edit.issues[row.dataset.reqIssue];
+      if (issue) { row.querySelector('[data-req-review-text]').value = issue.text; row.querySelector('[data-req-review-step]').value = issue.step; }
+    }
+  }
+  restoreReview();
+  function captureIssue(el) {
+    const edit = { reviewer: el.querySelector('[data-req-global-reviewer]').value,
+      decisionText: el.querySelector('[data-req-global-decision]').value,
+      affectedCandidateIds: [...el.querySelectorAll('[data-req-affected]:checked')].map(n => n.dataset.reqAffected) };
+    if (el.querySelector('[data-req-none-affected]').checked) edit.noneAffectedConfirmed = true;
+    save({ issue_edits: { ...sync.workspace.legacy.issue_edits, [el.dataset.reqGlobalIssue]: edit } }, false);
+  }
+  for (const el of root.querySelectorAll('[data-req-global-issue]')) {
+    const edit = sync.workspace.legacy.issue_edits[el.dataset.reqGlobalIssue];
+    if (!edit || readonly) continue;
+    el.querySelector('[data-req-global-reviewer]').value = edit.reviewer;
+    el.querySelector('[data-req-global-decision]').value = edit.decisionText;
+    for (const box of el.querySelectorAll('[data-req-affected]')) box.checked = edit.affectedCandidateIds.includes(box.dataset.reqAffected);
+    el.querySelector('[data-req-none-affected]').checked = Boolean(edit.noneAffectedConfirmed);
+  }
   root.addEventListener('change', event => {
     if (!live()) return;
     const el = event.target;
@@ -701,31 +882,40 @@ export async function renderRequirements({ project, query, showPage, go, toast, 
     }
     if (el.dataset.reqDocStatus != null) state.uploadDraft.status = el.value;
     if (el.dataset.reqReplaces != null) state.uploadDraft.replacesSourceId = el.value;
-    if (el.dataset.reqSource != null) { if (el.checked) state.selectedSources.add(el.dataset.reqSource); else state.selectedSources.delete(el.dataset.reqSource); void refresh(); }
-    else if (el.dataset.reqScope != null) { state.scopeMode = el.value; void refresh(); }
-    else if (el.dataset.reqQualityMode != null) { state.qualityMode = el.checked ? 'CHECKED' : 'STANDARD'; void refresh(); }
+    if (['reqKind','reqFile','reqDocStatus','reqReplaces'].some(key => key in el.dataset)) saveMeta();
+    if (el.dataset.reqSource != null) { if (el.checked) state.selectedSources.add(el.dataset.reqSource); else state.selectedSources.delete(el.dataset.reqSource); saveSources(); void refresh(); }
+    else if (el.dataset.reqScope != null) { state.scopeMode = el.value; saveMeta(); void refresh(); }
+    else if (el.dataset.reqQualityMode != null) { state.qualityMode = el.checked ? 'CHECKED' : 'STANDARD'; save({ quality_mode: state.qualityMode }); void refresh(); }
     else if (el.dataset.reqImageConsent != null) { state.allowImages = el.checked; void refresh(); }
-    else if (el.dataset.reqDesign != null) { state.designId = el.value; state.candidateId = ''; state.selectedCandidates.clear(); void refresh(); }
-    else if (el.dataset.reqCandidate != null) { if (el.checked) state.selectedCandidates.add(el.dataset.reqCandidate); else state.selectedCandidates.delete(el.dataset.reqCandidate); void refresh(); }
+    else if (el.dataset.reqDesign != null) { go(projectPath(project) + '/requirements?view=legacy&design=' + encodeURIComponent(el.value)); }
+    else if (el.dataset.reqCandidate != null) { if (el.checked) state.selectedCandidates.add(el.dataset.reqCandidate); else state.selectedCandidates.delete(el.dataset.reqCandidate); saveCandidates(); void refresh(); }
   });
   root.addEventListener('input', event => {
     if (!live()) return;
     if (event.target.dataset.reqVersion != null) state.uploadDraft.version = event.target.value;
     if (event.target.dataset.reqBatchScopes != null) state.batchScopeDraft = event.target.value;
+    if ('reqVersion' in event.target.dataset || 'reqBatchScopes' in event.target.dataset) saveMeta(false);
+    const detail = event.target.closest?.('[data-req-detail]');
+    if (detail) {
+      if (event.target.closest('.req-review')) captureReview(detail);
+      else captureCandidate(false);
+    }
+    const issuePanel = event.target.closest?.('[data-req-global-issue]');
+    if (issuePanel) captureIssue(issuePanel);
     if (event.target.dataset.reqScopeText != null) {
-      state.scopeText = event.target.value;
+      state.scopeText = event.target.value; save({ scope: state.scopeText }, false);
       root.querySelector('[data-req-generate]').disabled = !(canGenerate && (state.qualityMode !== 'CHECKED' || state.scopeMode === 'SELECTED') && state.scopeText.trim());
     }
   });
   root.addEventListener('click', event => {
     if (!live()) return;
     const button = event.target.closest('button'); if (!button || button.disabled) return;
-    if (button.dataset.reqStage) { setRequirementsStage(button.dataset.reqStage); const heading = root.querySelector(`[data-req-stage-panel="${button.dataset.reqStage}"] h2`); if (heading) { heading.tabIndex = -1; heading.focus(); } return; }
+    if (button.dataset.reqStage) { setRequirementsStage(button.dataset.reqStage); save({ stage: button.dataset.reqStage }); const heading = root.querySelector(`[data-req-stage-panel="${button.dataset.reqStage}"] h2`); if (heading) { heading.tabIndex = -1; heading.focus(); } return; }
     if (button.dataset.reqAddStep != null && design?.revision_basis?.mode === 'CASE_DESIGN_CORRECTION') {
       const panel = root.querySelector('[data-req-detail]');
       const container = panel.querySelector('.req-steps');
       const order = container.querySelectorAll('[data-correction-step]').length + 1;
-      container.insertAdjacentHTML('beforeend', correctionStepEditor({ order, action: '', expected: '', source_refs: [] }, sources, design));
+      container.insertAdjacentHTML('beforeend', correctionStepEditor({ order, action: '', expected: '', source_refs: [] }, sources, design)); captureCandidate(true);
       return;
     }
     if (button.dataset.reqRemoveStep != null && design?.revision_basis?.mode === 'CASE_DESIGN_CORRECTION') {
@@ -733,10 +923,10 @@ export async function renderRequirements({ project, query, showPage, go, toast, 
       const rows = [...panel.querySelectorAll('[data-correction-step]')];
       if (rows.length < 2) return void toast('至少保留一个步骤。', 'error');
       button.closest('[data-correction-step]').remove();
-      [...panel.querySelectorAll('[data-correction-index]')].forEach((index, position) => { index.textContent = String(position + 1); });
+      [...panel.querySelectorAll('[data-correction-index]')].forEach((index, position) => { index.textContent = String(position + 1); }); captureCandidate(true);
       return;
     }
-    if (button.dataset.reqRemoveSource != null) { state.selectedSources.delete(button.dataset.reqRemoveSource); void refresh(); return; }
+    if (button.dataset.reqRemoveSource != null) { state.selectedSources.delete(button.dataset.reqRemoveSource); saveSources(); void refresh(); return; }
     if (button.dataset.reqGoWorkbench != null) return void go(projectPath(project));
     if (button.dataset.reqGoCases != null) return void go(`${projectPath(project)}/cases`);
     if (button.dataset.reqGoAutomation != null) return void go(`${projectPath(project)}/automation`);
@@ -747,21 +937,23 @@ export async function renderRequirements({ project, query, showPage, go, toast, 
       if (!selectedSources.some(source => ['PRD','MRD'].includes(normalizedKind(source)))) throw new Error('请先选择至少一份 PRD 或 MRD');
       state.batchPlan = { confirmed: false, cancelled: false, qualityMode: state.qualityMode, allowModelText: true, allowModelImages: state.allowImages,
         sourceIds: selectedSources.map(sourceId), items: scopes.map((scope, index) => ({ index: index + 1, scope, status: 'PLANNED' })) };
-      await refresh();
+      savePlan(); await refresh();
     }, false);
-    if (button.dataset.reqStartPlan != null) return void act(button, async () => {
+    if (button.dataset.reqStartPlan != null || button.dataset.reqResumePlan != null) return void act(button, async () => {
       const plan = state.batchPlan;
-      if (!plan || plan.confirmed || plan.items.length < 1 || plan.items.length > 4) throw new Error('REQUIREMENT_SCOPE_PLAN_INVALID');
-      plan.confirmed = true;
-      for (const item of plan.items) {
+      if (!plan || (plan.confirmed && button.dataset.reqResumePlan == null) || plan.items.length < 1 || plan.items.length > 4) throw new Error('REQUIREMENT_SCOPE_PLAN_INVALID');
+      plan.confirmed = true; plan.paused = false; plan.halted = false;
+      savePlan(); await sync.beforeMutation();
+      for (const item of plan.items.filter(item => item.status === 'PLANNED' && !item.designId)) {
         if (!live()) return;
         try {
-          const design = await requirementsApi.createDesign(projectId, { sourceIds: [...plan.sourceIds],
+          const design = await requirementsApi.createDesign(projectId, { sourceIds: [...plan.sourceIds], batch_plan: planData(plan),
             scope: { mode: 'SELECTED', description: item.scope }, qualityMode: plan.qualityMode, allowModelText: plan.allowModelText, allowModelImages: plan.allowModelImages });
           if (!live()) return;
           item.designId = design.design_id; item.status = 'PREPARED';
+          await checkpointPlan();
         } catch (error) {
-          item.status = 'FAILED'; item.error = error?.code || error?.message || 'REQUIREMENT_DESIGN_CREATE_FAILED';
+          item.status = 'FAILED'; item.error = errorCode(error) || 'REQUIREMENT_DESIGN_CREATE_FAILED';
         }
       }
       await advanceBatch();
@@ -776,17 +968,14 @@ export async function renderRequirements({ project, query, showPage, go, toast, 
       const active = plan.items.find(item => item.status === 'RUNNING');
       if (active?.taskId && available(requirementsApi, 'cancelGeneration')) await requirementsApi.cancelGeneration(projectId, active.taskId);
       if (!live()) return;
-      toast('已请求停止当前调用，并取消所有尚未开始的子范围。'); await refresh();
+      savePlan(); toast('已请求停止当前调用，并取消所有尚未开始的子范围。'); await refresh();
     }, false);
-    if (button.dataset.reqResumePlan != null) return void act(button, async () => {
-      state.batchPlan.paused = false;
-      state.batchPlan.halted = false;
-      await advanceBatch();
-    }, false);
-    if (button.dataset.reqType) { state.candidateType = button.dataset.reqType; state.candidateTypeChosen = true; state.candidateId = ''; state.selectedCandidates.clear(); return void refresh(); }
-    if (button.dataset.reqOpenCandidate) { state.candidateId = button.dataset.reqOpenCandidate; return void refresh(); }
-    if (button.dataset.reqEditCandidate != null && activeCandidate) { root.querySelector('[data-req-detail]').innerHTML = candidateDetail(activeCandidate, true, sources, available(requirementsApi, 'editCandidate'), design); root.querySelector('[data-req-current-confirm]').innerHTML = '<small>先保存或取消当前修改，再确认用例。</small>'; if (selected.some(item => item.candidate_id === activeCandidate.candidate_id)) root.querySelector('[data-req-confirm]').disabled = true; return; }
-    if (button.dataset.reqCancelEdit != null) { root.querySelector('[data-req-detail]').innerHTML = candidateDetail(activeCandidate, false, sources, available(requirementsApi, 'editCandidate'), design); root.querySelector('[data-req-current-confirm]').innerHTML = currentConfirmationHtml(); root.querySelector('[data-req-confirm]').disabled = !canConfirm; return; }
+    if (button.dataset.reqType) { state.candidateType = button.dataset.reqType; state.candidateTypeChosen = true; state.candidateId = ''; state.selectedCandidates.clear(); saveCandidates(); saveMeta(); return void refresh(); }
+    if (button.dataset.reqOpenCandidate) { state.candidateId = button.dataset.reqOpenCandidate; saveMeta(); return void refresh(); }
+    if (button.dataset.reqEditCandidate != null && activeCandidate) { root.querySelector('[data-req-detail]').innerHTML = candidateDetail(activeCandidate, true, sources, available(requirementsApi, 'editCandidate'), design); restoreReview(); root.querySelector('[data-req-current-confirm]').innerHTML = '<small>先保存或取消当前修改，再确认用例。</small>'; if (selected.some(item => item.candidate_id === activeCandidate.candidate_id)) root.querySelector('[data-req-confirm]').disabled = true; return; }
+    if (button.dataset.reqCancelEdit != null) {
+      const edits = { ...sync.workspace.legacy.candidate_edits }; delete edits[activeCandidate.candidate_id]; save({ candidate_edits: edits });
+      activeCandidate = activeCandidates.find(item => item.candidate_id === state.candidateId); root.querySelector('[data-req-detail]').innerHTML = candidateDetail(activeCandidate, false, sources, available(requirementsApi, 'editCandidate'), design); restoreReview(); root.querySelector('[data-req-current-confirm]').innerHTML = currentConfirmationHtml(); root.querySelector('[data-req-confirm]').disabled = !canConfirm; return; }
     if (button.dataset.reqReviewGlobal != null) return void act(button, async () => {
       const panel = button.closest('[data-req-global-issue]');
       const reviewer = panel.querySelector('[data-req-global-reviewer]').value.trim();
@@ -818,26 +1007,21 @@ export async function renderRequirements({ project, query, showPage, go, toast, 
         throw new Error('请填写核对人，并为至少一项决定填写依据和关联步骤；部分读取还需明确采用范围');
       }
       const content = candidateContentFromPanel(activeCandidate, panel, design);
+      const submittedReview = sync.workspace.legacy.issue_edits[reviewKey];
       await requirementsApi.editCandidate(projectId, state.designId, activeCandidate.candidate_id, {
         revision: design.revision, ...(content ? { content } : {}), decisions, coverageDecision,
       });
       if (!live()) return;
+      const edits = { ...sync.workspace.legacy.issue_edits };
+      if (submittedReview && JSON.stringify(edits[reviewKey]) === JSON.stringify(submittedReview)) {
+        delete edits[reviewKey]; save({ issue_edits: edits });
+      }
       toast(content ? '当前编辑内容与人工决定已一并保存；请复查新预期及剩余问题。' : '候选核对决定已保存；请复查剩余问题与业务预期。'); await refresh();
     }, false);
     if (button.dataset.reqLocal != null) return void act(button, async () => {
       const kind = root.querySelector('[data-req-kind]').value;
       if (kind === 'IMAGE') throw new Error('请将资料角色改为需求说明、市场/业务需求或通讯协议后选择 Word/Excel。');
-      button.textContent = '请选择原件，正在通过 Python 读取…';
-      try {
-        const result = await requirementsApi.uploadLocal(projectId, { kind,
-          documentVersion: root.querySelector('[data-req-version]').value.trim(), documentStatus: root.querySelector('[data-req-doc-status]').value,
-          replacesSourceId: root.querySelector('[data-req-replaces]').value });
-        if (!live()) return;
-        if (result.supersedes_source_id) state.selectedSources.delete(result.supersedes_source_id);
-        state.selectedSources.add(sourceId(result));
-        Object.assign(state.uploadDraft, { file: null, version: '', replacesSourceId: '' });
-        toast('已通过本机 Python 读取并保存原件及可读快照。'); await refresh();
-      } finally { if (live()) button.textContent = '添加本机 Word/Excel'; }
+      await startRead(); button.disabled = false;
     });
     if (button.dataset.reqUpload != null) return void act(button, async () => {
       const file = root.querySelector('[data-req-file]').files?.[0] || state.uploadDraft.file;
@@ -849,6 +1033,7 @@ export async function renderRequirements({ project, query, showPage, go, toast, 
       if (/\.xls$/i.test(file.name)) throw new Error('暂不支持旧版 .xls 文件，请另存为 .xlsx 后重新上传。');
       if ((kind === 'IMAGE' && !imageFile) || (kind !== 'IMAGE' && !documentFile)) throw new Error(kind === 'IMAGE' ? '原型/截图只接受 PNG/JPEG 文件，请调整资料角色或重新选择兼容文件。' : 'PRD、MRD 和协议只接受 DOCX、XLSX 或 Markdown 文件，请调整资料角色或重新选择兼容文件。');
       const result = await requirementsApi.upload(projectId, { kind, fileName: file.name, body: file,
+        attach_to_workspace: true, epoch: sync.workspace.epoch, request_id: crypto.randomUUID(),
         documentVersion: root.querySelector('[data-req-version]').value.trim(), documentStatus: root.querySelector('[data-req-doc-status]').value,
         replacesSourceId: root.querySelector('[data-req-replaces]').value });
       if (!live()) return;
@@ -857,7 +1042,7 @@ export async function renderRequirements({ project, query, showPage, go, toast, 
           state.selectedSources.add(sourceId(result));
         }
       Object.assign(state.uploadDraft, { file: null, version: '', replacesSourceId: '' });
-      toast('资料快照已保存；读取状态请按返回结果核对。'); await refresh();
+      saveMeta(); toast('资料快照已保存；读取状态请按返回结果核对。'); await refresh();
     });
     if (button.dataset.reqGenerate != null) return void act(button, async () => {
       const scope = { mode: state.scopeMode, description: state.scopeMode === 'SELECTED' ? state.scopeText.trim() : '' };
@@ -865,7 +1050,7 @@ export async function renderRequirements({ project, query, showPage, go, toast, 
         allowModelText: true, allowModelImages: state.allowImages });
       if (!live()) return;
       if (!created?.design_id || !Number.isInteger(created.revision)) throw new Error('REQUIREMENT_DESIGN_RESPONSE_INVALID');
-      state.designId = created.design_id; state.requirementsStage = 'generation';
+      state.designId = created.design_id; state.requirementsStage = 'generation'; save({ stage: 'generation' });
       const task = await requirementsApi.startGeneration(projectId, created.design_id, {
         revision: created.revision, allowModelText: true, allowModelImages: state.allowImages,
       });
@@ -902,7 +1087,7 @@ export async function renderRequirements({ project, query, showPage, go, toast, 
       if (!Array.isArray(confirmedCases) || confirmedCases.length !== toConfirm.length
         || confirmedCases.some(item => !item.case_id || !item.version)) throw new Error('REQUIREMENT_CONFIRM_RESPONSE_INVALID');
       for (const item of toConfirm) state.selectedCandidates.delete(item.candidate_id);
-      state.requirementsStage = 'review'; state.confirmedForAutomation = true; toast(`已确认 ${confirmedCases.length} 条${state.candidateType === 'UI' ? '前端' : '后端'}用例。下一步可进入后端协议绑定与自动化计划；执行仍需单独审阅。`); await refresh();
+      saveCandidates(); save({ stage: 'review' }); state.requirementsStage = 'review'; state.confirmedForAutomation = true; toast(`已确认 ${confirmedCases.length} 条${state.candidateType === 'UI' ? '前端' : '后端'}用例。下一步可进入后端协议绑定与自动化计划；执行仍需单独审阅。`); await refresh();
       if (!viewCurrent()) return;
       document.querySelector(`[data-req-root][data-req-project="${projectId}"] [data-req-candidates] [data-req-go-automation]`)?.focus();
     });
@@ -1094,7 +1279,7 @@ export async function renderBindings({ project, query, showPage, go, toast, requ
     try { await operation(); } catch (error) {
       if (!live()) return;
       toast(errorMessage(error), 'error'); button.disabled = false;
-      if (['BINDING_CONFIRM_BLOCKED','BINDING_CASE_VERSION_MISMATCH'].includes(error?.code || error?.message)) {
+      if (['BINDING_CONFIRM_BLOCKED','BINDING_CASE_VERSION_MISMATCH'].includes(errorCode(error))) {
         const targetOrder = missing[0] || steps[0]?.order;
         const target = root.querySelector(`[data-bind-step="${targetOrder}"]`);
         if (target) { root.querySelectorAll('[data-bind-step][open]').forEach(item => { if (item !== target) item.open = false; }); target.open = true; state.bindingStepOrder = Number(targetOrder); target.scrollIntoView?.({ block: 'center' }); }
@@ -1172,7 +1357,7 @@ export async function renderBindings({ project, query, showPage, go, toast, requ
       const designId = result?.design_id || result?.design?.design_id;
       if (!designId) throw new Error('BINDING_REVISION_RESPONSE_INVALID');
       toast('已创建待审业务修订候选；请核对原预期与冲突依据。');
-      go(`${projectPath(project)}/requirements?design=${encodeURIComponent(designId)}`);
+      go(`${projectPath(project)}/requirements?view=legacy&design=${encodeURIComponent(designId)}`);
     });
     if (button.dataset.bindLocal != null) return void run(button, async () => {
       button.textContent = '请选择原件，正在通过 Python 读取…';

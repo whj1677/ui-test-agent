@@ -1,5 +1,10 @@
+import { errorCode, renderErrorBox } from './error-messages.js';
 import { api } from './api.js';
 import { esc, bindModalFocus } from './workflow.js';
+
+export function codegateCaseBadge(caseId, script = false) {
+  return `<span class="cg-case" data-cg-case="${esc(caseId)}" ${script ? 'data-cg-script' : ''} hidden></span>`;
+}
 
 export function pendingReviewItems(project, ids = null) {
   const selected = ids ? new Set(ids) : null;
@@ -62,7 +67,7 @@ export async function openCaseContentReview({ project, ids, onConfirmed, onError
   const reviewer = '';
   if (!isCurrent()) return;
   const root = document.querySelector('#modal-root');
-  root.innerHTML = `<div class="modal-backdrop"><section class="modal case-review-dialog" role="dialog" aria-modal="true" aria-label="批量核对用例正文"><header><h2>批量核对用例正文</h2><button class="icon-button" data-review-close aria-label="关闭">×</button></header><div class="modal-body"><p>所选 ${items.length} 条 · 可确认 ${review.length} 条${blocked.length ? ` · ${blocked.length} 条需先补充` : ''}。确认后可返回工作台批量生成脚本。</p>${items.length - blocked.length > 200 ? '<p class="notice warning">单次核对前 200 条，其余保持待确认。</p>' : ''}${blocked.map(item => `<p class="notice warning">${esc(item.content.external_id)}：${esc(item.issue)} · <a data-nav href="#/projects/${project.project_id}/cases/${item.case_id}?tab=content">编辑用例</a></p>`).join('')}<div class="case-review-list">${review.map(item => `<details><summary>${esc(item.content.external_id)} · ${esc(item.content.title)} · v${item.case_version}</summary><p><strong>前置条件：</strong>${esc(item.content.preconditions || '无')}</p><p><strong>测试数据：</strong>${esc(item.content.test_data || '无')}</p><ol>${item.content.steps.map(step => `<li><strong>操作：</strong>${esc(step.action)}<br><strong>预期：</strong>${esc(step.expected)}</li>`).join('')}</ol></details>`).join('')}</div><label class="field"><span>核对人（必填）</span><input data-review-person maxlength="100" required aria-required="true" aria-describedby="case-review-submit-help" value="${esc(reviewer)}"></label><label class="backend-check"><input type="checkbox" data-review-ack aria-describedby="case-review-submit-help"> 我已核对本次 ${review.length} 条用例的步骤与预期，确认作为测试依据。</label><p class="muted" id="case-review-submit-help" data-review-submit-help role="status" aria-live="polite" aria-atomic="true"></p><p class="muted">确认仅更新内容状态并保留旧版本，不生成脚本、不运行测试。</p><p role="alert" data-review-error></p></div><footer><button class="button" data-review-close>取消</button><button class="button primary" data-review-submit disabled aria-describedby="case-review-submit-help">确认 ${review.length} 条用例</button></footer></section></div>`;
+  root.innerHTML = `<div class="modal-backdrop"><section class="modal case-review-dialog" role="dialog" aria-modal="true" aria-label="批量核对用例正文"><header><h2>批量核对用例正文</h2><button class="icon-button" data-review-close aria-label="关闭">×</button></header><div class="modal-body"><p>所选 ${items.length} 条 · 可确认 ${review.length} 条${blocked.length ? ` · ${blocked.length} 条需先补充` : ''}。确认后可返回工作台批量生成脚本。</p>${items.length - blocked.length > 200 ? '<p class="notice warning">单次核对前 200 条，其余保持待确认。</p>' : ''}${blocked.map(item => `<p class="notice warning">${esc(item.content.external_id)}：${esc(item.issue)} · <a data-nav href="#/projects/${project.project_id}/cases/${item.case_id}?tab=content">编辑用例</a></p>`).join('')}<div class="case-review-list">${review.map(item => `<details><summary>${esc(item.content.external_id)} · ${esc(item.content.title)} · v${item.case_version}</summary><p><strong>前置条件：</strong>${esc(item.content.preconditions || '无')}</p><p><strong>测试数据：</strong>${esc(item.content.test_data || '无')}</p><ol>${item.content.steps.map(step => `<li><strong>操作：</strong>${esc(step.action)}<br><strong>预期：</strong>${esc(step.expected)}</li>`).join('')}</ol></details>`).join('')}</div><label class="field"><span>核对人（必填）</span><input data-review-person maxlength="100" required aria-required="true" aria-describedby="case-review-submit-help" value="${esc(reviewer)}"></label><label class="backend-check"><input type="checkbox" data-review-ack aria-describedby="case-review-submit-help"> 我已核对本次 ${review.length} 条用例的步骤与预期，确认作为测试依据。</label><p class="muted" id="case-review-submit-help" data-review-submit-help role="status" aria-live="polite" aria-atomic="true"></p><p class="muted">确认仅更新内容状态并保留旧版本，不生成脚本、不运行测试。</p><div role="alert" data-review-error></div></div><footer><button class="button" data-review-close>取消</button><button class="button primary" data-review-submit disabled aria-describedby="case-review-submit-help">确认 ${review.length} 条用例</button></footer></section></div>`;
   const dialog = root.firstElementChild, find = selector => dialog.querySelector(selector);
   let sending = false, closed = false, unknown = false, reviewerTouched = false;
   const dispose = (restoreFocus = true) => { closed = true; window.removeEventListener('hashchange', navigated); focus.dispose({ restoreFocus }); dialog.remove(); };
@@ -110,12 +115,12 @@ export async function openCaseContentReview({ project, ids, onConfirmed, onError
       confirmed = live();
       if (confirmed) unresolvedProjects.delete(project.project_id);
     } catch (error) {
-      const code = error.code || error.message;
+      const code = errorCode(error);
       // Only these documented validation errors prove no case was changed.
       const rejected = error.status >= 400 && error.status < 500 && Object.hasOwn(errors, code);
       if (rejected) unresolvedProjects.delete(project.project_id);
       else unknown = true;
-      if (live()) find('[data-review-error]').textContent = rejected ? errors[code] : unknownMessage;
+      if (live()) renderErrorBox(find('[data-review-error]'), error, { message: rejected ? errors[code] : unknownMessage });
     } finally {
       sending = false; if (live()) { dialog.querySelectorAll('input,button').forEach(control => control.disabled = false); update(); focus.ensureFocus(); }
     }

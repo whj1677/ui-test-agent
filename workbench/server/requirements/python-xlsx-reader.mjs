@@ -45,16 +45,16 @@ export async function readPythonXlsx(body,{signal,environment=process.env,timeou
   let executable;
   try{executable=pythonPath||await resolveDocxPython({environment});}catch{fail('XLSX_PYTHON_RUNTIME_MISSING');}
   return new Promise((resolve,reject)=>{
-    let child,settled=false,stopping='',total=0,killTimer;const chunks=[];
-    const finish=(error,result)=>{if(settled)return;settled=true;clearTimeout(timer);clearTimeout(killTimer);signal?.removeEventListener('abort',abort);error?reject(error):resolve(result);};
-    const stop=code=>{if(settled||stopping)return;stopping=code;if(!child)return finish(Error(code));try{child.kill();}catch{return finish(Error('XLSX_CHILD_STOP_FAILED'));}killTimer=setTimeout(()=>finish(Error('XLSX_CHILD_STOP_FAILED')),3000);};
+    let child,settled=false,stopping='',total=0;const chunks=[];
+    const finish=(error,result)=>{if(settled)return;settled=true;clearTimeout(timer);signal?.removeEventListener('abort',abort);error?reject(error):resolve(result);};
+    const stop=code=>{if(settled||stopping)return;stopping=code;if(!child)return finish(Error(code));child.kill();};
     const abort=()=>stop('XLSX_READ_CANCELLED');
     const timer=setTimeout(()=>stop('XLSX_READ_TIMEOUT'),timeoutMs);
     signal?.addEventListener('abort',abort,{once:true});
     if(signal?.aborted){abort();return;}
     try{child=spawnImpl(executable,['-I','-B',worker],{windowsHide:true,stdio:['pipe','pipe','ignore'],env:safeEnv(environment)});}
     catch{return finish(Error('XLSX_PYTHON_RUNTIME_MISSING'));}
-    child.on('error',()=>finish(Error(stopping||'XLSX_PYTHON_RUNTIME_MISSING')));
+    child.on('error',()=>{if(!stopping)finish(Error('XLSX_PYTHON_RUNTIME_MISSING'));});
     child.stdout.on('data',chunk=>{total+=chunk.length;if(total>MAX_OUTPUT)return stop('XLSX_OUTPUT_LIMIT');chunks.push(chunk);});
     child.stdin.on('error',()=>{});
     child.on('close',code=>{

@@ -1,0 +1,254 @@
+{
+  "schema": "ai-engineering-context/requirement-source-v1",
+  "req_id": "REQ-0043",
+  "title": "AI用例助手迁移至原生DSH与统一轻量增量升级",
+  "metadata": {
+    "requirement_status": "已完成实现与正式4322验收（待用户人工确认与提交）",
+    "governance_level": "G2",
+    "version": 2,
+    "last_updated": "2026-11-30"
+  },
+  "original_input": "用户安装好后在使用AI助手的时候报错 CASE_ASSISTANT_DSH_FAILED，他别的功能是正常的，看看怎么修复最好不重新打包；随后用户确认：把AI用例助手改成原生的DSH，保留现有页面交互与全部功能不变，保持5工具只读隔离边界，仅迁移AI用例助手不动旧harness-probe，并与接手的REQ-0042（单项目单实例工作台与本机读取状态继承）及python-local-snapshot修复合并打包为面向桌面安装包版本（0.1.1-native.20261118.assistant-transfer）的同一份轻量增量升级补丁包。",
+  "user_requirements": [
+    {
+      "id": "UN-0043-01",
+      "status": "已确认",
+      "goal": "将 AI 用例助手底层执行引擎从旧版 harness-probe（@deepseek-ai/dsh@0.1.6-alpha.2）迁移至内置原生 DSH（@deepseek-ai/dsh@0.2.0-rc.2），补齐结构化失败诊断，并与 REQ-0042 统一产出面向 0.1.1-native.20261118.assistant-transfer 的免重打包轻量增量升级补丁包。",
+      "constraints": "前端交互与历史对话/草稿完全兼容；严格维持仅 5 个用例助手 MCP 工具的只读隔离边界；不引入新 npm 依赖；不动 harness-probe 及其他历史模块；遵循正式 4322 单入口规则；不自动 commit/push。",
+      "success_criteria": "正式 4322 工作台通过原生 DSH 0.2.0-rc.2 运行 AI 用例助手且仅暴露精确 5 个受控工具；报错能展示脱敏中文诊断明细；增量补丁包在 0.1.1-native.20261118.assistant-transfer 克隆目录完成升级、verify-portable 校验与回退全通过。"
+    }
+  ],
+  "confirmed_facts": [
+    "桌面安装包 UITestAgent-Setup.exe（2026-11-18）对应已安装版本 0.1.1-native.20261118.assistant-transfer，包内已自带 workbench/native/node_modules/@deepseek-ai/dsh@0.2.0-rc.2（含 dsh-base、dsh-headless、dsh-mcp-client、dsh-llm-deepseek-api-key、@img/sharp-win32-x64）。",
+    "0.2.0-rc.2 实测需同步禁用 command-goal（总计 42 个非助手插件）且 session format v4 要求自定义 notice source 使用 producer-owned kind（plugin:workbench-case-assistant-guard），已落地并通过全部离线与实模验证。",
+    "旧增量升级器 String.replace 对 mcp-session.mjs 中的字面量 $' 存在特殊替换陷阱，已修复为函数回调 () => after，并在 0.1.1-native.20261118.assistant-transfer 真实克隆目录验证升级、幂等重跑、verify-portable 与回退全通过。",
+    "正式 4322 工作台在受控重启后已用 1 轮已授权真实 DeepSeek 模型请求跑通原生 DSH 0.2.0-rc.2 多模态（Markdown + PNG）生成、草稿保存、转入用例库、Excel 导出及每轮隔离 DSH_HOME 清理。"
+  ],
+  "inferences_and_open_questions": [
+    "增量补丁包已在本机基于 0.1.1-native.20261118.assistant-transfer 完整克隆目录演练通过；在终端客户机器实际双击运行 升级测试工作台.exe 待交付后由客户侧确认。"
+  ],
+  "development_requirements": [
+    {
+      "id": "DR-0043-01",
+      "status": "已实现",
+      "requirement": "AI 用例助手切换为受管原生 DSH 0.2.0-rc.2 每轮独立 headless 子进程，使用独立每轮 DSH_HOME、stdin 传入提示词、省略 OpenAI 风格 DEEPSEEK_BASE_URL，并在 finally 块清理每轮目录（Windows 先清 0o400 只读属性）。",
+      "acceptance_criteria": "不依赖旧 harness-probe 二进制或 %LOCALAPPDATA%\\ui-test-agent\\runtime\\dsh\\profiles\\headless；服务启动解耦 WORKBENCH_HARNESS_PATCH；每轮结束后临时 DSH_HOME 清理干净。",
+      "constraints": "保持现有前端 API、历史对话存储、草稿编辑、转入用例库、Excel 导出及 json-recovery 逻辑兼容；不动 harness-probe/。"
+    },
+    {
+      "id": "DR-0043-02",
+      "status": "已实现",
+      "requirement": "在 0.2.0-rc.2 overlay、guard 插件与配置校验中实现强依赖 fail-closed 的 5 工具只读隔离，禁用 spill-policy/spill-local 防止大资料被截断，并适配 0.2.0-rc.2 session format v4 的 notice source 与 command-goal 禁用。",
+      "acceptance_criteria": "42 个非助手插件（含 plan-mode、mcp-resources、tool-jobs、spill-policy、spill-local、command-goal、shell/fs/web/subagent/workflow/telemetry/session-log-deepseek 等）全部禁用；headless-runner 强依赖 workbenchCaseAssistantGuard；agent/created 验证可见工具恰好为精确 5 个 MCP 工具；独立原生配置校验覆盖包名、禁配项、guard URL 与 inject。",
+      "constraints": "保留 attachment-local 保障 read_image 图片能力；保留旧 assertControlledDshConfig 不影响其他模块。"
+    },
+    {
+      "id": "DR-0043-03",
+      "status": "已实现",
+      "requirement": "补齐 AI 用例助手结构化诊断证据与 UI 查看原因脱敏中文说明，消除 CASE_ASSISTANT_DSH_FAILED 黑盒。",
+      "acceptance_criteria": "dsh-client 本地解析 0.2.0-rc.2 全部 provider_error（含 QUOTA、CONTEXT_WINDOW_EXCEEDED、INVALID_REQUEST、MISSING_CREDENTIAL、HTTP_4xx/5xx）与 probe/run 阶段白名单 OS spawn_error_code，写入 generation.failed 诊断日志及 turn.execution.process；UI 查看原因按脱敏字段展示明确中文原因。",
+      "constraints": "严禁落盘或展示 API Key、原始 stderr 或完整提示词。"
+    },
+    {
+      "id": "DR-0043-04",
+      "status": "已实现",
+      "requirement": "泛化轻量增量升级器与打包脚本，生成面向 0.1.1-native.20261118.assistant-transfer 的统一增量补丁包（合并 REQ-0043 与 REQ-0042 共 27 个文件改动，含字面量替换、原子 journal 落盘与中断回滚恢复）。",
+      "acceptance_criteria": "修复 String.replace 对 $' 等特殊字符的破坏；saveJournal 采用同目录临时文件+原子 rename；回滚兼容 PREPARED 与 COMMITTED 中断日志并清理过期锁；升级前置检查 4322 已停止、原生 DSH 0.2.0-rc.2 存在、精确 before_sha256 匹配；升级与回退后 verify-portable.mjs 均通过且版本串 <= 80 字符。",
+      "constraints": "不引入新 npm 依赖；不向安装根目录残留未登记文件；完整保留用户项目数据、配置与密钥；保留旧 office-docx-read-v1 兼容。"
+    }
+  ],
+  "design_decisions": [
+    {
+      "id": "DD-0043-01",
+      "dr_ids": ["DR-0043-01"],
+      "status": "已落地",
+      "summary": "采用方案 A：每轮独立受管 0.2.0-rc.2 headless 子进程 + 独立每轮 DSH_HOME + stdin 传提示词",
+      "rationale": "天然隔离每轮一次性 127.0.0.1 MCP 端点、彻底消除旧 profiles/headless junction 故障，且 100% 沿用现有会话存储与前端交互。"
+    },
+    {
+      "id": "DD-0043-02",
+      "dr_ids": ["DR-0043-02"],
+      "status": "已落地",
+      "summary": "headless-runner 强依赖 workbenchCaseAssistantGuard + 禁用 42 个非助手及 spill 插件 + 原生配置校验器 + session v4 notice source 适配",
+      "rationale": "防止 0.2.0-rc.2 静默跳过失效 guard、杜绝 plan-mode/mcp-resources/tool-jobs/command-goal 额外工具或启动告警，并避免 spill-policy 截断大文档 JSON。"
+    },
+    {
+      "id": "DD-0043-03",
+      "dr_ids": ["DR-0043-03"],
+      "status": "已落地",
+      "summary": "在 dsh-client 本地分类 0.2.0-rc.2 错误码与 lifecycle OS 错误码，并由前端查看原因格式化中文提示",
+      "rationale": "在不修改 harness-probe/ 的前提下补齐 QUOTA/CONTEXT_WINDOW_EXCEEDED/INVALID_REQUEST/spawn 错误可见性，同时严守脱敏边界。"
+    },
+    {
+      "id": "DD-0043-04",
+      "dr_ids": ["DR-0043-04"],
+      "status": "已落地",
+      "summary": "统一增量补丁包（workspace-native-assistant-v1，版本后缀 +native-ca.1，覆盖 27 文件）合并 REQ-0043 + REQ-0042，采用字面量字节替换与原子 journal 回滚",
+      "rationale": "单次约 378 KB 补丁即可让已安装 20261118.assistant-transfer 用户同时获得原生 DSH 助手与单项目单实例工作台，避免 500MB 重打包并修复 $' 损坏和中断恢复缺陷。"
+    }
+  ],
+  "interfaces_and_data_flow": [
+    "workbench/server/index.mjs: 安全解析 nativeDshPackage(paths.repoRoot)，显式向 createCaseAssistantClient 注入 binary、nativeVersion、provider='deepseek-official'、model='deepseek-flash'、enabled、homeRoot 与 modelCredentialProvider。",
+    "workbench/server/case-assistant/dsh-client.mjs: --dump-config 原生隔离校验 -> 启动临时 loopback MCP（GET/DELETE 返回 405） -> --profile headless --patch <yml> --json - (stdin) -> 结构化 processEvidence 诊断落盘 -> finally 递归清 0o400 只读属性并删除每轮 DSH_HOME。",
+    "workbench/scripts/incremental-upgrade.mjs & package-workspace-upgrade.py: 支持 workspace-native-assistant-v1 升级包生成、前置校验、原子替换、manifest/release 同步更新、PREPARED/COMMITTED 安全回滚，产出 artifacts/UITestAgent-Patch-NativeCaseAssistant.zip。"
+  ],
+  "module_document_impact": [
+    "仅影响用例助手执行引擎、配置隔离校验、前端错误提示与增量升级工具；harness-probe/ 0 改动，历史数据格式零破坏。"
+  ],
+  "risks_and_rollback": [
+    "风险 1：0.2.0-rc.2 附件目录文件带 0o400 只读属性导致 Windows 删除每轮 DSH_HOME 报 EPERM -> 已在 finally 清理前递归清只读属性，并在正式 4322 实测残留目录数 0。",
+    "风险 2：增量升级补丁仅适配 0.1.1-native.20261118.assistant-transfer 精确基线 -> 升级前强校验版本与 27 文件 SHA-256，且支持运行中 4322 保护及一键回退至原始字节与清单。"
+  ],
+  "tasks": [
+    {
+      "id": "TK-0043-01",
+      "dr_ids": ["DR-0043-01", "DR-0043-02"],
+      "dd_ids": ["DD-0043-01", "DD-0043-02"],
+      "status": "已完成",
+      "task": "实现原生 DSH 0.2.0-rc.2 用例助手 overlay（42 禁用项）、guard 强依赖、MCP 405 处理、json-recovery v4 适配、原生配置隔离校验、独立每轮 DSH_HOME 与 index.mjs 启动解耦。",
+      "verification_ids": ["VT-0043-01", "VT-0043-02"]
+    },
+    {
+      "id": "TK-0043-02",
+      "dr_ids": ["DR-0043-03"],
+      "dd_ids": ["DD-0043-03"],
+      "status": "已完成",
+      "task": "补齐 dsh-client 本地 0.2.0-rc.2 错误码与 lifecycle OS 错误码诊断采集，并在 case-assistant.js 展示脱敏中文失败原因。",
+      "verification_ids": ["VT-0043-01", "VT-0043-04"]
+    },
+    {
+      "id": "TK-0043-03",
+      "dr_ids": ["DR-0043-04"],
+      "dd_ids": ["DD-0043-04"],
+      "status": "已完成",
+      "task": "升级 incremental-upgrade.mjs（字面量替换、原子 saveJournal、PREPARED/COMMITTED 中断回滚、workspace-native-assistant-v1 支持）、upgrade-bootstrap.cs 与 package-workspace-upgrade.py，在合入 REQ-0042 后生成并演练面向 20261118.assistant-transfer 的统一轻量增量补丁包。",
+      "verification_ids": ["VT-0043-03"]
+    }
+  ],
+  "verification_items": [
+    {
+      "id": "VT-0043-01",
+      "dr_ids": ["DR-0043-01", "DR-0043-02", "DR-0043-03"],
+      "confirmation_status": "用户已确认计划",
+      "execution_status": "已通过",
+      "item": "用例助手原生 DSH 0.2.0-rc.2 单测与集成测试（配置组合与 dump-config 校验、guard 强依赖与精确 5 工具白名单、spill 禁用大输出不截断、stdin 传参、每轮 DSH_HOME 含只读文件清理、json-recovery 兼容、QUOTA/AUTH/spawn 诊断采集与脱敏 UI 文案）。",
+      "evidence_standard": "真实 node --test 命令、退出码 0、通过数与失败数。",
+      "current_evidence": "node --test workbench/tests/case-assistant-*.test.mjs workbench/tests/dsh-skill-isolation.test.mjs（7 文件 117/117 通过，0 失败，0 跳过）。"
+    },
+    {
+      "id": "VT-0043-02",
+      "dr_ids": ["DR-0043-01", "DR-0043-02"],
+      "confirmation_status": "用户已确认计划",
+      "execution_status": "已通过",
+      "item": "既有旧 harness 隔离与回归测试（dsh-skill-isolation.test.mjs、case-assistant-manager/output/source-support/view 等），确认不动 harness-probe 且历史对话/草稿/旧建例链路无回归。",
+      "evidence_standard": "真实 node --test 命令、退出码 0 与通过统计。",
+      "current_evidence": "dsh-skill-isolation.test.mjs 与全部 case-assistant/requirements 回归通过（117/117 及合并后 283/283 后端 + 272/272 前后端），git status 确认 harness-probe/ 0 改动。"
+    },
+    {
+      "id": "VT-0043-03",
+      "dr_ids": ["DR-0043-04"],
+      "confirmation_status": "用户已确认计划",
+      "execution_status": "已通过",
+      "item": "统一轻量增量补丁包单测与临时克隆目录端到端演练（从 0.1.1-native.20261118.assistant-transfer 克隆目录执行：升级检查 -> 应用升级 -> verify-portable.mjs 通过 -> 模拟 PREPARED 中断回滚恢复 -> 正常回退 -> verify-portable.mjs 通过，验证 $' 字符零损坏与原数据保留）。",
+      "evidence_standard": "真实命令、退出码 0、补丁 ZIP 路径与体积、verify-portable JSON 输出。",
+      "current_evidence": "node --test workbench/tests/incremental-upgrade.test.mjs（13/13 通过，含旧 office-docx-read-v1 7 项与新 PREPARED/COMMITTED/stale-lock/literal-$' 6 项）。产出 artifacts/UITestAgent-Patch-NativeCaseAssistant.zip（386,908 字节，SHA-256 ec6ba039c9569681d575a52b4b1cfd0e4c94d848f9004450f069f38e4b4049bf）。在 0.1.1-native.20261118.assistant-transfer 完整克隆目录演练全通过：运行中拦截 UPGRADE_WORKBENCH_RUNNING -> check READY_TO_UPGRADE (27 files) -> UPGRADED (+native-ca.1) -> mcp-session.mjs 字面量 $' 完好 -> verify-portable 通过（54,673 文件） -> 幂等重跑 ALREADY_CURRENT -> ROLLED_BACK (27 files) -> verify-portable 恢复原始 54,671 文件与原 source_sha256。"
+    },
+    {
+      "id": "VT-0043-04",
+      "dr_ids": ["DR-0043-01", "DR-0043-02", "DR-0043-03"],
+      "confirmation_status": "用户已确认计划",
+      "execution_status": "已通过",
+      "item": "正式工作台 http://127.0.0.1:4322/workspace/ 重启加载与端到端实测（含原生 DSH 用例助手可用态、隔离启动与真实发送/图片读取、草稿编辑、转入用例库、Excel 导出及与 REQ-0042 合并后的全流程回归）。",
+      "evidence_standard": "正式 4322 /api/health 状态、真实模型轮次记录与真浏览器交互验证记录，保留原 fresh25-b 数据与配置。",
+      "current_evidence": "正式 4322 受控重启为 service-d2e16e94-ee78-44de-b957-b8467460e20b（原 fresh25-b 数据根指纹不变，case_assistant/native_dsh 均 available）。在隔离项目 project-8db5b788-64dc-4a10-be87-667e0c771a85 执行 1 轮已授权真实 DeepSeek 对话（turn-3d3265ac-6fde-4799-bea0-57b49755e1c3）：status=COMPLETED、engine=dsh-native、native_dsh_version=0.2.0-rc.2、耗时 46.6s、exit_code=0、context_read=true、source_segments_read=2、images_read=1（order-approval-ui.png）、生成 2 条 UI/BACKEND 用例；草稿保存（rev 0->1）、转入项目用例库（case-43a98c9d-...）、UI/BACKEND Excel 导出（10,625B / 10,498B 有效 xlsx）及每轮 DSH_HOME 清理（0 残留）全通过。"
+    }
+  ],
+  "verification_environment": {
+    "working_directory": "d:\\01_项目\\ui-test-agent",
+    "commands": [
+      "node --test workbench/tests/case-assistant-*.test.mjs workbench/tests/dsh-skill-isolation.test.mjs（117/117）",
+      "node --test workbench/tests/incremental-upgrade.test.mjs（13/13）",
+      "python workbench/scripts/package-workspace-upgrade.py --baseline \"C:\\Users\\demo-user\\AppData\\Local\\UITestAgent\\program\" --output artifacts/UITestAgent-Patch-NativeCaseAssistant.zip",
+      "临时克隆目录升级/verify-portable/幂等/回退演练",
+      "正式 4322 受控重启 + 1 轮真实原生 DSH 多模态对话 + 真浏览器 UI 验收"
+    ],
+    "environment": [
+      "Windows x64, Node.js >= 22, 内置 @deepseek-ai/dsh@0.2.0-rc.2, 正式入口 http://127.0.0.1:4322/workspace/（实例 service-d2e16e94-ee78-44de-b957-b8467460e20b）"
+    ],
+    "conclusion": [
+      "全部 4 项验证（VT-0043-01 至 VT-0043-04）已执行并通过；统一轻量增量补丁包 artifacts/UITestAgent-Patch-NativeCaseAssistant.zip（386,908 字节）已构建并完成真实克隆演练。当前按 AGENTS.md 保留本地未提交状态，待用户确认。"
+    ]
+  },
+  "trace_current": [
+    {
+      "un_id": "UN-0043-01",
+      "dr_id": "DR-0043-01",
+      "dd_id": "DD-0043-01",
+      "tk_id": "TK-0043-01",
+      "vt_id": "VT-0043-01",
+      "status": "已通过"
+    },
+    {
+      "un_id": "UN-0043-01",
+      "dr_id": "DR-0043-02",
+      "dd_id": "DD-0043-02",
+      "tk_id": "TK-0043-01",
+      "vt_id": "VT-0043-02",
+      "status": "已通过"
+    },
+    {
+      "un_id": "UN-0043-01",
+      "dr_id": "DR-0043-03",
+      "dd_id": "DD-0043-03",
+      "tk_id": "TK-0043-02",
+      "vt_id": "VT-0043-04",
+      "status": "已通过"
+    },
+    {
+      "un_id": "UN-0043-01",
+      "dr_id": "DR-0043-04",
+      "dd_id": "DD-0043-04",
+      "tk_id": "TK-0043-03",
+      "vt_id": "VT-0043-03",
+      "status": "已通过"
+    }
+  ],
+  "trace_history": [
+    {
+      "version": 1,
+      "link": "无",
+      "status": "待实现",
+      "notes": "新建需求包并完成双模型方案评审"
+    },
+    {
+      "version": 2,
+      "link": "artifacts/UITestAgent-Patch-NativeCaseAssistant.zip",
+      "status": "已通过",
+      "notes": "完成原生 DSH 0.2.0-rc.2 用例助手迁移、诊断补齐、117+13 单测回归、387 KB 统一补丁包构建与真实克隆演练、以及正式 4322 真实多模态模型闭环验收"
+    }
+  ],
+  "open_questions": [
+    "无阻塞项；待用户在目标安装机验证 升级测试工作台.exe 实装体验，以及确认是否执行本地 git commit。"
+  ],
+  "prohibited_implementation": [
+    "不修改 harness-probe/；不触碰用户真实 %LOCALAPPDATA%\\UITestAgent 安装目录与真实项目 project-79a0af46；不自动 commit/push。"
+  ],
+  "changes": [
+    {
+      "date": "2026-11-30",
+      "version": 1,
+      "type": "新建",
+      "description": "创建 REQ-0043，收口原生 DSH 0.2.0-rc.2 用例助手迁移与统一轻量增量升级方案（第 2 轮双模型评审通过）。",
+      "impact": "AI 用例助手执行链路、诊断、配置校验与轻量增量升级包",
+      "confirmed_by": "方案方向已确认"
+    },
+    {
+      "date": "2026-11-30",
+      "version": 2,
+      "type": "实现与验收",
+      "description": "完成 AI 用例助手原生 DSH 0.2.0-rc.2 迁移与诊断补齐、统一增量升级补丁包构建及真实克隆演练、正式 4322 真实模型闭环验收。",
+      "impact": "workbench/server/case-assistant、skills/config-isolation、web-v2/case-assistant、scripts/incremental-upgrade 与 artifacts/UITestAgent-Patch-NativeCaseAssistant.zip",
+      "confirmed_by": "自动化测试 + 克隆演练 + 正式 4322 真实模型验收通过，待用户人工确认"
+    }
+  ]
+}

@@ -3,12 +3,10 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { writeAtomicJson } from './atomic-json.mjs';
 import { scriptEnvironments } from './build/user-workflow.mjs';
+import { invalidateCatalog, uiEnvironmentIdentity } from './project-target-access.mjs';
 
 const schema = 'workbench/project-environment-v1';
 const fail = code => { throw Error(code); };
-const canonical = value => Array.isArray(value) ? value.map(canonical) : value && typeof value === 'object'
-  ? Object.fromEntries(Object.keys(value).sort().map(key => [key, canonical(value[key])])) : value;
-const digest = value => createHash('sha256').update(JSON.stringify(canonical(value))).digest('hex');
 const validId = value => value === null || typeof value === 'string' && /^[\w-]{1,150}$/.test(value);
 
 // The binding is separate from immutable target, case, plan and run records.
@@ -38,8 +36,8 @@ export class ProjectEnvironments {
     return data;
   }
   async init() { await this.read(); }
-  async binding(projectId) {
-    if (!await this.caseStore.getProject(projectId)) fail('CASE_PROJECT_NOT_FOUND');
+  async binding(projectId, project) {
+    if (!(project ?? await this.caseStore.getProject(projectId))) fail('CASE_PROJECT_NOT_FOUND');
     return (await this.read()).revisions.filter(row => row.project_id === projectId).at(-1) ||
       { project_id: projectId, revision: 0, ui_environment_id: null, backend_environment_id: null, ui_identity: null, backend_identity: null };
   }
@@ -47,14 +45,7 @@ export class ProjectEnvironments {
     if (kind === 'ui') {
       const environment = this.buildManager.developmentEnvironments.find(item => item.id === id && (!item.user_registered_target || item.project_id === projectId));
       if (!environment) fail('PROJECT_ENVIRONMENT_TARGET_INVALID');
-      const trial = this.buildManager.candidateTrialEnvironments.find(item => item.id === id);
-      const auth = environment.auth_requirement ? this.buildManager.authSessions.environment({ project_id: projectId, ...environment.auth_requirement }) : null;
-      return { environment_id: id, configuration_sha256: digest({
-        normal_url: environment.normal_url || null, fault_url: environment.fault_url || null, semantic_url: environment.semantic_url || null,
-        validation_mode: environment.validation_mode || 'paired', target_scope: environment.target_scope || null,
-        configuration_sha256: environment.configuration_sha256 || null, auth_requirement: environment.auth_requirement || null,
-        auth, trial: trial?.configurationIdentity || null,
-      }) };
+      return uiEnvironmentIdentity(this.buildManager, projectId, environment);
     }
     if (kind !== 'backend') fail('PROJECT_ENVIRONMENT_KIND_INVALID');
     const environment = await this.backendManager.get(projectId, id);
@@ -63,9 +54,9 @@ export class ProjectEnvironments {
         createHash('sha256').update(JSON.stringify(facts)).digest('hex') !== configuration_sha256) fail('PROJECT_ENVIRONMENT_TARGET_INVALID');
     return { environment_id: id, configuration_sha256 };
   }
-  async assert(projectId, kind, environmentId) {
+  async assert(projectId, kind, environmentId, project) {
     if (this.changing) fail('PROJECT_ENVIRONMENT_BUSY');
-    const binding = await this.binding(projectId), id = binding[`${kind}_environment_id`];
+    const binding = await this.binding(projectId, project), id = binding[`${kind}_environment_id`];
     if (!id) fail('PROJECT_ENVIRONMENT_NOT_CONFIGURED');
     if (environmentId !== id) fail('PROJECT_ENVIRONMENT_MISMATCH');
     let current;
@@ -75,8 +66,8 @@ export class ProjectEnvironments {
     if (current.configuration_sha256 !== binding[`${kind}_identity`]?.configuration_sha256) fail('PROJECT_ENVIRONMENT_CONFIGURATION_CHANGED');
     return binding;
   }
-  async assertTask(task, projectId = task?.source?.project_id, environmentId = task?.environment_ref?.environment_id) {
-    const binding = await this.assert(projectId, 'ui', environmentId);
+  async assertTask(task, projectId = task?.source?.project_id, environmentId = task?.environment_ref?.environment_id, binding) {
+    binding ??= await this.assert(projectId, 'ui', environmentId);
     const frozen = task?.environment_ref?.project_environment_identity;
     if (frozen) {
       if (frozen.environment_id !== environmentId || frozen.configuration_sha256 !== binding.ui_identity.configuration_sha256)
@@ -92,10 +83,10 @@ export class ProjectEnvironments {
         network.path_prefix !== current.target_scope?.path_prefix) fail('PROJECT_ENVIRONMENT_SCRIPT_REGENERATION_REQUIRED');
     return binding;
   }
-  async describe(projectId) {
+  async describe(projectId, options = {}) {
     const binding = await this.binding(projectId);
     const [uiCatalog, backendRecords] = await Promise.all([
-      scriptEnvironments(this.buildManager, projectId, { catalog: true }), this.backendManager.all(projectId),
+      scriptEnvironments(this.buildManager, projectId, { ...options, catalog: true }), this.backendManager.all(projectId),
     ]);
     const ui_options = uiCatalog.environments, backend_options = backendRecords.filter(item => item.environment_id && !item.plan_id);
     const result = { schema, ...binding, ui_options, backend_options,
@@ -125,8 +116,9 @@ export class ProjectEnvironments {
         if (this.busy()) fail('PROJECT_ENVIRONMENT_BUSY');
         const data = await this.read(); data.revisions.push(next);
         await this.atomicJson(this.file, data);
+        invalidateCatalog(this.buildManager);
       } finally { this.changing = false; }
-      return this.describe(projectId);
+      return this.describe(projectId, { probe: false });
     };
     const pending = this.queue.then(update, update); this.queue = pending.catch(() => {}); return pending;
   }

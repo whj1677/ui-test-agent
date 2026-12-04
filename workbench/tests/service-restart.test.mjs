@@ -1,3 +1,4 @@
+import {createServiceShutdown} from '../server/service-shutdown.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {EventEmitter} from 'node:events';
@@ -214,4 +215,19 @@ test('real owned fixture supports two explicit restart cycles after a completed 
   assert.equal(spawned,3);
   assert.equal(reports.filter(message=>message.type==='restart_complete').length,2);
   assert.ok(children.every(child=>child.exited));
+});
+
+test('shutdown waits for native preparation and drains the newly visible execution before closing accounts',async()=>{
+  const accepted=Promise.withResolvers(), done=Promise.withResolvers(), events=[];
+  const manager={starting:true, async shutdown(){events.push('stop');accepted.resolve();}};
+  const shutdown=createServiceShutdown({state:{},server:{close:callback=>callback()},nativeDshManager:manager,
+    authSessions:{close:()=>events.push('accounts closed')}});
+  const closing=shutdown();
+  assert.equal(manager.shutdownRequested,true);
+  await accepted.promise;
+  manager.completion=done.promise;manager.starting=false;
+  await new Promise(resolve=>setTimeout(resolve,50));
+  assert.deepEqual(events,['stop']);
+  done.resolve();assert.equal((await closing).closed,true);
+  assert.deepEqual(events,['stop','accounts closed']);
 });

@@ -4,14 +4,16 @@ import http from 'node:http';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { Session } from '../../harness-probe/node_modules/@deepseek-ai/dsh-session/lib/index.js';
-import { createUserMessage } from '../../harness-probe/node_modules/@deepseek-ai/dsh-llm/lib/index.js';
-import { allowedEnvironment, DSH_BIN, runHarnessEventProcess, assessHarnessRun } from '../../harness-probe/src/harness-runner.mjs';
+import { fileURLToPath } from 'node:url';
+import { Session } from '../native/node_modules/@deepseek-ai/dsh-session/lib/index.js';
+import { createUserMessage } from '../native/node_modules/@deepseek-ai/dsh-llm/lib/index.js';
+import { allowedEnvironment, runHarnessEventProcess, assessHarnessRun } from '../../harness-probe/src/harness-runner.mjs';
 import { applyJsonRecovery, isToolJsonFailure, JSON_RECOVERY_LIMIT } from '../server/case-assistant/json-recovery.mjs';
-import { CaseAssistantMcpSession, startCaseAssistantMcp } from '../server/case-assistant/mcp-session.mjs';
+import { CASE_ASSISTANT_TOOLS, CaseAssistantMcpSession, startCaseAssistantMcp } from '../server/case-assistant/mcp-session.mjs';
 import { caseAssistantPatch } from '../server/case-assistant/prompt.mjs';
 
 const failure = () => ({ code: 'MALFORMED_RESPONSE', message: 'DeepSeek Messages stream: tool input is invalid JSON' });
+const binary = fileURLToPath(new URL('../native/node_modules/@deepseek-ai/dsh/lib/bin.js', import.meta.url));
 function setup() {
   const events = [];
   let handler;
@@ -50,8 +52,7 @@ test('same-step retry persists a plugin notice without changing the human messag
   assert.equal(messages.length, 2);
   const notice = messages[1];
   assert.equal(notice.role, 'user');
-  assert.equal(notice.source.kind, 'plugin');
-  assert.equal(notice.source.plugin, 'workbench-case-assistant-guard');
+  assert.equal(notice.source.kind, 'plugin:workbench-case-assistant-guard');
   assert.equal(notice.source.form, 'notice');
   assert.ok(Object.isFrozen(notice));
   assert.match(notice.content[0].text, /每次只提交 1 条完整详细用例/);
@@ -145,14 +146,14 @@ function messagesStream(index, tool, argumentsText) {
 
 // This is a fake provider, not a workbench: the installed DSH process still owns
 // the real Messages parser, agent loop, guard plugin and MCP tool execution.
-async function runOfflineDsh(t, mode) {
+async function runOfflineDsh(t, mode, contextText = '根据已有页面写两条人工用例。') {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'case-assistant-json-loop-'));
   t.after(async () => fs.rm(directory, { recursive: true, force: true }));
   const home = path.join(directory, 'home');
   await fs.mkdir(home);
   const calls = [];
   const mcpSession = new CaseAssistantMcpSession({ projectId: 'project-json-loop', sources: [],
-    messages: [{ id: 'message-fixture', role: 'user', text: '根据已有页面写两条人工用例。' }] });
+    messages: [{ id: 'message-fixture', role: 'user', text: contextText }] });
   const invoke = mcpSession.invoke.bind(mcpSession);
   mcpSession.invoke = async (name, args) => {
     calls.push({ name, args: structuredClone(args) });
@@ -178,7 +179,7 @@ async function runOfflineDsh(t, mode) {
     let tool;
     let args;
     if (index === 1) { tool = 'read_context'; args = '{}'; }
-    else if (index === 2) { tool = 'stage_cases'; args = JSON.stringify({ cases: [first] }); }
+    else if (index === 2 && mode !== 'discovery') { tool = 'stage_cases'; args = JSON.stringify({ cases: [first] }); }
     else if (index === 3 || mode === 'exhaust') { tool = 'stage_cases'; args = '{"cases":[{"case_id":"UI-B","title":"unclosed"broken"}]}'; }
     else if (index === 4) { tool = 'stage_cases'; args = JSON.stringify({ cases: [second] }); }
     else if (index === 5) {
@@ -190,16 +191,38 @@ async function runOfflineDsh(t, mode) {
   await new Promise((resolve, reject) => provider.once('error', reject).listen(0, '127.0.0.1', resolve));
   t.after(async () => { provider.closeAllConnections(); await new Promise(resolve => provider.close(resolve)); });
   const patchPath = path.join(directory, 'controlled.patch.yml');
-  await fs.writeFile(patchPath, `${caseAssistantPatch()}\n- id: session-title-llm\n  disabled: true\n- id: llm-deepseek\n  config:\n    protocol: messages\n    thinking: disabled\n    baseURL: http://127.0.0.1:${provider.address().port}/anthropic\n`);
+  await fs.writeFile(patchPath, `${caseAssistantPatch()}\n- id: llm-deepseek\n  config:\n    thinking: disabled\n    baseURL: http://127.0.0.1:${provider.address().port}/anthropic\n`);
   let processSpawns = 0;
   const result = await runHarnessEventProcess({ command: process.execPath,
-    args: [DSH_BIN, '--profile', 'headless', '--patch', patchPath, '--json', '执行固定的离线工具协议测试。'],
+    args: [binary, '--profile', 'headless', '--patch', patchPath, '--json', '-'], stdin: '执行固定的离线工具协议测试。',
     cwd: directory, env: allowedEnvironment({ DSH_HOME: home, DEEPSEEK_API_KEY: 'offline-fixture-not-a-real-key',
       WORKBENCH_CASE_ASSISTANT_ENDPOINT: endpoint.url }), signal: controller.signal, timeoutMs: 45000, maxToolCalls: 10,
     onLifecycle: event => { if (event.type === 'process_spawn') processSpawns += 1; },
   });
   return { result, requests, calls, processSpawns, mcpSession };
 }
+
+test('native MCP discovery presents exactly five tools and returns large context without spilling', { timeout: 60000 }, async t => {
+  const contextText = '需求段落'.repeat(16000);
+  const f = await runOfflineDsh(t, 'discovery', contextText);
+  assert.equal(f.result.processResult.exitCode, 0);
+  assert.deepEqual(f.calls.map(call => call.name), ['read_context']);
+  const toolNames = ['read_context', 'read_image', 'read_source', 'stage_cases', 'submit_response']
+    .map(name => `mcp__workbench-case-assistant__${name}`);
+  assert.deepEqual(f.requests[0].tools.map(tool => tool.name).sort(), toolNames);
+  assert.ok(JSON.stringify(f.requests[1].messages).includes(contextText));
+});
+
+test('native agent creation fails before the first model request if MCP omits a required tool', { timeout: 60000 }, async t => {
+  // Only the in-process HTTP fixture loses this definition. The DSH child loads the full guard.
+  const missing = CASE_ASSISTANT_TOOLS.pop();
+  t.after(() => { CASE_ASSISTANT_TOOLS.push(missing); });
+  const f = await runOfflineDsh(t, 'discovery');
+  assert.equal(f.result.processResult.exitCode, 1);
+  assert.equal(f.requests.length, 0);
+  assert.equal(f.calls.length, 0);
+  assert.match(f.result.processResult.stderr, /restrict\(\) names unknown global tool/);
+});
 
 test('installed DSH parser and loop recover malformed tool JSON in one process without replaying successful tools', { timeout: 60000 }, async t => {
   const f = await runOfflineDsh(t, 'success');

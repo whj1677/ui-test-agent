@@ -266,3 +266,11 @@ test('record fields swapped across rows evade scalar membership checks but fail 
   assert.equal(strong.status, 'FAILED');
   assert(strong.steps[0].requests[0].assertions.some(item => item.status === 'FAILED'));
 });
+
+test('abort during first request evidence persistence sends no HTTP request or cleanup',async t=>{
+  const site=await target(t), controller=new AbortController();
+  const result=await executeBackendCase({...input(site.base),signal:controller.signal,onEvidence:async event=>{
+    if(event.type==='request-started')controller.abort();
+  }});
+  assert.equal(result.requests_sent,0);assert.equal(site.calls.length,0);
+});

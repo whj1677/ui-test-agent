@@ -8,7 +8,7 @@ import { typedMetadata, assertDesignImport } from './design.mjs';
 import { WORKBOOK_META_SHEET, readWorkbookPackage, assertWorkbookProjectSource } from './workbook-package.mjs';
 import { extractBrowserAssertionContract } from '../build/browser-assertion-contract.mjs';
 import { validateScriptPackages, attachImportedScripts } from './script-package.mjs';
-import { readLocalPythonDocument } from '../requirements/local-python-reader.mjs';
+import { acquireReader, releaseReader, readLocalPythonDocument } from '../requirements/local-python-reader.mjs';
 import { diagnostics } from '../diagnostics.mjs';
 
 const PACKAGE_SCHEMA = 'workbench/case-package-v1';
@@ -51,6 +51,20 @@ function caseTestData(content) {
   const { configured } = extractBrowserAssertionContract({ ...content, test_data: value });
   if (!configured && value.length > 5000) throw Error('CASE_TEST_DATA_INVALID');
   return value;
+}
+function cleanEditableContent(input) {
+  if (!Array.isArray(input?.steps) || !input.steps.length || input.steps.some((step, i) =>
+    step?.order !== i + 1 || !step.action?.trim() || typeof step.expected !== 'string')) throw Error('CASE_STEPS_INVALID');
+  const {requirements_origin, requirements_review, source_refs, ...content} = input;
+  content.external_id = requiredText(content.external_id, 'CASE_EXTERNAL_ID_REQUIRED', 200);
+  content.title = requiredText(content.title, 'CASE_TITLE_REQUIRED');
+  content.module ??= '';
+  content.preconditions ??= '';
+  content.test_data = caseTestData(content);
+  content.steps = content.steps.map(({source_refs, ...step}) => step);
+  if (content.status !== 'CONFIRMED' || content.steps.some(s => !s.expected.trim())) content.status = 'PENDING_CONFIRMATION';
+  typedMetadata(content);
+  return content;
 }
 function currentContent(item) { return item.versions.find((version) => version.version === item.current_version)?.content; }
 
@@ -108,7 +122,43 @@ function importCase(candidate, preview, project) {
 
 export class CaseLibraryManager {
   #localReads = new Map();
-  constructor(store, { localReader = readLocalPythonDocument } = {}) { this.store = store; this.localReader = localReader; }
+  constructor(store, { localReader = readLocalPythonDocument, onCaseMutated } = {}) {
+    Object.assign(this, {store, localReader, onCaseMutated});
+  }
+  notify(projectId, ids, action) {
+    for (const id of ids) this.onCaseMutated?.(projectId, id, action);
+  }
+  async createCase(projectId, {content, root_source, silent = false}) {
+    content = cleanEditableContent(content);
+    const source = root_source ?? {type: 'manual', stable_id: randomUUID()};
+    let item;
+    await this.store.updateProject(projectId, null, project => {
+      item = importCase({content, root_source: source, content_sha256: contentHash(content)},
+        {preview_id: null, source_type: source.type}, project);
+      project.cases.push(item);
+      return project;
+    });
+    if (!silent) this.notify(projectId, [item.case_id], 'create');
+    return item;
+  }
+  async reviseCaseFromAssistant(projectId, caseId, {content, rationale, root_source_update, expected_version, silent = false}) {
+    const business = cleanEditableContent(content);
+    let item;
+    await this.store.updateProject(projectId, null, project => {
+      item = project.cases.find(c => c.case_id === caseId);
+      if (!item) throw Error('CASE_NOT_FOUND');
+      if (expected_version != null && item.current_version !== expected_version) throw Error('CASE_CONTENT_REVIEW_CONFLICT');
+      const at = new Date().toISOString(), version = item.current_version + 1;
+      Object.assign(item, {external_id: business.external_id, title: business.title, module: business.module,
+        status: business.status, current_version: version, updated_at: at});
+      Object.assign(item.root_source, root_source_update);
+      item.versions.push({version, content: business, content_sha256: contentHash(business), created_at: at, source: rationale});
+      item.lineage.push({project_id: projectId, case_id: caseId, version, change: rationale, at});
+      return project;
+    });
+    if (!silent) this.notify(projectId, [caseId], 'revise');
+    return item;
+  }
   get starting() { return this.#localReads.size > 0; }
   diagnostics() { return { document_reads: this.#localReads.size }; }
   async shutdown() {
@@ -118,9 +168,10 @@ export class CaseLibraryManager {
   }
   async uploadLocal() {
     if (this.shutdownRequested) throw Error('WORKBENCH_STOPPING');
-    const controller = new AbortController();
+    const lease = acquireReader({ owner: 'CASE_IMPORT' });
+    const { controller } = lease;
     const operation = Promise.resolve().then(async () => {
-      const selected = await this.localReader({ signal: controller.signal, extensions: ['.xlsx'] });
+      const selected = await this.localReader({ lease, signal: controller.signal, extensions: ['.xlsx'] });
       try {
         return await this.#upload({ fileName: encodeURIComponent(selected.fileName),
           contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', body: selected.originalBody }, selected);
@@ -131,8 +182,15 @@ export class CaseLibraryManager {
         throw error;
       }
     });
-    this.#localReads.set(operation, controller);
-    try { return await operation; } finally { this.#localReads.delete(operation); }
+    this.#localReads.set(lease.donePromise, controller);
+    lease.onReapComplete = () => this.#localReads.delete(lease.donePromise);
+    try { return await operation; }
+    finally {
+      if (!lease.reaping) {
+        this.#localReads.delete(lease.donePromise);
+        releaseReader(lease);
+      }
+    }
   }
 
   async createProject(body) {
@@ -145,7 +203,7 @@ export class CaseLibraryManager {
     return this.store.updateProject(projectId, revision, (project) => ({ ...project, name: requiredText(body.name, 'CASE_PROJECT_NAME_REQUIRED', 120), description: optionalText(body.description ?? '', 'CASE_PROJECT_DESCRIPTION_INVALID') }));
   }
 
-  async transferAssistantCases(projectId, batchId, candidates) {
+  async transferAssistantCases(projectId, batchId, candidates, {silent = false} = {}) {
     const before = await this.store.getProject(projectId);
     if (!before) throw Error('CASE_PROJECT_NOT_FOUND');
     const existingReceipt = before.imports.find(item => item.preview_id === batchId);
@@ -176,12 +234,13 @@ export class CaseLibraryManager {
       project.imports.push({ preview_id: batchId, source_type: 'case-assistant', confirmed_at: new Date().toISOString(), result });
       return project;
     });
+    if (!silent) this.notify(projectId, result.imported_case_ids, 'create');
     return result;
   }
 
   async updateCase(projectId, caseId, body) {
     if (!validCaseId(caseId) || !Number.isInteger(body.revision)) throw new Error('CASE_UPDATE_INVALID');
-    return this.store.updateProject(projectId, body.revision, (project) => {
+    const updated = await this.store.updateProject(projectId, body.revision, (project) => {
       const item = project.cases.find((entry) => entry.case_id === caseId);
       if (!item) throw new Error('CASE_NOT_FOUND');
       const previous = currentContent(item);
@@ -203,6 +262,8 @@ export class CaseLibraryManager {
       item.lineage.push({ project_id: project.project_id, case_id: item.case_id, version, change: 'MANUAL_EDIT', at: now });
       return project;
     });
+    this.notify(projectId, [caseId], 'update');
+    return updated;
   }
 
   async confirmContents(projectId, body) {
@@ -212,7 +273,7 @@ export class CaseLibraryManager {
         new Set(body.items.map(item => item.case_id)).size !== body.items.length)
       throw Error('CASE_CONTENT_CONFIRMATION_INVALID');
     const reviewer = requiredText(body.reviewer, 'CASE_CONTENT_REVIEWER_REQUIRED', 100);
-    return this.store.updateProject(projectId, body.revision, project => {
+    const updated = await this.store.updateProject(projectId, body.revision, project => {
       // Validate every frozen version before changing any case. One stale or
       // incomplete item rejects the entire group without a partial approval.
       const targets = body.items.map(input => {
@@ -239,6 +300,8 @@ export class CaseLibraryManager {
       }
       return project;
     });
+    this.notify(projectId, body.items.map(item => item.case_id), 'confirm');
+    return updated;
   }
 
   async upload({ fileName, contentType, body }) {
@@ -398,6 +461,7 @@ export class CaseLibraryManager {
       return current;
     });
     await this.store.savePreview({ ...preview, status: 'CONFIRMED', confirmed_at: new Date().toISOString(), result }).catch(() => {});
+    this.notify(projectId, result.imported_case_ids, 'confirm');
     return { project, result, idempotent: false };
   }
 

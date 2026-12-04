@@ -1,3 +1,4 @@
+import { renderErrorBox } from './error-messages.js';
 const params = new URLSearchParams(location.search);
 const projectId = params.get('project_id');
 const demonstrationId = params.get('demonstration_id');
@@ -21,11 +22,11 @@ const notices = { SELECTION_RECORDED: '检查对象已记录。', SELECTION_INVA
 const request = async (url, options) => {
   const response = await fetch(url, { credentials: 'same-origin', ...options });
   let data;
-  try { data = await response.json(); } catch { throw Error(`HTTP ${response.status}`); }
-  if (!response.ok) throw Error(data?.error?.code || data?.error || `HTTP ${response.status}`);
+  try { data = await response.json(); } catch { throw Error(`HTTP_${response.status}`); }
+  if (!response.ok) throw Error(data?.error?.code || data?.error || `HTTP_${response.status}`);
   return data?.demonstration || data?.recording || data;
 };
-const showError = error => { errorNode.textContent = `操作失败：${String(error?.message || error)}`; };
+const showError = error => { renderErrorBox(errorNode, error); };
 const addButton = (name, text, primary = false) => {
   const button = document.createElement('button');
   button.type = 'button'; button.dataset.action = name; button.textContent = text;
@@ -37,7 +38,7 @@ const render = () => {
   const status = recording?.status;
   const focusedAction = document.activeElement?.dataset?.action;
   const focusedId = document.activeElement?.id;
-  statusNode.textContent = `状态：${labels[status] || status || '未开始'}${recording?.selection_mode ? ` · ${recording.selection_mode === 'box' ? '框选' : '单点'}标记中` : ''}`;
+  statusNode.textContent = `状态：${labels[status] || (status ? '状态待核对' : '未开始')}${recording?.selection_mode ? ` · ${recording.selection_mode === 'box' ? '框选' : '单点'}标记中` : ''}`;
   statusNode.className = `status ${status === 'RECORDING' ? 'recording' : status === 'WAITING_LOGIN' ? 'waiting' : ''}`;
   const count = recording?.steps?.length || 0;
   if (stepNode.options.length !== count) {

@@ -7,6 +7,24 @@ import {createHash} from 'node:crypto';
 import ExcelJS from 'exceljs';
 import {CaseLibraryStore} from '../server/cases/store.mjs';
 import {CaseLibraryManager} from '../server/cases/manager.mjs';
+import {localReaderProcess} from './fixtures/local-reader-process.mjs';
+import {readerOwnerFor} from '../server/requirements/local-python-reader.mjs';
+
+test('Excel import holds its counter and shared picker through an unconfirmed stop', {skip:process.platform !== 'win32'}, async t => {
+  const {manager} = await fixture(t);
+  const host = localReaderProcess({selectionTimeoutMs:5});
+  manager.localReader = host.read;
+  const failed = assert.rejects(manager.uploadLocal(), /REQUIREMENT_LOCAL_STOP_UNCONFIRMED/);
+  const {child} = await host.ready;
+  try {
+    await failed;
+    assert.equal(readerOwnerFor('project'), 'CASE_IMPORT');
+    assert.equal(manager.diagnostics().document_reads, 1);
+    await assert.rejects(manager.uploadLocal(), /READER_BUSY/);
+  } finally { child.emit('close', 1); await manager.shutdown(); }
+  assert.equal(manager.diagnostics().document_reads, 0);
+  assert.equal(readerOwnerFor('project'), 'FREE');
+});
 
 async function fixture(t) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'case-snapshot-'));

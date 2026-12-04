@@ -1,12 +1,13 @@
+import { describeError, errorCode } from './error-messages.js';
 import { api } from './api.js';
 import { backendPlanSummaryHtml, backendGenerationEvidenceHtml, backendReasons } from './backend.js';
 
 const esc = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
-const errorText = error => backendReasons[error?.code || error?.message] || ({
+const errorText = error => backendReasons[errorCode(error)] || ({
   BACKEND_QUALITY_REVIEW_REQUIRED: '质量审查或独立复验尚未完整通过，请进入单条计划查看。',
   BACKEND_HARNESS_CANDIDATE_INCOMPLETE: '候选没有完整覆盖原业务预期，请进入单条计划查看。',
   WORKBENCH_UNREACHABLE: '连接中断，请重新载入核对结果后再操作。',
-})[error?.code || error?.message] || error?.message || '核对资料读取失败，请重试。';
+})[errorCode(error)] || describeError(error);
 const detailHref = (projectId, item, plan) => `#/projects/${encodeURIComponent(projectId)}/cases/${encodeURIComponent(item.case_id)}?${new URLSearchParams({ version: plan?.case_version ?? item.case_version, tab: 'scripts', ...(plan?.plan_id ? { plan_id: plan.plan_id } : {}), return: `#/projects/${encodeURIComponent(projectId)}?test_type=backend` })}`;
 
 // This is an early, read-only usability gate. The existing confirm endpoint
@@ -86,10 +87,10 @@ export function createBackendBulkReviewSession({ projectId, rows, request = api,
             row.plan = confirmed?.plan_id === row.plan.plan_id ? confirmed : { ...row.plan, state: 'CONFIRMED', reviewer: reviewer.trim() };
             row.outcome = 'CONFIRMED'; row.selected = false; row.message = '已确认并冻结。'; row.reason = '计划已确认并冻结，可返回工作台核对本次运行清单。';
           } catch (error) {
-            row.outcome = 'FAILED'; row.message = (error?.code || error?.message) === 'WORKBENCH_UNREACHABLE' ? `当前请求未取得回复，确认结果未知。${errorText(error)}` : errorText(error);
+            row.outcome = 'FAILED'; row.message = errorCode(error) === 'WORKBENCH_UNREACHABLE' ? `当前请求未取得回复，确认结果未知。${errorText(error)}` : errorText(error);
             // A stale revision or uncertain network outcome must be explicitly
             // reloaded and reviewed; never silently replace the revision.
-            row.reloadRequired = !['WORKBENCH_BUSY', 'BACKEND_EXECUTOR_BUSY', 'PROJECT_ENVIRONMENT_BUSY'].includes(error?.code || error?.message);
+            row.reloadRequired = !['WORKBENCH_BUSY', 'BACKEND_EXECUTOR_BUSY', 'PROJECT_ENVIRONMENT_BUSY'].includes(errorCode(error));
             if (row.reloadRequired) row.selected = false;
           }
           onChange();

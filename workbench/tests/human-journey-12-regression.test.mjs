@@ -1,3 +1,4 @@
+import { errorCode } from '../web-v2/error-messages.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -25,18 +26,20 @@ test('PREPARING task keeps refreshing until completion, then stops polling', asy
   const saved = {window:globalThis.window, document:globalThis.document, setTimeout:globalThis.setTimeout, clearTimeout:globalThis.clearTimeout};
   const timers = new Map(); let timerId=0, status='PREPARING', html='', consoleReads=0;
   globalThis.window = {addEventListener(){},removeEventListener(){}};
-  globalThis.document = {querySelector(){return null;},querySelectorAll(){return [];}};
+  globalThis.document = {querySelector(selector){return selector==='#history-case-filter'?{}:null;},querySelectorAll(){return [];}};
   globalThis.setTimeout = fn => {const id=++timerId;timers.set(id,fn);return id;};
   globalThis.clearTimeout = id => timers.delete(id);
   t.after(()=>{for(const [key,value] of Object.entries(saved))value===undefined?delete globalThis[key]:globalThis[key]=value;});
-  const api = async path => path.includes('/native-dsh/console')
+  const api = async path => path.includes('?view=progress')
+    ? {id:'task',task_id:'task',status,project_id:'p',items:[]}
+    : path.includes('/native-dsh/console')
     ? (consoleReads++, {project_id:'p',scripts:[],records:[],tasks:[{task_id:'task',kind:'FROZEN_SCRIPT_RERUN',status,items:[]}]})
     : {batches:[]};
   const dispose = await renderBatchPage({project,query:new URLSearchParams('native_task=task'),showPage:value=>{html=value;},api,isCurrent:()=>true});
-  assert.equal(consoleReads,1);
+  assert.equal(consoleReads,0);
   assert.equal(timers.size,1,'an active PREPARING task must schedule a refresh');
   status='COMPLETED';const [id,fire]=timers.entries().next().value;timers.delete(id);fire();await flush();await flush();
-  assert.equal(consoleReads,2);assert.match(html,/已完成/);
+  assert.equal(consoleReads,1);assert.match(html,/已完成/);
   assert.equal(timers.size,0,'a completed task must stop polling');dispose();
 });
 
@@ -118,7 +121,7 @@ for(const stage of [1,2,3]) test(`late ${['','upload','preview','confirmation'][
       addEventListener(name,fn){this[name]=fn;}});return nodes.get(selector);};
     const state={importDrafts:new Map(),activeProjectId:'p',project:{project_id:'p'}};
     const location={hash:'#/projects/p/import'};
-    const ctx=vm.createContext({AbortController,setTimeout,clearTimeout,state,location,encodeURIComponent,URLSearchParams,
+    const ctx=vm.createContext({errorCode,AbortController,setTimeout,clearTimeout,state,location,encodeURIComponent,URLSearchParams,
       setBreadcrumb(){},projectTabs(){return '';},showPage(html){renders.push(html);},toast(message){toasts.push(message);},
       messageFor:error=>error.message,document:{querySelector:node,querySelectorAll:()=>[]},
       currentNavigation:()=>{const initial=location.hash;return ()=>location.hash===initial;},
@@ -154,7 +157,7 @@ test('same-source conflict count follows the decision and the submitted decision
     addEventListener(name,fn){this[name]=fn;}});return nodes.get(selector);};
   const conflict={dataset:{conflict:'candidate-1'},value:'SKIP',addEventListener(name,fn){this[name]=fn;}};
   const state={importDrafts:new Map(),activeProjectId:'p',project:{project_id:'p'}};
-  const ctx=vm.createContext({AbortController,setTimeout,clearTimeout,state,encodeURIComponent,setBreadcrumb(){},projectTabs(){return '';},showPage(){},toast(){},
+  const ctx=vm.createContext({errorCode,AbortController,setTimeout,clearTimeout,state,encodeURIComponent,setBreadcrumb(){},projectTabs(){return '';},showPage(){},toast(){},
     messageFor:e=>e.message,route:()=>({raw:'/projects/p/import'}),
     document:{querySelector:node,querySelectorAll:selector=>selector==='[data-conflict]'?[conflict]:[]},
     jsonOptions:body=>({method:'POST',body:JSON.stringify(body)}),
@@ -184,7 +187,7 @@ test('different-source same-number import requires acknowledgement before submis
     dataset:selector==='#import-view'?{projectId:'p'}:{},isConnected:true,querySelectorAll:()=>[],disabled:false,checked:false,textContent:'',
     addEventListener(name,fn){this[name]=fn;}});return nodes.get(selector);};
   const state={importDrafts:new Map(),activeProjectId:'p',project:{project_id:'p'}};
-  const ctx=vm.createContext({AbortController,setTimeout,clearTimeout,state,encodeURIComponent,setBreadcrumb(){},projectTabs(){return '';},showPage(){},toast(){},
+  const ctx=vm.createContext({errorCode,AbortController,setTimeout,clearTimeout,state,encodeURIComponent,setBreadcrumb(){},projectTabs(){return '';},showPage(){},toast(){},
     messageFor:e=>e.message,route:()=>({raw:'/projects/p/import'}),
     document:{querySelector:node,querySelectorAll:()=>[]},
     jsonOptions:body=>({method:'POST',body:JSON.stringify(body)}),

@@ -53,18 +53,24 @@ export function attachImportedScripts(version,scripts,preview){
 }
 
 const prefix=(project,item,version,stored)=>`/api/case-library/projects/${encodeURIComponent(project.project_id)}/imported-scripts/${encodeURIComponent(item.case_id)}/${version.version}/${stored.id}/files/`;
-export function importedScriptDrafts(project){
+export function importedScriptDrafts(project, { caseId = null, caseVersion = null } = {}){
   const drafts=[];
-  for(const item of project.cases)for(const version of item.versions)for(const stored of version.imported_scripts||[]){
-    let pkg,reason=null;
-    try{[pkg]=validateScriptPackages([stored.package],version.content);}catch{pkg=stored.package||{};reason='CASE_SCRIPT_PACKAGE_INVALID';}
-    const url=prefix(project,item,version,stored),entryIndex=pkg.files?.findIndex(f=>f.path===pkg.entry);
-    const artifacts=reason?[]:pkg.manifest.map((file,index)=>({id:`${stored.id}-${index}`,name:file.path,relative_path:file.path,bytes:file.bytes,sha256:file.sha256,kind:'source',content_type:'text/plain',url:url+index}));
-    drafts.push({origin:'IMPORTED_SCRIPT',project_id:project.project_id,task_id:null,draft_id:stored.id,case_id:item.case_id,external_id:version.content.external_id,title:version.content.title,
-      case_version:version.version,content_sha256:version.content_sha256.toLowerCase(),binding_status:item.current_version===version.version?'CURRENT':'HISTORICAL',applies_to_current_version:item.current_version===version.version,
-      created_at:stored.imported_at,entry:pkg.entry,draft_status:'UNEXECUTED',execution_status:'NOT_RUN',evidence_status:'NOT_CAPTURED',counts_for_case:false,human_review_status:'NOT_REVIEWED',
-      script_sha256:pkg.script_sha256,bundle_sha256:pkg.bundle_sha256,provenance:pkg.provenance,artifacts,
-      source:{available:!reason,reason,script_url:reason?null:url+entryIndex,manifest_url:reason?null:url+'manifest'}});
+  for (const item of project.cases) {
+    if (caseId != null && item.case_id !== caseId) continue;
+    for (const version of item.versions) {
+      if (caseVersion != null && version.version !== caseVersion) continue;
+      for (const stored of version.imported_scripts || []) {
+        let pkg,reason=null;
+        try{[pkg]=validateScriptPackages([stored.package],version.content);}catch{pkg=stored.package||{};reason='CASE_SCRIPT_PACKAGE_INVALID';}
+        const url=prefix(project,item,version,stored),entryIndex=pkg.files?.findIndex(f=>f.path===pkg.entry);
+        const artifacts=reason?[]:pkg.manifest.map((file,index)=>({id:`${stored.id}-${index}`,name:file.path,relative_path:file.path,bytes:file.bytes,sha256:file.sha256,kind:'source',content_type:'text/plain',url:url+index}));
+        drafts.push({origin:'IMPORTED_SCRIPT',project_id:project.project_id,task_id:null,draft_id:stored.id,case_id:item.case_id,external_id:version.content.external_id,title:version.content.title,
+          case_version:version.version,content_sha256:version.content_sha256.toLowerCase(),binding_status:item.current_version===version.version?'CURRENT':'HISTORICAL',applies_to_current_version:item.current_version===version.version,
+          created_at:stored.imported_at,entry:pkg.entry,draft_status:'UNEXECUTED',execution_status:'NOT_RUN',evidence_status:'NOT_CAPTURED',counts_for_case:false,human_review_status:'NOT_REVIEWED',
+          script_sha256:pkg.script_sha256,bundle_sha256:pkg.bundle_sha256,provenance:pkg.provenance,artifacts,
+          source:{available:!reason,reason,script_url:reason?null:url+entryIndex,manifest_url:reason?null:url+'manifest'}});
+      }
+    }
   }
   return drafts;
 }

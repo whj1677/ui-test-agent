@@ -1,3 +1,4 @@
+import {Readable, Writable} from 'node:stream';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -79,15 +80,25 @@ test('helper mutation during execution cannot inherit a passing report',async t=
   const run=await f.manager.startCandidateTrial(f.request);await f.manager.settle();const saved=await f.runStore.getRun(run.run_id);
   assert.equal(saved.result.test_status,'PASSED');assert.equal(saved.complete_pass,false);assert.equal(saved.same_candidate_hash,false);assert.equal(saved.technical_error.code,'TRIAL_SNAPSHOT_CHANGED');
 });
-test('run media route enforces run ownership, digest and byte size; old build WebM has correct MIME',{skip:'Legacy ephemeral workbench fixture disabled: route acceptance must use the existing formal 4322 service.'},async t=>{
+test('run media route enforces run ownership, digest and byte size; old build WebM has correct MIME',async t=>{
   const f=await fixture(t);const runId=`run-${randomUUID()}`;const bytes=Buffer.from('engineering-media');const media={media_id:'media-1',file_name:'video.webm',relative_path:'video.webm',kind:'video',content_type:'video/webm',bytes:bytes.length,sha256:digest(bytes)};
   await f.runStore.createRun({run_id:runId,media:[media]});await fs.writeFile(path.join(f.runStore.runDirectory(runId),'video.webm'),bytes);
-  const server=createWorkbenchServer({store:f.runStore,buildStore:f.store,buildManager:f.manager});await new Promise(r=>server.listen(0,'127.0.0.1',r));t.after(()=>new Promise(r=>{server.closeAllConnections();server.close(r);}));const base=`http://127.0.0.1:${server.address().port}`;
-  const url=`${base}/api/runs/${runId}/media/media-1`;assert.equal((await fetch(url)).headers.get('content-type'),'video/webm');assert.equal((await fetch(`${base}/api/runs/run-nonexistent/media/media-1`)).status,404);
-  await fs.writeFile(path.join(f.runStore.runDirectory(runId),'video.webm'),'tampered');assert.equal((await fetch(url)).status,409);
+  const server=createWorkbenchServer({store:f.runStore,buildStore:f.store,buildManager:f.manager});
+  const base='http://127.0.0.1:4322';
+  const call=(url,options={})=>new Promise(resolve=>{
+    const req=Readable.from(options.body?[Buffer.from(options.body)]:[]);
+    Object.assign(req,{method:options.method||'GET',url:new URL(url).pathname,headers:{host:'127.0.0.1:4322',...options.headers}});
+    const chunks=[];
+    const res=new Writable({write(chunk,encoding,done){chunks.push(chunk);done();}});
+    res.writeHead=(status,headers)=>{res.status=status;res.headers=new Headers(headers);};
+    res.once('finish',()=>{res.body=Buffer.concat(chunks);resolve(res);});
+    server.emit('request',req,res);
+  });
+  const url=`${base}/api/runs/${runId}/media/media-1`;const video=await call(url);assert.equal(video.headers.get('content-type'),'video/webm');assert.deepEqual(video.body,bytes);assert.equal((await call(`${base}/api/runs/run-nonexistent/media/media-1`)).status,404);
+  await fs.writeFile(path.join(f.runStore.runDirectory(runId),'video.webm'),'tampered');assert.equal((await call(url)).status,409);
   const taskDir=f.store.taskDirectory(f.request.source_task_id);await fs.writeFile(path.join(taskDir,'old.webm'),bytes);await f.store.updateTask(f.request.source_task_id,r=>({...r,files:[{...media,file_id:'old-video',relative_path:'old.webm',kind:'development_evidence',content_type:'text/plain',web_visible:true}]}));
-  assert.equal((await fetch(`${base}/api/build/tasks/${f.request.source_task_id}/media/old-video`)).headers.get('content-type'),'video/webm');
-  f.manager.generationDisabled=true;assert.equal((await fetch(base+'/api/build/tasks/develop',{method:'POST',headers:{origin:base,'content-type':'application/json'},body:JSON.stringify({logical_id:'never-start'})})).status,403);
+  assert.equal((await call(`${base}/api/build/tasks/${f.request.source_task_id}/media/old-video`)).headers.get('content-type'),'video/webm');
+  f.manager.generationDisabled=true;assert.equal((await call(base+'/api/build/tasks/develop',{method:'POST',headers:{origin:base,'content-type':'application/json'},body:JSON.stringify({logical_id:'never-start'})})).status,403);
 });
 
 

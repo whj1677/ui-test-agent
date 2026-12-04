@@ -44,7 +44,7 @@ test('overview shows a non-ready shell immediately, reuses its environment, and 
   vm.runInContext(renderer,context);
   const render=context.renderProjectOverview({project_id:'p',name:'先显示项目',cases:[]},{initialEnvironment:{ui_status:'CONFIGURED'},signal:controller.signal});
   assert.equal(shown.length,1);assert.match(shown[0],/<h1>先显示项目<\/h1>/);assert.match(shown[0],/状态尚未取得，不代表已就绪或数量为 0/);
-  assert.equal(requests.some(request=>request.url?.endsWith('/environment')),false);
+  assert.equal(requests.some(request=>request.url?.split('?')[0].endsWith('/environment')),false);
   assert.ok(requests.every(request=>request.signal===controller.signal));
   controller.abort();context.location.hash='#/projects/other/cases';shown.push('new page');pending.forEach(resolve=>resolve());await render;
   assert.deepEqual(shown.slice(1),['new page']);

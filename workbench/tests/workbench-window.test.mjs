@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import {EventEmitter} from 'node:events';
 import {chromium} from '@playwright/test';
 import {ManagedWorkbenchWindow,workbenchWindowEntry} from '../server/workbench-window.mjs';
 
@@ -128,4 +129,33 @@ test('owned downloads survive context close and same-name exports preserve the e
   await f.window.close();
   assert.equal(await fs.readFile(path.join(f.window.downloadsDirectory,'测试用例.xlsx'),'utf8'),'first export');
   assert.equal(await fs.readFile(path.join(f.window.downloadsDirectory,'测试用例 (1).xlsx'),'utf8'),'second export');
+});
+
+test('download notices skip open dialogs and a stalled notice releases close after 500 ms',async t=>{
+  const root=await fs.mkdtemp(path.join(os.tmpdir(),'workbench-notice-'));
+  t.after(()=>fs.rm(root,{recursive:true,force:true}));
+  const session=Object.assign(new EventEmitter(),{send:async()=>{}});
+  let notices=0;
+  const page=Object.assign(new EventEmitter(),{
+    url:()=>workbenchWindowEntry(route),isClosed:()=>false,exposeBinding:async()=>{},goto:async()=>{},
+    evaluate:async(fn,arg)=>{
+      if (arg?.fileName) {notices++;return new Promise(()=>{});}
+      return arg?true:{};
+    },
+  });
+  const context=Object.assign(new EventEmitter(),{pages:()=>[page],newCDPSession:()=>session,addInitScript:async()=>{},close:async()=>context.emit('close')});
+  const window=new ManagedWorkbenchWindow({profileDirectory:root,downloadsDirectory:root,
+    browserType:{launchPersistentContext:async()=>context}});
+  await window.open({route});
+  const download=name=>({suggestedFilename:()=>name,saveAs:file=>fs.writeFile(file,'saved')});
+  page.emit('dialog');
+  page.emit('download',download('first.txt'));
+  await until(()=>!window.diagnostics().pending_downloads);
+  assert.equal(notices,0);
+  session.emit('Page.javascriptDialogClosed');
+  page.emit('download',download('second.txt'));
+  await until(()=>notices===1);
+  await window.close();
+  assert.equal(window.diagnostics().last_error,null);
+  assert.equal(await fs.readFile(path.join(root,'second.txt'),'utf8'),'saved');
 });

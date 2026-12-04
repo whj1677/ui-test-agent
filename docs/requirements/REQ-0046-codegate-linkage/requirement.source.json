@@ -1,0 +1,380 @@
+{
+  "schema": "ai-engineering-context/requirement-source-v1",
+  "req_id": "REQ-0046",
+  "title": "CodeGate 阶段 C 双向联动",
+  "metadata": {
+    "requirement_status": "已实现，工程验证完成，真实环境验收待确认",
+    "governance_level": "G2",
+    "version": 2,
+    "last_updated": "2026-12-04"
+  },
+  "original_input": "任务目标：在 `d:\\01_项目\\ui-test-agent\\workbench` 实施「形态 B 全链路联动」的 **阶段 C（本机测试 Agent 与 CodeGate 双向联动、PRD 变更 30 秒监测、用例统一托管同步、携 Diff 修订/补例、执行时冻结报告一键回传）**，并编写完整自动化单测与集成测试验证。",
+  "user_requirements": [
+    {
+      "id": "UN-0046-01",
+      "status": "用户明确确认",
+      "goal": "本机工作台与 CodeGate 在需求、用例、修订及运行结果之间双向同步。",
+      "constraints": "复用正式 4322，保留现有工作区与未提交改动，凭据隔离，后台监测使用独立文件。",
+      "success_criteria": "C1–C4 接入正式工作台，通过 Mock 契约、存储不变式、助手、报告及相关回归验证。"
+    }
+  ],
+  "confirmed_facts": [
+    "CodeGate 提供 prd-package、prd-watch、test-cases/sync、batches、reports 和 acceptance 接口。",
+    "WindowsCredential.exe 的替换写入使用 --file、--stdin 和 --replace。"
+  ],
+  "inferences_and_open_questions": [
+    "报告缺少执行当时的绑定时，需要在绑定后重新执行。"
+  ],
+  "development_requirements": [
+    {
+      "id": "DR-0046-01",
+      "status": "已实现",
+      "requirement": "Windows 使用当前用户 DPAPI，其他平台只使用内存凭据。账号或地址变化后重新认证。",
+      "acceptance_criteria": "配置文件只保存地址、账号与周期。401 仅重登一次。",
+      "constraints": "默认 30 秒。认证失败和不可用凭据通过本地接口返回。"
+    },
+    {
+      "id": "DR-0046-02",
+      "status": "已实现",
+      "requirement": "项目内单独记录需求绑定、条目索引、乐观锁与提醒。",
+      "acceptance_criteria": "上传 UTF-8 需求快照。按来源片段反推引用。冲突保留双方内容。",
+      "constraints": "定时检查只写 Sidecar，拉取产生的本地变更静默处理。"
+    },
+    {
+      "id": "DR-0046-03",
+      "status": "已实现",
+      "requirement": "发送旧用例、条目差异和当前确认版资料，沿用草稿检查与人工确认。",
+      "acceptance_criteria": "原地升版保留历史，补例按目标条目登记，自动同步后恢复对齐。缺失条目排除 PRD-GLOBAL、已删除和已停用用例的覆盖。批量补例按有效步骤引用关联目标条目，无法映射时沿用本轮目标。原地修订保留原条目关联。",
+      "constraints": "工作区单例对话保留当前轮次来源，确认时核对版本。"
+    },
+    {
+      "id": "DR-0046-04",
+      "status": "已实现",
+      "requirement": "执行时冻结需求、用例版本与条目关联，上传轻量结构化快照。",
+      "acceptance_criteria": "可选择已有批次或新建批次，拒绝混合项目快照并传递旧 PRD 冲突。",
+      "constraints": "回传路径只使用落盘的执行身份，覆盖审查按批次查询。"
+    },
+    {
+      "id": "DR-0046-05",
+      "status": "已实现",
+      "requirement": "顶栏连接、项目卡片、影响处理、用例徽章和报告详情接入正式工作台。",
+      "acceptance_criteria": "4322 真实浏览器测试连接并登录到 Mock 服务，项目卡片可打开。",
+      "constraints": "本次正式浏览器检查保留既有工作台配置和项目内容。"
+    }
+  ],
+  "design_decisions": [
+    {
+      "id": "DD-0046-01",
+      "dr_ids": [
+        "DR-0046-01"
+      ],
+      "status": "已实现",
+      "summary": "连接与凭据",
+      "rationale": "默认 30 秒。认证失败和不可用凭据通过本地接口返回。"
+    },
+    {
+      "id": "DD-0046-02",
+      "dr_ids": [
+        "DR-0046-02"
+      ],
+      "status": "已实现",
+      "summary": "PRD 与用例同步",
+      "rationale": "定时检查只写 Sidecar，拉取产生的本地变更静默处理。"
+    },
+    {
+      "id": "DD-0046-03",
+      "dr_ids": [
+        "DR-0046-03"
+      ],
+      "status": "已实现",
+      "summary": "助手修订与补例",
+      "rationale": "工作区单例对话保留当前轮次来源，确认时核对版本。 聊天展示中文摘要，read_context 提供结构化联动资料，read_source 每页最多 80 段。"
+    },
+    {
+      "id": "DD-0046-04",
+      "dr_ids": [
+        "DR-0046-04"
+      ],
+      "status": "已实现",
+      "summary": "报告回传",
+      "rationale": "回传路径只使用落盘的执行身份，覆盖审查按批次查询。"
+    },
+    {
+      "id": "DD-0046-05",
+      "dr_ids": [
+        "DR-0046-05"
+      ],
+      "status": "已实现",
+      "summary": "工作台界面与验收",
+      "rationale": "本次正式浏览器检查保留既有工作台配置和项目内容。"
+    }
+  ],
+  "interfaces_and_data_flow": [
+    "CodeGate 客户端 → 本机 RequirementsStore 与项目 Sidecar → 用例库及助手草稿。",
+    "运行与批次落盘冻结身份 → 报告快照 → multipart 上传 → 批次覆盖审查。"
+  ],
+  "module_document_impact": [
+    "新增 workbench/server/codegate-client.mjs、codegate-sync.mjs、codegate-routes.mjs。",
+    "新增 workbench/web-v2/codegate.js、codegate.css 及 workbench/tests/codegate-linkage.test.mjs。",
+    "修改 workbench/server/app.mjs、index.mjs、service-shutdown.mjs、cases/manager.mjs、case-assistant/manager.mjs。",
+    "修改 workbench/server/batches.mjs、store.mjs、build/store.mjs、execution-records.mjs、native-dsh/manager.mjs、native-dsh/console.mjs、report-snapshots.mjs。",
+    "修改 workbench/web-v2/index.html、app.js、case-review.js、native-console-view.js、reports.js 及 workbench/scripts/test-manifest.json。",
+    "更新 docs/requirements/README.md 并新增本需求事实源、派生视图及 verification.log。"
+  ],
+  "risks_and_rollback": [
+    "地址变更要求重绑，乐观锁冲突经人工选择解决。可关闭自动同步或退出连接。已保存本地用例版本与运行快照继续保留。"
+  ],
+  "tasks": [
+    {
+      "id": "TK-0046-01",
+      "dr_ids": [
+        "DR-0046-01"
+      ],
+      "dd_ids": [
+        "DD-0046-01"
+      ],
+      "status": "已实现",
+      "task": "Windows 使用当前用户 DPAPI，其他平台只使用内存凭据。账号或地址变化后重新认证。",
+      "verification_ids": [
+        "VT-0046-01"
+      ]
+    },
+    {
+      "id": "TK-0046-02",
+      "dr_ids": [
+        "DR-0046-02"
+      ],
+      "dd_ids": [
+        "DD-0046-02"
+      ],
+      "status": "已实现",
+      "task": "项目内单独记录需求绑定、条目索引、乐观锁与提醒。",
+      "verification_ids": [
+        "VT-0046-02"
+      ]
+    },
+    {
+      "id": "TK-0046-03",
+      "dr_ids": [
+        "DR-0046-03"
+      ],
+      "dd_ids": [
+        "DD-0046-03"
+      ],
+      "status": "已实现",
+      "task": "发送旧用例、条目差异和当前确认版资料，沿用草稿检查与人工确认。 项目卡片和影响弹窗共用缺失条目列表，转入后分别显示新增与原地修订数量。",
+      "verification_ids": [
+        "VT-0046-03"
+      ]
+    },
+    {
+      "id": "TK-0046-04",
+      "dr_ids": [
+        "DR-0046-04"
+      ],
+      "dd_ids": [
+        "DD-0046-04"
+      ],
+      "status": "已实现",
+      "task": "执行时冻结需求、用例版本与条目关联，上传轻量结构化快照。",
+      "verification_ids": [
+        "VT-0046-04"
+      ]
+    },
+    {
+      "id": "TK-0046-05",
+      "dr_ids": [
+        "DR-0046-05"
+      ],
+      "dd_ids": [
+        "DD-0046-05"
+      ],
+      "status": "已实现",
+      "task": "顶栏连接、项目卡片、影响处理、用例徽章和报告详情接入正式工作台。",
+      "verification_ids": [
+        "VT-0046-05"
+      ]
+    }
+  ],
+  "verification_items": [
+    {
+      "id": "VT-0046-01",
+      "dr_ids": [
+        "DR-0046-01"
+      ],
+      "confirmation_status": "用户明确确认",
+      "execution_status": "集成测试通过",
+      "item": "配置文件只保存地址、账号与周期。401 仅重登一次。",
+      "evidence_standard": "共用同一份 TAP 日志。各行测试数量不累加。",
+      "current_evidence": {
+        "command": "node --test --test-reporter=tap workbench/tests/codegate-linkage.test.mjs workbench/tests/api.test.mjs workbench/tests/batches.test.mjs workbench/tests/case-review-lifecycle.test.mjs workbench/tests/case-assistant-manager.test.mjs workbench/tests/report.test.mjs workbench/tests/native-report.test.mjs workbench/tests/native-console-view.test.mjs workbench/tests/report-navigation.test.mjs",
+        "exit_code": 0,
+        "test_count": 133,
+        "failure_count": 0,
+        "skipped_count": 0,
+        "log_path": "docs/requirements/REQ-0046-codegate-linkage/verification.log"
+      }
+    },
+    {
+      "id": "VT-0046-02",
+      "dr_ids": [
+        "DR-0046-02"
+      ],
+      "confirmation_status": "用户明确确认",
+      "execution_status": "集成测试通过",
+      "item": "上传 UTF-8 需求快照。按来源片段反推引用。冲突保留双方内容。",
+      "evidence_standard": "共用同一份 TAP 日志。各行测试数量不累加。",
+      "current_evidence": {
+        "command": "node --test --test-reporter=tap workbench/tests/codegate-linkage.test.mjs workbench/tests/api.test.mjs workbench/tests/batches.test.mjs workbench/tests/case-review-lifecycle.test.mjs workbench/tests/case-assistant-manager.test.mjs workbench/tests/report.test.mjs workbench/tests/native-report.test.mjs workbench/tests/native-console-view.test.mjs workbench/tests/report-navigation.test.mjs",
+        "exit_code": 0,
+        "test_count": 133,
+        "failure_count": 0,
+        "skipped_count": 0,
+        "log_path": "docs/requirements/REQ-0046-codegate-linkage/verification.log"
+      }
+    },
+    {
+      "id": "VT-0046-03",
+      "dr_ids": [
+        "DR-0046-03"
+      ],
+      "confirmation_status": "用户明确确认",
+      "execution_status": "集成测试通过",
+      "item": "原地升版保留历史，补例按目标条目登记，自动同步后恢复对齐。缺失条目排除 PRD-GLOBAL、已删除和已停用用例的覆盖。批量补例按有效步骤引用关联目标条目，无法映射时沿用本轮目标。原地修订保留原条目关联。",
+      "evidence_standard": "六个指定测试文件合计计数一次。",
+      "current_evidence": {
+        "command": "node --test workbench/tests/codegate-linkage.test.mjs workbench/tests/case-assistant-dsh.test.mjs workbench/tests/case-assistant-manager.test.mjs workbench/tests/case-assistant-view.test.mjs workbench/tests/case-assistant-output.test.mjs workbench/tests/case-assistant-json-recovery.test.mjs",
+        "exit_code": 0,
+        "test_count": 121,
+        "failure_count": 0,
+        "skipped_count": 0,
+        "log_path": "docs/requirements/REQ-0046-codegate-linkage/assistant-linkage-verification.log"
+      }
+    },
+    {
+      "id": "VT-0046-04",
+      "dr_ids": [
+        "DR-0046-04"
+      ],
+      "confirmation_status": "用户明确确认",
+      "execution_status": "集成测试通过",
+      "item": "可选择已有批次或新建批次，拒绝混合项目快照并传递旧 PRD 冲突。",
+      "evidence_standard": "共用同一份 TAP 日志。各行测试数量不累加。",
+      "current_evidence": {
+        "command": "node --test --test-reporter=tap workbench/tests/codegate-linkage.test.mjs workbench/tests/api.test.mjs workbench/tests/batches.test.mjs workbench/tests/case-review-lifecycle.test.mjs workbench/tests/case-assistant-manager.test.mjs workbench/tests/report.test.mjs workbench/tests/native-report.test.mjs workbench/tests/native-console-view.test.mjs workbench/tests/report-navigation.test.mjs",
+        "exit_code": 0,
+        "test_count": 133,
+        "failure_count": 0,
+        "skipped_count": 0,
+        "log_path": "docs/requirements/REQ-0046-codegate-linkage/verification.log"
+      }
+    },
+    {
+      "id": "VT-0046-05",
+      "dr_ids": [
+        "DR-0046-05"
+      ],
+      "confirmation_status": "用户明确确认",
+      "execution_status": "集成测试通过",
+      "item": "4322 真实浏览器测试连接并登录到 Mock 服务，项目卡片可打开。",
+      "evidence_standard": "共用同一份 TAP 日志。各行测试数量不累加。",
+      "current_evidence": {
+        "command": "node --test --test-reporter=tap workbench/tests/codegate-linkage.test.mjs workbench/tests/api.test.mjs workbench/tests/batches.test.mjs workbench/tests/case-review-lifecycle.test.mjs workbench/tests/case-assistant-manager.test.mjs workbench/tests/report.test.mjs workbench/tests/native-report.test.mjs workbench/tests/native-console-view.test.mjs workbench/tests/report-navigation.test.mjs",
+        "exit_code": 0,
+        "test_count": 133,
+        "failure_count": 0,
+        "skipped_count": 0,
+        "log_path": "docs/requirements/REQ-0046-codegate-linkage/verification.log"
+      }
+    }
+  ],
+  "verification_environment": {
+    "working_directory": "D:\\01_项目\\ui-test-agent",
+    "commands": [
+      "node --test --test-reporter=tap workbench/tests/codegate-linkage.test.mjs workbench/tests/api.test.mjs workbench/tests/batches.test.mjs workbench/tests/case-review-lifecycle.test.mjs workbench/tests/case-assistant-manager.test.mjs workbench/tests/report.test.mjs workbench/tests/native-report.test.mjs workbench/tests/native-console-view.test.mjs workbench/tests/report-navigation.test.mjs"
+    ],
+    "environment": [
+      "Windows，Node.js 26，CODEGATE_TEST_OFFICIAL=1。Mock CodeGate HTTP 服务使用回环地址；工作台仅在 4322 监听。"
+    ],
+    "conclusion": [
+      "133 项通过，0 失败、0 跳过。",
+      "当前进程的 Windows CurrentUser DPAPI 系统探针失败。原生凭据拒绝保存且无密码落盘已验证，真实用户配置文件下的加解密成功往返待验证。",
+      "正式浏览器验证范围为连接设置、Mock 登录和项目联动入口。助手生成使用受控模型替身，业务服务使用 Mock CodeGate。",
+      "状态同步成功。仓库级证据采集和上下文检查受既有 delivery_scope.json 所选旧需求及其缺失基线阻塞，未通过正式交付门禁。"
+    ]
+  },
+  "trace_current": [
+    {
+      "un_id": "UN-0046-01",
+      "dr_id": "DR-0046-01",
+      "dd_id": "DD-0046-01",
+      "tk_id": "TK-0046-01",
+      "vt_id": "VT-0046-01",
+      "status": "已实现，已验证当前测试范围"
+    },
+    {
+      "un_id": "UN-0046-01",
+      "dr_id": "DR-0046-02",
+      "dd_id": "DD-0046-02",
+      "tk_id": "TK-0046-02",
+      "vt_id": "VT-0046-02",
+      "status": "已实现，已验证当前测试范围"
+    },
+    {
+      "un_id": "UN-0046-01",
+      "dr_id": "DR-0046-03",
+      "dd_id": "DD-0046-03",
+      "tk_id": "TK-0046-03",
+      "vt_id": "VT-0046-03",
+      "status": "已实现，已验证当前测试范围"
+    },
+    {
+      "un_id": "UN-0046-01",
+      "dr_id": "DR-0046-04",
+      "dd_id": "DD-0046-04",
+      "tk_id": "TK-0046-04",
+      "vt_id": "VT-0046-04",
+      "status": "已实现，已验证当前测试范围"
+    },
+    {
+      "un_id": "UN-0046-01",
+      "dr_id": "DR-0046-05",
+      "dd_id": "DD-0046-05",
+      "tk_id": "TK-0046-05",
+      "vt_id": "VT-0046-05",
+      "status": "已实现，已验证当前测试范围"
+    }
+  ],
+  "trace_history": [
+    {
+      "version": 1,
+      "link": "verification.log",
+      "status": "已记录",
+      "notes": "阶段 C 首次实现与自动化验收。"
+    }
+  ],
+  "open_questions": [
+    "真实 Windows 用户配置文件和业务 CodeGate 的连接由实际联调确认。"
+  ],
+  "prohibited_implementation": [
+    "轮询改写 project.json、将同步元数据混入用例正文、回传时用最新 PRD 补填历史快照。"
+  ],
+  "changes": [
+    {
+      "date": "2026-12-04",
+      "version": 1,
+      "type": "新增",
+      "description": "实施阶段 C 并记录自动化与正式入口检查。",
+      "impact": "C1–C4",
+      "confirmed_by": "用户任务说明"
+    },
+    {
+      "date": "2026-12-04",
+      "version": 2,
+      "type": "优化",
+      "description": "按本地覆盖补例，逐例绑定 PRD 条目，助手分离聊天摘要与模型上下文。正式 4322 浏览器使用模拟联动响应验证批量入口、版本拦截、页面跳转和两种转入回执。",
+      "impact": "DR-0046-02 / 03 / 05",
+      "confirmed_by": "用户任务说明"
+    }
+  ]
+}

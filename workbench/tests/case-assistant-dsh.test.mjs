@@ -3,10 +3,15 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
+import { runOwnedProcess } from '../../harness-probe/src/process-control.mjs';
+import { allowedEnvironment } from '../../harness-probe/src/harness-runner.mjs';
+import { diagnostics } from '../server/diagnostics.mjs';
+import { assertControlledNativeCaseAssistantConfig } from '../server/skills/config-isolation.mjs';
 import { createCaseAssistantClient } from '../server/case-assistant/dsh-client.mjs';
 import { CaseAssistantMcpSession, startCaseAssistantMcp, apply } from '../server/case-assistant/mcp-session.mjs';
-import { caseAssistantPrompt, caseAssistantPatch, freezeCaseDesignSkill } from '../server/case-assistant/prompt.mjs';
+import { CASE_ASSISTANT_DISABLED_PLUGINS, caseAssistantPrompt, caseAssistantPatch, freezeCaseDesignSkill } from '../server/case-assistant/prompt.mjs';
 import { inspectDocument } from '../server/requirements/documents.mjs';
 import { docxFixture } from './fixtures/docx-image-fixture.mjs';
 
@@ -25,20 +30,49 @@ const response = () => ({ reply: '已设计前端用例。', questions: [], imag
 }] });
 const completed = { processResult: { exitCode: 0, termination: null, outputComplete: true, closeObserved: true },
   events: [{ type: 'status', phase: 'turn_end', reason: { kind: 'completed' } }, { type: 'final', text: '完成' }] };
-const probeOutput = [
-  '- id: agent-default-model', '    model: deepseek-flash',
-  '- id: llm-retry', '  disabled: true', '- id: skill-filesystem', '  disabled: true', '- id: tool-skill', '  disabled: true',
-  '- id: workbench-case-assistant-guard', '- id: workbench-case-assistant-mcp',
-].join('\n');
+const nativePackage = new URL('../native/node_modules/@deepseek-ai/dsh/', import.meta.url);
+const binary = fileURLToPath(new URL('lib/bin.js', nativePackage));
+const nativeVersion = JSON.parse(await fs.readFile(new URL('package.json', nativePackage), 'utf8')).version;
+const isolation = { guard: 'workbench-case-assistant-guard', mcp: 'workbench-case-assistant-mcp',
+  guardUrl: new URL('../server/case-assistant/mcp-session.mjs', import.meta.url).href,
+  disabledPlugins: CASE_ASSISTANT_DISABLED_PLUGINS, errorCode: 'CONFIG_REJECTED' };
+let probeOutput;
+test.before(async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'case-assistant-native-config-'));
+  try {
+    const patch = path.join(root, 'patch.yml');
+    await fs.writeFile(patch, caseAssistantPatch());
+    const result = await runOwnedProcess(process.execPath, [binary, '--profile', 'headless', '--patch', patch, '--dump-config'],
+      { cwd: root, env: allowedEnvironment({ DSH_HOME: root }), timeoutMs: 30000 });
+    assert.equal(result.exitCode, 0);
+    assert.equal(result.stderr.trim(), '');
+    assert.doesNotMatch(result.stdout, /^.*\bwarn(?:ing)?\b.*$/im);
+    probeOutput = result.stdout;
+  } finally { await fs.rm(root, { recursive: true, force: true }); }
+});
+test('native rc.2 effective config requires the model, both guard dependencies and every disabled plugin', () => {
+  assert.equal(nativeVersion, '0.2.0-rc.2');
+  assert.equal(new Set(CASE_ASSISTANT_DISABLED_PLUGINS).size, 42);
+  assert.equal(assertControlledNativeCaseAssistantConfig(probeOutput, isolation), true);
+  for (const [original, changed] of [
+    ['    - workbenchCaseAssistantGuard', '    - wrongGuard'],
+    ['    - headlessStartup', '    - wrongStartup'],
+    ['- id: llm-deepseek\n', '- id: llm-deepseek\n  config:\n    protocol: messages\n'],
+    [isolation.guardUrl, 'file:///wrong-guard.mjs'],
+    ['transport: streamable-http', 'transport: stdio'],
+    ...['plan-mode', 'spill-policy'].map(id => [new RegExp(`(- id: ${id}\\n(?:(?!- id:)[^\\n]*\\n)*?  disabled: )true`), '$1false']),
+  ]) {
+    const altered = probeOutput.replace(original, changed);
+    assert.ok(altered !== probeOutput, String(original));
+    assert.throws(() => assertControlledNativeCaseAssistantConfig(altered, isolation), /CONFIG_REJECTED/);
+  }
+});
 const probeConfig = async () => ({ exitCode: 0, termination: null, stdout: probeOutput });
 async function setup(t) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'case-assistant-dsh-'));
   t.after(async () => fs.rm(root, { recursive: true, force: true }));
-  const dshHome = path.join(root, 'dsh');
-  await fs.mkdir(path.join(dshHome, 'profiles', 'headless'), { recursive: true });
-  await fs.writeFile(path.join(dshHome, 'profiles', 'headless', 'package.json'), '{}');
-  return { root, config: { provider: 'deepseek-official', model: 'deepseek-flash', dshHome,
-    credentialProvider: async () => ({ apiKey: 'private-test-key', baseUrl: 'https://api.deepseek.com/v1' }) } };
+  return { root, config: { provider: 'deepseek-official', model: 'deepseek-flash', binary, nativeVersion,
+    homeRoot: path.join(root, 'home'), credentialProvider: async () => ({ apiKey: 'private-test-key' }) } };
 }
 const input = extra => ({ taskId: 'task-test', projectId: 'project-test', turnId: 'turn-test', messages, sources: [source], ...extra });
 async function call(url, name, args = {}) {
@@ -54,12 +88,22 @@ test('Skill is frozen with identity and the new patch keeps other tools and glob
   assert.match(caseAssistantPrompt(skill), /不执行测试/);
   assert.match(caseAssistantPatch(), /skill-filesystem\n  disabled: true/);
   const hooks = new Map();
-  apply({ tools: { schemas: () => [{ name: 'shell' }, { name: 'mcp__workbench-case-assistant__read_context' }] },
-    on: (event, handler) => hooks.set(event, handler) });
-  let denied;
-  hooks.get('agent/created')({ agent: { ctx: { tools: { presentAs: () => {}, restrict: value => { denied = value.deny; } } } } });
-  assert.deepEqual(denied, ['shell']);
-  assert.equal(hooks.get('tools/pre-execute')({ name: 'shell' }, () => 'bad').kind, 'deny');
+  const names = ['read_context', 'read_source', 'read_image', 'stage_cases', 'submit_response'].map(name => `mcp__workbench-case-assistant__${name}`);
+  let visible = names;
+  const agent = { ctx: { tools: { presentAs: mode => assert.equal(mode, 'native'),
+    restrict: ({ allow }) => assert.deepEqual(allow.toSorted(), names.toSorted()) } } };
+  apply({ tools: { guard: callback => hooks.set('guard', callback), schemas: scope => {
+    assert.equal(scope, agent); return visible.map(name => ({ name }));
+  } }, on: (event, handler) => hooks.set(event, handler),
+    provide: (key, value) => assert.deepEqual([key, value], ['workbenchCaseAssistantGuard', { ready: true }]) });
+  hooks.get('agent/created')({ agent });
+  const denied = JSON.stringify({ code: 'CASE_ASSISTANT_TOOL_DENIED' });
+  assert.equal(hooks.get('guard')({ name: names[0] }), undefined);
+  assert.equal(hooks.get('guard')({ name: 'shell' }), denied);
+  assert.deepEqual(hooks.get('tools/pre-execute')({ name: 'shell' }, assert.fail), { kind: 'deny', reason: denied });
+  for (visible of [names.slice(1), [...names, 'shell'], ['shell', ...names.slice(1)]]) {
+    assert.throws(() => hooks.get('agent/created')({ agent }), /CASE_ASSISTANT_TOOL_ISOLATION_INVALID/);
+  }
 });
 
 test('frozen source integrity, project identity and input bounds are enforced', () => {
@@ -313,6 +357,12 @@ test('MCP permits only scoped tools and denies unknown sources/paths without lea
   assert.match(unexpected.content[0].text, /ARGUMENTS_INVALID/);
   const origin = await fetch(endpoint.url, { method: 'POST', headers: { origin: 'https://other.example' }, body: '{}' });
   assert.equal(origin.status, 404);
+  for (const method of ['GET', 'DELETE']) {
+    const res = await fetch(endpoint.url, { method });
+    assert.equal(res.status, 405);
+    assert.equal(res.headers.get('allow'), 'POST');
+    assert.equal(await res.text(), '');
+  }
 });
 
 test('MCP field limits match workbook checks and provide an exact repair location', async t => {
@@ -369,7 +419,13 @@ test('new DSH round receives explicit history and prior draft, and returns only 
   const progress = [];
   const client = createCaseAssistantClient({ ...options, probeConfig, runHarness: async args => {
     endpointUrl = args.env.WORKBENCH_CASE_ASSISTANT_ENDPOINT;
-    assert.equal(args.env.DEEPSEEK_BASE_URL, 'https://api.deepseek.com/anthropic');
+    assert.equal(args.env.DEEPSEEK_BASE_URL, undefined);
+    assert.equal(args.env.DSH_HOME, path.join(options.config.homeRoot, 'turn-test'));
+    assert.deepEqual(args.args.slice(-2), ['--json', '-']);
+    assert.equal(args.stdin, caseAssistantPrompt(await freezeCaseDesignSkill()));
+    const attachments = path.join(args.env.DSH_HOME, 'attachments');
+    await fs.mkdir(attachments);
+    await fs.writeFile(path.join(attachments, 'image'), 'pixels', { mode: 0o400 });
     assert.ok(!args.args.includes('--session-id'));
     const context = await call(endpointUrl, 'read_context');
     assert.match(context.content[0].text, /上一轮检查发现待补充/);
@@ -381,7 +437,10 @@ test('new DSH round receives explicit history and prior draft, and returns only 
   assert.equal(client.available, true);
   const result = await client.generate(input({ previous: { reply: '上一轮检查发现待补充' }, onProgress: async event => progress.push(event.stage) }));
   assert.equal(result.cases.length, 1);
-  assert.equal(result.execution.engine, 'dsh');
+  assert.equal(result.execution.engine, 'dsh-native');
+  assert.equal(result.execution.native_dsh_version, nativeVersion);
+  assert.equal(result.execution.phase, 'run');
+  assert.deepEqual(await fs.readdir(options.config.homeRoot), []);
   assert.ok(progress.includes('CHECKING_DRAFT'));
   assert.ok(!JSON.stringify(result.execution).includes('private-test-key'));
   assert.ok(!JSON.stringify(result.execution).includes('原数据不变'));
@@ -405,6 +464,49 @@ test('process failure remains failure even after a valid draft was submitted', a
     return true;
   });
   await assert.rejects(fetch(endpointUrl));
+});
+
+test('both process phases record only allowlisted lifecycle data and clean up failed turns', async t => {
+  const options = await setup(t);
+  const journal = t.mock.method(diagnostics, 'record', async () => {});
+  const home = path.join(options.config.homeRoot, 'turn-test');
+  for (const [phase, event, spawnCode] of [
+    ['probe', { type: 'process_error', code: 'ENOENT' }, 'ENOENT'],
+    ['run', { type: 'stdin_error', code: 'EPIPE' }, 'EPIPE'],
+    ['run', { type: 'process_error', code: 'private-os-details' }, null],
+  ]) {
+    const failedProcess = { exitCode: 1, stderr: 'private-process-details' };
+    const client = createCaseAssistantClient({ ...options, probeConfig: async args => {
+      assert.equal(args.env.DSH_HOME, home);
+      assert.equal(args.env.DEEPSEEK_API_KEY, undefined);
+      assert.equal(args.env.DEEPSEEK_BASE_URL, undefined);
+      assert.equal(args.env.WORKBENCH_CASE_ASSISTANT_ENDPOINT, undefined);
+      assert.equal(args.args[0], binary);
+      assert.equal(args.args.at(-1), '--dump-config');
+      await fs.writeFile(path.join(home, 'readonly'), 'fixture', { mode: 0o400 });
+      if (phase === 'run') return probeConfig();
+      await args.onLifecycle(event);
+      return failedProcess;
+    }, runHarness: async args => {
+      assert.equal(phase, 'run');
+      await args.onLifecycle(event);
+      return { processResult: failedProcess, events: [{ type: 'error', message: 'private-startup-details' }] };
+    } });
+    await assert.rejects(client.generate(input()), error => {
+      const code = phase === 'probe' ? 'CASE_ASSISTANT_DSH_CONFIG_INVALID' : 'CASE_ASSISTANT_DSH_FAILED';
+      assert.equal(error.message, code);
+      const process = error.execution.process;
+      assert.equal(process.spawn_error_code, spawnCode);
+      assert.equal(process.exit_code, 1);
+      assert.equal(process.startup_error_seen, phase === 'run');
+      const [component, name, data, level] = journal.mock.calls.at(-1).arguments;
+      assert.deepEqual([component, name, level], ['case-assistant', 'generation.failed', 'error']);
+      assert.deepEqual([data.phase, data.error_code, data.process], [phase, code, process]);
+      assert.doesNotMatch(JSON.stringify(data), /private-/);
+      return true;
+    });
+    assert.deepEqual(await fs.readdir(options.config.homeRoot), []);
+  }
 });
 
 test('JSON recovery progress and safe evidence retain the single process and original limits', async t => {
@@ -437,6 +539,8 @@ test('tool JSON exhaustion has a specific failure; malformed transport and other
     ['DeepSeek Messages stream: tool input is invalid JSON', 'MALFORMED_RESPONSE', 'CASE_ASSISTANT_TOOL_JSON_INVALID'],
     ['DeepSeek Messages SSE contains invalid JSON', 'MALFORMED_RESPONSE', 'CASE_ASSISTANT_DSH_FAILED'],
     ['private-auth-details', 'AUTH', 'CASE_ASSISTANT_DSH_FAILED'],
+    ...['QUOTA', 'CONTEXT_WINDOW_EXCEEDED', 'INVALID_REQUEST', 'MISSING_CREDENTIAL', 'HTTP_502']
+      .map(code => ['private-provider-details', code, 'CASE_ASSISTANT_DSH_FAILED']),
   ]) {
     let starts = 0;
     const client = createCaseAssistantClient({ ...options, probeConfig, runHarness: async () => {
@@ -500,7 +604,7 @@ test('deadline abort is distinct from user cancellation and does not start DSH a
 
 test('availability requires a real configured runtime and task paths cannot escape its data root', async t => {
   const options = await setup(t);
-  assert.equal(createCaseAssistantClient({ ...options, config: { ...options.config, dshHome: path.join(options.root, 'missing') } }).available, false);
+  assert.equal(createCaseAssistantClient({ ...options, config: { ...options.config, binary: path.join(options.root, 'missing') } }).available, false);
   const client = createCaseAssistantClient({ ...options, probeConfig, runHarness: async () => completed });
   await assert.rejects(client.generate(input({ taskId: '../outside' })), /ID_INVALID/);
 });

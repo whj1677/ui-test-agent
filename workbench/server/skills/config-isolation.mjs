@@ -54,3 +54,30 @@ export function assertControlledDshConfig(output, { guard, mcp, errorCode, retry
   } else fail();
   return true;
 }
+
+export function assertControlledNativeCaseAssistantConfig(output, { guard, guardUrl, mcp, disabledPlugins, errorCode }) {
+  const fail = () => { throw new Error(errorCode); };
+  const modules = modulesIn(output);
+  if (!modules) fail();
+  const enabled = id => {
+    const row = modules.get(id);
+    if (!row || row.disabled) fail();
+    return row.text;
+  };
+  // rc.2 emits long file URLs as single-line folded YAML scalars.
+  const nameOf = row => /^  name: (?:>-\n    )?(.+)$/m.exec(row)?.[1].replace(/^(['"])(.*)\1$/, '$2');
+  const model = enabled('agent-default-model');
+  if (!/^    provider: deepseek-official$/m.test(model) || !/^    model: deepseek-flash$/m.test(model)) fail();
+  const provider = enabled('llm-deepseek');
+  if (nameOf(provider) !== '@deepseek-ai/dsh-llm-deepseek-api-key' || /^\s*protocol:/m.test(provider)) fail();
+  if (!/^    mode: native$/m.test(enabled('tools'))) fail();
+  for (const id of disabledPlugins) if (modules.get(id)?.disabled !== true) fail();
+  if (nameOf(enabled(guard)) !== guardUrl) fail();
+  const inject = /^  inject:\n((?:    - [^\n]+\n)+)/m.exec(enabled('headless-runner'))?.[1];
+  if (!inject?.includes('    - headlessStartup\n') || !inject.includes('    - workbenchCaseAssistantGuard\n')) fail();
+  const client = enabled(mcp);
+  if (nameOf(client) !== '@deepseek-ai/dsh-mcp-client' ||
+      !/^    transport: streamable-http$/m.test(client) || !/^    serverName: workbench-case-assistant$/m.test(client) ||
+      !/^    failOnStartupError: true$/m.test(client) || !/^    url: !!js process\.env\.WORKBENCH_CASE_ASSISTANT_ENDPOINT$/m.test(client)) fail();
+  return true;
+}

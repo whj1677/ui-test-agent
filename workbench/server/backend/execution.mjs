@@ -167,6 +167,7 @@ export async function executeBackendCase({ caseVersion, binding, execution, envi
       for (const [key] of url.searchParams) if (SECRET_KEY.test(key)) url.searchParams.set(key, '[REDACTED]');
       record.request = { method: spec.method, url: url.href, headers, ...(json === undefined ? {} : { json }) };
       await emit({ type: 'request-started', phase, request_id: spec.id, request: record.request });
+      if (phase !== 'cleanup' && outer.aborted) throw Error(signal?.aborted ? 'BACKEND_CANCELLED' : 'BACKEND_TIMEOUT');
       if (phase === 'setup') setupAttempted = true;
       result.requests_sent += 1;
       const response = await fetch(backendUrl(environment, requestPath), { method: spec.method, headers, ...(json === undefined ? {} : { body: JSON.stringify(json) }), signal: requestSignal, redirect: 'manual' });

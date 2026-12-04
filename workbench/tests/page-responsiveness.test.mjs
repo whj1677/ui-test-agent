@@ -78,11 +78,11 @@ test('batch status filtering renders locally without repeating history requests'
   t.after(()=>{for(const [key,value] of Object.entries(prior))value===undefined?delete globalThis[key]:globalThis[key]=value;});
   const rows=[{case_id:'pass',title:'Passed case',state:'FINISHED',result:'PASSED'},{case_id:'fail',title:'Failed case',state:'FINISHED',result:'FAILED'}];
   const dispose=await renderBatchPage({project:{project_id:'p',cases:[]},query:new URLSearchParams('batch_id=b'),showPage:value=>html=value,api:async()=>{reads++;return {batches:[{batch_id:'b',state:'FINISHED',items:rows}]};}});
-  // Opening a selected legacy batch reads the batch list and its execution records.
-  assert.equal(reads,2);
-  filter.onchange({target:{value:'failed'}});assert.equal(reads,2);
+  // Filtering a loaded batch reuses its detail response.
+  assert.equal(reads,1);
+  filter.onchange({target:{value:'failed'}});assert.equal(reads,1);
   assert.match(html,/<strong>Failed case<\/strong>/);assert.doesNotMatch(html,/<strong>Passed case<\/strong>/);
-  filter.onchange({target:{value:'all'}});assert.match(html,/<strong>Passed case<\/strong>/);assert.equal(reads,2);dispose();
+  filter.onchange({target:{value:'all'}});assert.match(html,/<strong>Passed case<\/strong>/);assert.equal(reads,1);dispose();
 });
 
 test('backend content is available without execution or readiness requests and keeps edit/version behavior',async t=>{

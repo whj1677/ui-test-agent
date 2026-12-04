@@ -1,8 +1,8 @@
 // Reports consume the same verified frozen bindings as the native console.
 // Keep this adapter separate from legacy execution/approval operations.
-export async function nativeReportRecords(manager, projectId) {
-  const view = await manager.console(projectId);
-  return view.records.filter(row => row.project_id === projectId && row.purpose === 'case' &&
+export async function nativeReportRecords(manager, projectId, { summary = false } = {}) {
+  const view = await manager.console(projectId, { summary });
+  const records = view.records.filter(row => row.project_id === projectId && row.purpose === 'case' &&
     row.recorded_counts_for_case === true && ['CURRENT', 'HISTORICAL'].includes(row.binding_status)).map(row => ({
     ...row,
     schema: 'workbench/native-dsh-report-run-v1',
@@ -16,4 +16,5 @@ export async function nativeReportRecords(manager, projectId) {
     qualification: 'NATIVE_EXECUTION_NOT_PRODUCT_APPROVAL', approval_status: 'NOT_APPROVED',
     files: (row.files || []).map(file => ({ ...file, sha256: file.sha256?.toUpperCase() })),
   }));
+  return summary ? { records, tasks: view.tasks } : records;
 }

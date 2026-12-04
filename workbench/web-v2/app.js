@@ -1,3 +1,5 @@
+import { describeError, errorCode, errorDetailsHtml } from './error-messages.js';
+import {createRecordPoller} from './record-polling.js';
 import {manualCheckFields} from './manual-check-plan.js';
 import { openScriptOperation, renderGeneration } from './script-actions.js';
 import { openDemonstrationDialog } from './demonstrations.js';
@@ -7,14 +9,14 @@ import {renderModelSettings} from './model-settings.js';
 import { openBatch, automationState, remedyHtml, batchHtml, reviewHtml, batchReasons, stateLabel, candidateReadiness, candidateOptionLabel, workspaceViewsHtml } from '/workspace/workflow.js';
 import { executionSteps, displayFailureStep, stepResultLabel, stepOutcomeNotice, executionMediaUrl, executionDisplayStatus, executionMediaFiles, windowRecordingNoticeHtml, enhanceMedia } from '/workspace/execution-media.js';
 import { executionIndexMeta, hasExecutionFeedbackDraft } from '/workspace/execution-list.js';
-import { ApiError, api as requestApi, downloadPackage, uploadCaseFile, uploadLocalCaseFile } from '/workspace/api.js';
+import { ApiError, api as requestApi, onApiMutation, downloadPackage, uploadCaseFile, uploadLocalCaseFile } from '/workspace/api.js';
 import { projectTargetsMarkup, targetCatalogMarkup, bindProjectTargets, requestCandidateTrialAuthorization } from './project-target-access.js';
 import { projectCaseSelection, selectionRouteIdentity } from './case-selection.js';
 import { trackProjectTests } from './project-test-progress.js';
 import { testBlockersHtml } from './test-blockers.js';
 import { renderProjectWorkflow } from './project-workflow.js';
 import { renderProjectSetup } from './project-setup.js';
-import { openCaseContentReview, pendingReviewItems } from './case-review.js';
+import { codegateCaseBadge, openCaseContentReview, pendingReviewItems } from './case-review.js';
 import { batchSummary, renderBatchPage } from './batch-view.js';
 import { loadNativeConsole, nativeConsoleModel, nativeScriptAvailability, nativeScriptsHtml, nativeRecordsHtml, bindNativeConsole } from './native-console-view.js';
 import { executionNotesHtml, mountExecutionNotes } from './execution-notes.js';
@@ -25,7 +27,7 @@ import { openCaseLifecycle, renderDeletedCases } from './case-lifecycle.js';
 // their existing completion/uncertainty rules and never inherit this signal.
 async function api(path, options = {}) {
   const read = ['GET','HEAD'].includes(String(options.method || 'GET').toUpperCase());
-  const signal = options.signal || (read && path.startsWith('/api/case-library/projects') ? navigationReadController?.signal : undefined);
+  const signal = read ? combineSignals(navigationReadController?.signal, options.signal) : options.signal;
   if (!read || !signal) return requestApi(path, options);
   const abortError = () => Object.assign(new Error('NAVIGATION_ABORTED'), {name:'AbortError'});
   if (signal.aborted) throw abortError();
@@ -39,15 +41,27 @@ async function api(path, options = {}) {
   finally { signal.removeEventListener('abort', aborted); }
 }
 
+function combineSignals(a, b) {
+  if (!a || a === b) return b || a;
+  if (!b) return a;
+  if (globalThis.AbortSignal?.any) return AbortSignal.any([a, b]);
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  if (a.aborted || b.aborted) abort();
+  else for (const signal of [a, b]) signal.addEventListener('abort', abort, { once: true, signal: controller.signal });
+  return controller.signal;
+}
+
 const state = {
-  projects: [], projectsLoaded: false, project: null, serviceReady: false, error: null,
+  projects: [], projectsLoaded: false, project: null, projectLoadedAt: 0, projectMutationVersion: 0, serviceReady: false, error: null,
   query: '', module: '', status: '', page: 1, pageSize: 10,
   caseType: '', activeProjectId: null,
   selected: new Map(), importDrafts: new Map(), caseVersion: null,
   editing: null, environmentDirty: false, allowNavigation: false,
 };
+onApiMutation(() => { state.projectLoadedAt = 0; state.projectMutationVersion++; });
 const app = document.querySelector('#app');
-const projectProgress = trackProjectTests(document.querySelector('#project-test-progress'), api);
+const projectProgress = trackProjectTests(document.querySelector('#project-test-progress'), requestApi);
 const loading = document.querySelector('#page-loading');
 const breadcrumbs = document.querySelector('#breadcrumbs');
 const sideNav = document.querySelector('.side-nav');
@@ -142,7 +156,7 @@ window.addEventListener('workbench-download-saved', event => {
   if (typeof event.detail?.fileName === 'string') toast(`已下载：${event.detail.fileName}（下载/测试Agent）`);
 });
 window.addEventListener('workbench-download-failed', () => toast('下载保存失败，请重试并导出诊断日志。', 'error'));
-function messageFor(error) { return errorLabels[error?.code || error?.message] || `操作失败：${error?.code || error?.message || 'UNKNOWN'}`; }
+function messageFor(error) { return typeof describeError === 'function' ? describeError(error) : errorLabels[error?.code || error?.message] || '操作未完成，请核对当前状态后重试。'; }
 let loadedRequirementsUi = null;
 async function loadWorkspaceModule(path) {
   let response;
@@ -211,7 +225,7 @@ function setService(ok, error = null) {
   void projectProgress.health(serviceHealth);
   const unavailable = serviceHealth && (serviceHealth.status !== 'ready' || serviceHealth.accepting === false);
   document.querySelector('.top-status').classList.toggle('error', !ok || Boolean(unavailable));
-  document.querySelector('#service-label').textContent = !ok ? (error?.message === 'HEALTH_CHECK_TIMEOUT' ? '连接检查超时 · 正在重试' : '连接检查未通过 · 正在重试') : unavailable ? '服务已暂停接收新任务 · 请查看故障记录' : '服务就绪 · 真实后端';
+  document.querySelector('#service-label').textContent = !ok ? (errorCode(error) === 'HEALTH_CHECK_TIMEOUT' ? '连接检查超时 · 正在重试' : '连接检查未通过 · 正在重试') : unavailable ? '服务已暂停接收新任务 · 请查看故障记录' : '服务就绪 · 真实后端';
   const versionLabel = document.querySelector('#workbench-version');
   const version = serviceHealth?.service_identity?.release?.version;
   if (versionLabel) versionLabel.textContent = version ? `版本 ${version}` : '版本待确认';
@@ -224,12 +238,12 @@ function updateRestartControl() {
   const restart = serviceHealth?.restart;
   const enabled = serviceHealth?.restart?.managed === true && serviceHealth?.restart?.available === true && !restartInProgress;
   button.disabled = !enabled;
-  button.title = enabled ? '在没有运行中任务时重启工作台' : restart?.managed !== true ? '当前服务未由受控启动器管理' : restart?.reason || '当前不可重启';
+  button.title = enabled ? '在没有运行中任务时重启工作台' : restart?.managed !== true ? '当前服务未由受控启动器管理' : restart?.reason ? messageFor(restart.reason) : '当前不可重启';
   if (restartInProgress) status.textContent = '正在恢复服务…';
   else if (status.dataset.state === 'failed') status.textContent = status.dataset.message || '重启未完成';
   else if (!serviceHealth) status.textContent = '连接检查尚未通过，暂不可重启';
   else if (restart?.managed !== true) status.textContent = '未托管，无法从此处重启';
-  else if (restart?.available !== true && restart?.reason) status.textContent = restart.reason;
+  else if (restart?.available !== true && restart?.reason) status.textContent = messageFor(restart.reason);
   else if (status.dataset.state !== 'success') status.textContent = '';
 }
 async function readServiceHealth() {
@@ -302,7 +316,7 @@ async function restartService() {
     void render(true);
   } catch (error) {
     setService(false);
-    status.dataset.state = 'failed'; status.dataset.message = error.message || messageFor(error);
+    status.dataset.state = 'failed'; status.dataset.message = messageFor(error);
     status.textContent = `重启未确认：${status.dataset.message}`;
     updateRestartControl();
   } finally {
@@ -395,12 +409,13 @@ async function loadProjects(isCurrent = () => true) {
   return result.projects;
 }
 async function loadProject(projectId, isCurrent = () => true) {
-  const request = ++projectReadSequence;
+  const request = ++projectReadSequence, version = state.projectMutationVersion;
   const loaded = await readProjectWithTimeout(`/api/case-library/projects/${encodeURIComponent(projectId)}`);
   // Ignore delayed reads after navigation or a newer request, including two
   // overlapping reads for the same project.
   if (request !== projectReadSequence || !isCurrent() || route().projectId !== projectId) return null;
   state.project = loaded;
+  state.projectLoadedAt = version === state.projectMutationVersion ? Date.now() : 0;
   const index = state.projects.findIndex((item) => item.project_id === projectId);
   if (index >= 0) state.projects[index] = loaded; else state.projects.unshift(loaded);
   return loaded;
@@ -418,19 +433,27 @@ function showPage(html) {
   const changedRoute = visiblePageRoute !== location.hash;
   loading.hidden = true; app.hidden = false; app.innerHTML = html;
   visiblePageRoute = location.hash;
+  if (document.querySelector('#codegate-project')) document.dispatchEvent(new Event('codegate-page'));
   if (changedRoute) window.scrollTo?.(0,0);
 }
 function showFatal(error) {
   loading.hidden = true; app.hidden = false; state.error = error; if(error.code==='WORKBENCH_UNREACHABLE')setService(false);
   setSidebarNavigation(null);
-  showPage(`<section class="empty"><h2>无法读取真实数据</h2><p>${esc(messageFor(error))}</p><button class="button primary" id="retry">重新连接</button></section>`);
+  showPage(`<section class="empty"><h2>无法读取真实数据</h2><p>${esc(messageFor(error))}</p>${errorDetailsHtml(error)}<button class="button primary" id="retry">重新连接</button></section>`);
   document.querySelector('#retry')?.addEventListener('click', () => render(true));
 }
 
-function openModal({ title, body, confirmLabel = '确认', onConfirm }) {
+function openModal({ title, body, confirmLabel = '确认', onConfirm, closeOnNavigate = false }) {
   const previousFocus = document.activeElement;
   modalRoot.innerHTML = `<div class="modal-backdrop"><section class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title"><header><h2 id="modal-title">${esc(title)}</h2><button class="icon-button" data-close aria-label="关闭">×</button></header><div class="modal-body">${body}</div><footer><button class="button" data-close>取消</button><button class="button primary" id="modal-confirm">${esc(confirmLabel)}</button></footer></section></div>`;
-  const close = () => { modalRoot.innerHTML = ''; previousFocus?.isConnected && previousFocus.focus(); };
+  const modal = modalRoot.querySelector('.modal');
+  const close = () => {
+    window.removeEventListener('hashchange', close);
+    if (!modal.isConnected) return;
+    modalRoot.replaceChildren();
+    if (previousFocus?.isConnected) previousFocus.focus();
+  };
+  if (closeOnNavigate) window.addEventListener('hashchange', close);
   modalRoot.querySelector('.modal').addEventListener('keydown', event => {
     const busy = modalRoot.querySelector('#modal-confirm').disabled;
     if (event.key === 'Escape' && !busy) { event.preventDefault(); close(); return; }
@@ -442,11 +465,12 @@ function openModal({ title, body, confirmLabel = '确认', onConfirm }) {
   });
   modalRoot.querySelectorAll('[data-close]').forEach((node) => node.addEventListener('click', close));
   modalRoot.querySelector('#modal-confirm').addEventListener('click', async () => {
+    if (!modal.isConnected) return;
     const invalid = [...modalRoot.querySelectorAll('input,textarea,select')].find(node => !node.checkValidity());
     if (invalid) { invalid.reportValidity(); invalid.focus(); return; }
     const button = modalRoot.querySelector('#modal-confirm'); button.disabled = true;
     const closeButtons = [...modalRoot.querySelectorAll('[data-close]')]; closeButtons.forEach(node => { node.disabled = true; });
-    try { await onConfirm(close); } catch (error) { toast(messageFor(error), 'error'); button.disabled = false; closeButtons.forEach(node => { node.disabled = false; }); }
+    try { await onConfirm(close); } catch (error) { if (!modal.isConnected) return; toast(messageFor(error), 'error'); button.disabled = false; closeButtons.forEach(node => { node.disabled = false; }); }
   });
   (modalRoot.querySelector('input:not([type=hidden]),textarea,select') || modalRoot.querySelector('[data-close]')).focus();
 }
@@ -574,11 +598,44 @@ async function renderProjectOverview(project, {initialEnvironment, signal, isCur
   if (!isCurrent() || signal?.aborted) return;
   setBreadcrumb([{label:'项目',href:'#/projects'},{label:project.name}]);
   showPage(`<div class="page-heading project-overview-heading"><div><p class="eyebrow">项目工作台</p><h1>${esc(project.name)}</h1><p>${esc(project.description || '按下面的流程完成准备、执行与结果核对。')}</p></div><a class="button" data-nav href="#/projects/${id}/auth">环境与登录</a></div><section class="panel"><div class="panel-body" role="status" aria-live="polite"><p>正在读取准备状态、运行记录和资料…</p><progress aria-label="正在读取项目状态"></progress><p class="muted">当前状态尚未取得，不代表已就绪或数量为 0。</p><div class="actions"><a class="button" data-nav href="#/projects/${id}/cases">查看用例</a><a class="button" data-nav href="#/projects/${id}/requirements">AI 用例助手</a><a class="button" data-nav href="#/projects/${id}/batches">测试记录</a></div></div></section>`);
+  const sources = api(`/api/case-library/projects/${id}/requirements/sources`, {signal});
+  const environment = initialEnvironment === undefined ? api(`/api/case-library/projects/${id}/environment?probe=0`, {signal}) : initialEnvironment;
+  let revision = 0;
+  function paint(html) {
+    const previous = globalThis.document?.querySelector('[data-overview-blockers]');
+    if (!previous) return showPage(html);
+    const template = document.createElement('template');
+    template.innerHTML = html;
+    for (const selector of ['[data-overview-blockers]', '.project-next', '.project-facts', '.recent-batch', '.recent-native-tasks']) {
+      const node = document.querySelector(selector), updated = template.content.querySelector(selector);
+      if (!node.isEqualNode(updated)) node.replaceWith(updated);
+    }
+  }
+  const refresh = () => {
+    const request = ++revision;
+    return paintProjectOverview(project, {id, hash, sourcesRead:sources, environmentRead:environment, signal, paint, isCurrent: () => request === revision && isCurrent()});
+  };
+  const onFinished = event => {
+    if (isCurrent() && event.detail?.projectId === project.project_id) void refresh().catch(error => {
+      if (isCurrent()) toast(describeError(error), 'error');
+    });
+  };
+  const dispose = () => {
+    revision++;
+    signal?.removeEventListener('abort', dispose);
+    globalThis.window?.removeEventListener('workbench-test-finished', onFinished);
+  };
+  globalThis.window?.addEventListener('workbench-test-finished', onFinished);
+  signal?.addEventListener('abort', dispose, {once:true});
+  await refresh();
+  return dispose;
+}
+
+async function paintProjectOverview(project, {id, hash, sourcesRead, environmentRead, signal, paint, isCurrent}) {
   const [batchResult, recordResult, sourceResult, environmentResult, automationResult, nativeResult] = await Promise.allSettled([
     api(`/api/case-library/projects/${id}/batches`, {signal}),
     api(`/api/case-library/projects/${id}/execution-records`, {signal}),
-    api(`/api/case-library/projects/${id}/requirements/sources`, {signal}),
-    initialEnvironment === undefined ? api(`/api/case-library/projects/${id}/environment`, {signal}) : Promise.resolve(initialEnvironment),
+    sourcesRead, environmentRead,
     loadAutomationReadiness(project, {signal}),
     loadNativeConsole(project, api, {signal}),
   ]);
@@ -637,8 +694,8 @@ async function renderProjectOverview(project, {initialEnvironment, signal, isCur
             : { index:2, title:'普通批次自动化已准备，可以检查运行范围', text:`${prepared} 条普通批次用例可进入运行检查；确认范围后才会执行。`, href:`${base}/cases`, action:'选择用例并运行' }
           : { index:2, title:'继续准备普通批次自动化', text:prepared === null ? '打开普通批次准备清单，重新读取每条用例的运行条件。' : `${prepared} 条普通批次用例可进入运行检查，${project.cases.length - prepared} 条仍需准备；以上是普通批次入口的准备状态；已有前端脚本可在脚本与运行页面复跑。`, href:`${base}/automation`, action:'继续准备自动化' };
   setBreadcrumb([{ label:'项目', href:'#/projects' }, { label:project.name }]);
-  showPage(`<div class="page-heading project-overview-heading"><div><p class="eyebrow">项目工作台</p><h1>${esc(project.name)}</h1><p>${esc(project.description || '按下面的流程完成准备、执行与结果核对。')}</p></div><a class="button" data-nav href="${base}/auth">环境与登录</a></div>
-    ${testBlockersHtml(latestNativeTask, project.project_id)}
+  paint(`<div class="page-heading project-overview-heading"><div><p class="eyebrow">项目工作台</p><h1>${esc(project.name)}</h1><p>${esc(project.description || '按下面的流程完成准备、执行与结果核对。')}</p></div><a class="button" data-nav href="${base}/auth">环境与登录</a></div>
+    <div data-overview-blockers>${testBlockersHtml(latestNativeTask, project.project_id)}</div>
     <section class="project-next" aria-label="建议下一步"><div class="project-next-label">下一步</div><div class="project-next-copy"><strong>${esc(next.title)}</strong><p>${esc(next.text)}</p></div><div class="actions project-next-actions"><a class="button primary" data-nav href="${next.href}">${next.action} →</a>${next.secondaryHref?`<a class="button" data-nav href="${next.secondaryHref}">${esc(next.secondaryAction)} →</a>`:''}</div></section>
     <section class="project-facts" aria-label="项目数据"><span><strong>${sources ? sources.length : '—'}</strong> 份资料</span><span><strong>${project.cases.length}</strong> 条用例</span><span><strong>${confirmed}</strong> 条已确认</span><span><strong>${count('UI')}</strong> 条前端</span><span><strong>${count('BACKEND')}</strong> 条后端</span>${count('UI') ? `<span><strong>${nativeModel ? new Set(nativeModel.cases.map(row => row.case_id)).size : '—'}</strong> 条当前用例有前端自测结果</span>` : ''}<span><strong>${records ? records.length : '—'}</strong> 条普通运行记录</span></section>
     <section class="panel recent-batch"><div class="panel-header"><div><span class="section-kicker">普通批次执行结果</span><h2>最近普通测试批次</h2></div><a class="text-link" data-nav href="${base}/execution-list${latest ? `?batch_id=${encodeURIComponent(latest.batch_id)}` : ''}">查看普通运行结果 →</a></div><div class="panel-body">${prepared === null ? '<p class="muted">普通批次准备状态未取得。</p>' : ''}${latest ? `<div class="batch-summary-head"><div><strong>${esc(fmtDate(latest.created_at))}</strong><p>${esc(latest.software_version || '软件版本未提供')} · ${esc(stateLabel(latest.state))}</p></div><span class="batch-total">共 ${latest.items.length} 条</span></div><div class="batch-result-metrics"><span class="passed"><strong>${latestBatchSummary.passed}</strong> 通过</span><span class="failed"><strong>${latestBatchSummary.failed}</strong> 失败</span><span><strong>${batchCount('RUNNING') + batchCount('QUEUED')}</strong> 进行中</span><span><strong>${batchCount('BLOCKED') + batchCount('CANCELLED') + batchCount('NOT_RUN')}</strong> 未完成</span></div>` : `<div class="batch-empty"><strong>${batches ? '还没有普通测试批次' : '普通批次数据暂未读取'}</strong><p>${batches ? '完成首次普通批次运行后，结果会显示在这里。' : '请稍后重试，或直接查看普通运行结果。'}</p></div>`}</div></section>
@@ -675,7 +732,7 @@ async function loadAutomationReadiness(project, {signal} = {}) {
 
 function automationStatusText({ item, reason, chosen }) {
   const backendLabels = { SCRIPT_MISSING:'尚无后端执行计划', CASE_VERSION_NOT_APPLICABLE:'执行计划不适用于此用例版本', SCRIPT_SELECTION_REQUIRED:'存在多个执行计划，请明确选择版本' };
-  if (reason) return (storedCaseType(item) === 'BACKEND' && backendLabels[reason]) || batchReasons[reason] || reason;
+  if (reason) return (storedCaseType(item) === 'BACKEND' && backendLabels[reason]) || batchReasons[reason] || messageFor(reason);
   return chosen ? candidateReadiness(chosen).label : '当前不可运行';
 }
 
@@ -710,13 +767,13 @@ async function renderAutomation(project, show, {signal, isCurrent = () => true} 
 }
 
 function changeProjectCases(project, ids, {restore = false, listQuery = '', discardDraft = false} = {}) {
-    try { openCaseLifecycle({project,ids,restore,discardDraft,openModal,mutate,jsonOptions,onChanged:updated=>{
+    try { openCaseLifecycle({project,ids,restore,discardDraft,isCurrent:currentNavigation(),openModal,mutate,jsonOptions,onChanged:updated=>{
       state.project=updated;
       const selected=selection(project.project_id);ids.forEach(id=>selected.delete(id));
       toast(restore?'用例已恢复。':'用例已移到“已删除”，可随时恢复。');
       const query=new URLSearchParams(listQuery);query.delete('selected');
       go(`#/projects/${project.project_id}/cases${query.size ? '?'+query : ''}`,true);
-    }}); } catch(error) { toast(error.message,'error'); }
+    }}); } catch(error) { toast(messageFor(error),'error'); }
 }
 async function renderCases(project) {
   const changeLifecycle = (ids, restore = false) => changeProjectCases(project, ids, {restore, listQuery:route().query});
@@ -741,7 +798,7 @@ async function renderCases(project) {
   const rows = pageItems.map((item) => {
     const content = currentContent(item); const checked = selected.has(item.case_id) ? 'checked' : '';
     return `<tr data-case-id="${esc(item.case_id)}"><td><input class="checkbox case-check" type="checkbox" aria-label="选择 ${esc(item.external_id)}" ${checked}></td>
-      <td><button class="case-link" data-open-case="${esc(item.case_id)}"><strong>${esc(item.external_id)}</strong><span>${esc(item.title)}</span><small>${esc(item.module || '未分模块')}</small></button></td><td>${esc(storedCaseType(item)==='UNCLASSIFIED'?'未分类':storedCaseType(item)==='BACKEND'?'后端':'前端')}</td>
+      <td><button class="case-link" data-open-case="${esc(item.case_id)}"><strong>${esc(item.external_id)}</strong><span>${esc(item.title)}</span><small>${esc(item.module || '未分模块')}</small></button>${codegateCaseBadge(item.case_id)}</td><td>${esc(storedCaseType(item)==='UNCLASSIFIED'?'未分类':storedCaseType(item)==='BACKEND'?'后端':'前端')}</td>
       <td><span class="badge ${content?.status === 'CONFIRMED' ? 'success' : 'warning'}">${content?.status === 'CONFIRMED' ? '内容已确认' : '内容待确认'}</span></td>
       <td><a data-nav href="#/projects/${project.project_id}/cases/${item.case_id}?version=${item.current_version}&tab=content">查看用例</a> <button class="button small" data-delete-case="${esc(item.case_id)}" aria-label="删除用例 ${esc(item.external_id)}">删除</button></td></tr>`;
   }).join('');
@@ -756,16 +813,35 @@ async function renderCases(project) {
         <div class="actions"><button class="button small" id="export-selected" ${selected.size ? '' : 'disabled'}>导出所选（${selected.size}）</button><button class="button small" id="export-all" ${project.cases.length ? '' : 'disabled'}>导出全部</button></div></div>
       <p class="muted">导出包含当前用例版本已登记的 DSH 脚本与公共依赖；JSON 文件包可随用例导入，历史运行结果与批准不会随包生效。</p>
       <p id="export-feedback" class="notice" hidden></p>
-      <p class="selection-note">已选 ${selected.size} 条 · 跨页保留，其中 ${[...selected].filter(id=>!filtered.some(c=>c.case_id===id)).length} 条不在当前筛选中。<button class="button small" id="select-filtered" ${filtered.length?'':'disabled'}>选择全部筛选结果（${filtered.length}）</button><button class="button small" id="clear-selection">清空选择</button><button class="button small" id="delete-selected" ${selected.size?'':'disabled'}>删除所选（${selected.size}）</button><button class="button primary" id="confirm-selected-content" ${pendingReviewItems(project,[...selected]).length?'':'disabled'}>批量核对所选用例（${pendingReviewItems(project,[...selected]).length}）</button></p>
+      <p class="selection-note"><span id="case-selection-count">已选 ${selected.size} 条 · 跨页保留，其中 ${[...selected].filter(id=>!filtered.some(c=>c.case_id===id)).length} 条不在当前筛选中。</span><button class="button small" id="select-filtered" ${filtered.length?'':'disabled'}>选择全部筛选结果（${filtered.length}）</button><button class="button small" id="clear-selection">清空选择</button><button class="button small" id="delete-selected" ${selected.size?'':'disabled'}>删除所选（${selected.size}）</button><button class="button primary" id="confirm-selected-content" ${pendingReviewItems(project,[...selected]).length?'':'disabled'}>批量核对所选用例（${pendingReviewItems(project,[...selected]).length}）</button></p>
       ${project.cases.length ? `<div class="table-wrap"><table><thead><tr><th><input id="page-select" class="checkbox" type="checkbox" aria-label="选择当前页" title="只选择本页；全项目请使用上方选择全部筛选结果"> 本页</th><th>编号 / 标题</th><th>类型</th><th>内容状态</th><th>操作</th></tr></thead><tbody>${rows || '<tr><td colspan="5">当前筛选无结果</td></tr>'}</tbody></table></div>
       <div class="pagination"><span>第 ${state.page} / ${pageCount} 页，共 ${filtered.length} 条</span><div><button class="button small" id="prev-page" ${state.page <= 1 ? 'disabled' : ''}>上一页</button><button class="button small" id="next-page" ${state.page >= pageCount ? 'disabled' : ''}>下一页</button></div></div>` : '<div class="empty"><h2>暂无用例</h2><p>上传 Excel 或平台 JSON 包，预览确认后才会写入项目。</p></div>'}
     </div></section>`);
   const rerender = () => { const q=new URLSearchParams();const back=route().query.get('return');if(back)q.set('return',back);if(transfer)q.set('assistant_import',transfer.preview_id);q.set('selected',[...selected].join(','));if(state.query)q.set('q',state.query);if(state.module)q.set('module',state.module);if(state.status)q.set('status',state.status);if(state.caseType)q.set('type',state.caseType);q.set('page',state.page);history.replaceState(null,'',`#/projects/${project.project_id}/cases?${q}`);return renderCases(project); };
-  document.querySelector('#clear-selection').onclick=()=>{selected.clear();void rerender();};
+  const filteredIds = new Set(filtered.map(item => item.case_id));
+  const updateSelection = () => {
+    const ids = [...selected], params = route().query;
+    params.set('selected', ids.join(','));
+    history.replaceState(null, '', `#/projects/${project.project_id}/cases?${params}`);
+    for (const selector of ['#workspace-cases','#workspace-scripts']) {
+      const link = document.querySelector(selector);
+      const path = link.href.slice(link.href.indexOf('#')).split('?')[0];
+      link.href = path + '?' + new URLSearchParams({selected:ids.join(',')});
+    }
+    document.querySelector('#case-selection-count').textContent = `已选 ${ids.length} 条 · 跨页保留，其中 ${ids.filter(id=>!filteredIds.has(id)).length} 条不在当前筛选中。`;
+    for (const [selector,label,count] of [['#export-selected','导出所选',ids.length],['#delete-selected','删除所选',ids.length],['#confirm-selected-content','批量核对所选用例',pendingReviewItems(project,ids).length]]) {
+      const button = document.querySelector(selector);
+      button.textContent = `${label}（${count}）`;
+      button.disabled = !count;
+    }
+    document.querySelectorAll('.case-check').forEach(box => {box.checked = selected.has(box.closest('tr').dataset.caseId);});
+    updatePageSelection();
+  };
+  document.querySelector('#clear-selection').onclick=()=>{selected.clear();updateSelection();};
   document.querySelector('#delete-selected').onclick=()=>changeLifecycle([...selected]);
   document.querySelectorAll('[data-delete-case]').forEach(button=>button.addEventListener('click',()=>changeLifecycle([button.dataset.deleteCase])));
-  document.querySelector('#select-filtered').onclick=()=>{selected.clear();filtered.forEach(item=>selected.add(item.case_id));void rerender();};
-  const reviewContent=ids=>{const reviewRoute=route().raw;return openCaseContentReview({project,ids,onError:error=>toast(error.message,'error'),isCurrent:()=>state.activeProjectId===project.project_id && route().raw===reviewRoute,onConfirmed:updated=>{
+  document.querySelector('#select-filtered').onclick=()=>{selected.clear();filtered.forEach(item=>selected.add(item.case_id));updateSelection();};
+  const reviewContent=ids=>{const reviewRoute=route().raw;return openCaseContentReview({project,ids,onError:error=>toast(messageFor(error),'error'),isCurrent:()=>state.activeProjectId===project.project_id && route().raw===reviewRoute,onConfirmed:updated=>{
     const uncertain=()=>toast('确认请求已提交，但返回数据无法核验。请刷新用例列表查看状态，确认前不要重复提交。','error');
     if(!updated || updated.project_id!==project.project_id || !Array.isArray(updated.cases) || updated.cases.some(row=>!row || typeof row!=='object' || !Array.isArray(row.versions) || row.versions.some(version=>!version || typeof version!=='object'))){uncertain();return;}
     if(ids.length===1){
@@ -811,10 +887,11 @@ async function renderCases(project) {
   document.querySelector('#type-filter')?.addEventListener('change', (event) => { state.caseType = event.target.value; state.page = 1; rerender(); });
   document.querySelector('#prev-page')?.addEventListener('click', () => { state.page -= 1; rerender(); }); document.querySelector('#next-page')?.addEventListener('click', () => { state.page += 1; rerender(); });
   document.querySelectorAll('[data-open-case]').forEach((button) => button.addEventListener('click', () => go(`#/projects/${encodeURIComponent(project.project_id)}/cases/${encodeURIComponent(button.dataset.openCase)}?tab=content&return=${encodeURIComponent(location.hash)}`)));
-  document.querySelectorAll('.case-check').forEach((checkbox) => checkbox.addEventListener('change', () => { const id = checkbox.closest('tr').dataset.caseId; checkbox.checked ? selected.add(id) : selected.delete(id); rerender(); }));
+  document.querySelectorAll('.case-check').forEach((checkbox) => checkbox.addEventListener('change', () => { const id = checkbox.closest('tr').dataset.caseId; checkbox.checked ? selected.add(id) : selected.delete(id); updateSelection(); }));
   const pageSelection = document.querySelector('#page-select');
-  if (pageSelection) { pageSelection.checked = pageItems.length > 0 && pageItems.every(item=>selected.has(item.case_id)); pageSelection.indeterminate = !pageSelection.checked && pageItems.some(item=>selected.has(item.case_id)); }
-  document.querySelector('#page-select')?.addEventListener('change', (event) => { for (const item of pageItems) event.target.checked ? selected.add(item.case_id) : selected.delete(item.case_id); rerender(); });
+  function updatePageSelection() { if (!pageSelection) return; pageSelection.checked = pageItems.length > 0 && pageItems.every(item=>selected.has(item.case_id)); pageSelection.indeterminate = !pageSelection.checked && pageItems.some(item=>selected.has(item.case_id)); }
+  updatePageSelection();
+  document.querySelector('#page-select')?.addEventListener('change', (event) => { for (const item of pageItems) event.target.checked ? selected.add(item.case_id) : selected.delete(item.case_id); updateSelection(); });
   document.querySelector('#export-selected')?.addEventListener('click', () => void exportCases(project, [...selected]));
   document.querySelector('#export-all')?.addEventListener('click', () => void exportCases(project, null));
 }
@@ -884,7 +961,7 @@ function importMappingIssueText(issue) {
   if (issue.code === 'MAPPING_AMBIGUOUS') return `${field}对应多个原表列（${(issue.headers || []).join('、')}），请手动选择。`;
   if (issue.code === 'MAPPING_REQUIRED') return `未识别${field}，请手动选择对应列。`;
   if (issue.code === 'MAPPING_HEADER_CONFLICT') return `原表列“${issue.header || ''}”同时匹配${(issue.fields || []).map(value => mappingLabels[value] || value).join('、')}，请核对列对应关系。`;
-  return issue.message || issue.code || '存在未确定的列，请手动核对。';
+  return issue.message || issue.code ? messageFor(issue.message || issue.code) : '存在未确定的列，请手动核对。';
 }
 function importMappingSummary(mapping, sheet) {
   const required = ['external_id', 'title', 'steps'];
@@ -897,7 +974,7 @@ function renderImport(project) {
   const nativeWorkbook = draft.upload?.workbook_export_format === 'workbench/case-xlsx-v1';
   const progress = ['选文件',nativeWorkbook?'来源核对与预览':'识别与预览','确认导入','结果'].map((label, index) => `<li class="${stage === index + 1 ? 'active' : stage > index + 1 ? 'done' : ''}"><span>${index + 1}</span>${label}</li>`).join('');
   let body = '';
-  if (stage === 1) body = `<div class="dropzone"><div><h2>选择测试用例文件</h2><p class="muted">Excel（.xlsx，含企业加密文档）请通过本机窗口选择原文件；CSV 和平台用例包（.json）可在下方上传。最大 10 MiB，读取后先预览，再确认导入。</p><div class="actions center-actions"><button class="button primary" id="upload-local-excel" ${draft.busy ? 'disabled' : ''}>选择本机 Excel</button><a class="button" href="/workspace/test-case-template.xlsx" download="测试用例模板.xlsx">下载用例模板</a></div><input id="import-file" type="file" accept=".csv,.json" ${draft.busy ? 'disabled' : ''}><p class="preserve-text" id="import-file-name" role="status">尚未选择 CSV / JSON 文件</p><p class="muted" id="import-file-help">选择文件只用于本次导入，不会立即上传；点击“上传并读取”后文件会保存，确认导入前不会新增用例。</p>${draft.uploadError ? `<p class="notice warning" role="alert" data-import-upload-error>${esc(draft.uploadError)}</p>` : ''}<div class="actions center-actions"><button class="button" id="upload-file" disabled aria-describedby="import-file-name import-file-help">${draft.busy ? '正在读取…' : '上传并读取'}</button></div></div></div>`;
+  if (stage === 1) body = `<div class="dropzone"><div><h2>选择测试用例文件</h2><p class="muted">Excel（.xlsx，含企业加密文档）请通过本机窗口选择原文件；CSV 和平台用例包（.json）可在下方上传。最大 10 MiB，读取后先预览，再确认导入。</p><div class="actions center-actions"><button class="button primary" id="upload-local-excel" ${draft.busy ? 'disabled' : ''}>选择本机 Excel</button><a class="button" href="/workspace/test-case-template.xlsx" download="测试用例模板.xlsx">下载用例模板</a></div><input id="import-file" type="file" accept=".csv,.json" ${draft.busy ? 'disabled' : ''}><p class="preserve-text" id="import-file-name" role="status">尚未选择 CSV / JSON 文件</p><p class="muted" id="import-file-help">选择文件只用于本次导入，不会立即上传；点击“上传并读取”后文件会保存，确认导入前不会新增用例。</p>${draft.uploadError ? `<div class="notice warning" role="alert" data-import-upload-error><p>${esc(messageFor(draft.uploadError))}</p>${errorDetailsHtml(draft.uploadError)}</div>` : ''}<div class="actions center-actions"><button class="button" id="upload-file" disabled aria-describedby="import-file-name import-file-help">${draft.busy ? '正在读取…' : '上传并读取'}</button></div></div></div>`;
   if (stage === 2) body = renderMappingStage(draft);
   if (stage === 3) body = renderPreviewStage(draft, project.project_id);
   if (stage === 4) body = `<div class="empty"><h2>导入确认已完成</h2><p>本次新增 ${draft.result.result.added} 条；重复跳过 ${draft.result.result.skipped_duplicate} 条；冲突跳过 ${draft.result.result.skipped_conflict} 条；无法导入跳过 ${draft.result.result.skipped_unimportable} 条。</p><p>登记脚本 ${draft.result.result.scripts_added || 0} 份（含依赖）；未新增脚本 ${draft.result.result.scripts_skipped || 0} 份。导入稿件均为“未执行、未首审”，不计用例通过。</p><div class="actions center-actions"><button class="button" id="import-another">继续导入</button><a class="button" data-nav href="#/projects/${encodeURIComponent(project.project_id)}/automation?type=UI">查看脚本与运行</a><a class="button primary" data-nav href="#/projects/${encodeURIComponent(project.project_id)}/cases">返回用例</a></div></div>`;
@@ -929,7 +1006,7 @@ function renderMappingStage(draft) {
 function importIncomingCount(preview, decisions = {}) { return preview.items.reduce((count, item) => count + (item.classification === 'NEW' || item.classification === 'PENDING_CLARIFICATION' || item.classification === 'CONFLICT' && decisions[item.candidate_key] === 'IMPORT_COPY' ? 1 : 0), 0); }
 function importPreviewIssueHtml(issue) {
   if (issue.code === 'EXTERNAL_ID_COLLISION_DIFFERENT_SOURCE') return `<div class="issue notice warning ${issue.severity === 'ERROR' ? 'error' : ''}"><strong>编号已存在但来源身份不同，确认后独立新增，不会覆盖原用例。</strong></div>`;
-  return `<div class="issue ${issue.severity === 'ERROR' ? 'error' : ''}">${esc(issue.code)} · ${esc(issue.message)}</div>`;
+  return `<div class="issue ${issue.severity === 'ERROR' ? 'error' : ''}">${esc(messageFor(issue.message || issue.code))}</div>`;
 }
 function renderPreviewStage(draft, projectId = '') {
   const preview = draft.preview; const uncertain = Boolean(draft.confirmUncertain) && draft.confirmUncertain.previewId === preview.preview_id; const decisions = uncertain ? draft.confirmUncertain.decisions : draft.decisions || (draft.decisions = {});
@@ -957,7 +1034,7 @@ function bindImport(project, draft, stage) {
         draft.upload = upload; draft.preview = null; draft.result = null; draft.decisions = {}; draft.collisionAck = false;
         if (importRequestCurrent(draft, request)) toast('本机 Excel 已读取；确认前不会新增用例。');
       } catch (error) {
-        if (importRequestCurrent(draft, request) && (error?.code || error?.message) !== 'REQUIREMENT_LOCAL_PICK_CANCELLED') draft.uploadError = messageFor(error);
+        if (importRequestCurrent(draft, request) && errorCode(error) !== 'REQUIREMENT_LOCAL_PICK_CANCELLED') draft.uploadError = error;
       } finally {
         if (importRequestOwns(draft, request)) { draft.busy = false; if (importRequestCurrent(draft, request)) renderImport(project); }
       }
@@ -975,7 +1052,7 @@ function bindImport(project, draft, stage) {
         if (importRequestCurrent(draft, request)) toast('文件已读取。');
       } catch (error) {
         if (importRequestCurrent(draft, request)) {
-          if ((error?.code || error?.message) === 'CASE_CSV_ENCODING_UNSUPPORTED') draft.uploadError = messageFor(error);
+          if (errorCode(error) === 'CASE_CSV_ENCODING_UNSUPPORTED') draft.uploadError = error;
           else toast(messageFor(error), 'error');
         }
       } finally {
@@ -1043,7 +1120,7 @@ function bindImport(project, draft, stage) {
         }
       } catch (error) {
         if (importRequestOwns(draft, request)) {
-          const code = error?.code || error?.message;
+          const code = errorCode(error);
           const rejectionStatus = ({ CASE_PREVIEW_NOT_FOUND:404, CASE_PROJECT_NOT_FOUND:404, CASE_IMPORT_PREVIEW_STALE:409, CASE_PROJECT_REVISION_CONFLICT:409, UNTRUSTED_LOCAL_ORIGIN:403, INVALID_JSON:400, REQUEST_TOO_LARGE:413 })[code];
           const knownRejection = Number.isInteger(rejectionStatus) && error?.status === rejectionStatus;
           const definite = !priorUncertain && knownRejection;
@@ -1131,7 +1208,7 @@ function automationSection(project, item, version, data, registeredTargetIds = n
       : isUserTarget && !currentCaseVersion ? '历史用例版本不可授权用户登记环境；请切换到当前用例版本'
         : isUserTarget && !latestCandidate ? '此候选已过期；新候选不继承旧授权，请选择最新候选'
       : !selected ? `对应历史版本v${c.selection.case_version}，不适用于当前所选v${version.version}`
-        : c.reason ? (trialReasons[c.reason] || c.reason) : null;
+        : c.reason ? (trialReasons[c.reason] || messageFor(c.reason)) : null;
     const needsAuthorization = Boolean(exactScope && selected && currentCaseVersion && latestCandidate && isUserTarget && c.reason === 'TRIAL_NOT_AUTHORIZED');
     const canRun = !reason;
     const authorizeButton = needsAuthorization ? `<button class="button primary" data-candidate-authorize="${i}">明确授权此候选的正常技术试跑</button><p class="muted">仅适用于当前项目、用例版本、候选文件包和登记环境；授权后仍须重新检查并确认运行。</p>` : '';
@@ -1139,9 +1216,9 @@ function automationSection(project, item, version, data, registeredTargetIds = n
       ? '<p class="notice warning">无法读取本项目登记环境，当前不能核实授权目标；刷新页面后重试。</p>' : '';
     const negativeButton = route().query.get('validation')==='negative' && !isUserTarget && c.reason !== 'TRIAL_NOT_AUTHORIZED'
       ? `<button class="button" data-candidate-trial="${i}" data-lane="negative" ${canRun?'':'disabled'}>受控故障验证（不调用模型）</button>` : '';
-    return `<article class="preview-item"><h3>${c.script_version?'脚本 S'+c.script_version:'历史脚本'} · 候选 v${c.selection.candidate_version} · 用例 v${c.selection.case_version}</h3><p>环境：${esc(c.selection.environment_id)} · ${esc(statusText(c.technical_status))} · ${c.human_review_status==='NOT_REQUIRED'?'自测通过，可运行':`人工核对：${esc(statusText(c.human_review_status))}（未批准）`}</p>${reason?`<p class="notice warning">${esc(reason)}</p>`:''}${lookupNotice}${c.human_review_status==='NOT_REQUIRED' && !c.requirement_review?'':reviewHtml(c.requirement_review)}<p>脚本资格：${reason?'当前不可运行':c.human_review_status==='NOT_REQUIRED'?'自测通过，可运行':'限定技术试跑，未批准'}</p><a data-nav href="#/history?task_id=${encodeURIComponent(c.source_task_id)}">查看来源任务</a> · <a data-nav href="${records}">查看已有运行</a> · <a data-nav href="#/projects/${encodeURIComponent(project.project_id)}/cases/${encodeURIComponent(item.case_id)}?version=${c.selection.case_version}">查看脚本对应的用例版本</a><details><summary>候选代码与文件清单</summary>${c.files.map(f=>`<p>${esc(f.path)} · ${f.bytes}字节 <code>${esc(f.sha256)}</code>${f.file_id?` <button class="button" data-candidate-code="${esc(c.source_task_id)}|${esc(f.file_id)}">查看代码</button>`:' · 文件登记缺失'}</p>`).join('')}<pre class="candidate-code" hidden></pre></details>${authorizeButton}<button class="button primary" data-candidate-trial="${i}" ${canRun?'':'disabled'}>${c.human_review_status==='NOT_REQUIRED'?'运行当前脚本':'试跑当前文件包'}（不调用模型）</button>${negativeButton}<details><summary>技术身份</summary><pre>${esc(JSON.stringify(c.selection,null,2))}</pre></details></article>`;
+    return `<article class="preview-item"><h3>${c.script_version?'脚本 S'+c.script_version:'历史脚本'} · 候选 v${c.selection.candidate_version} · 用例 v${c.selection.case_version}</h3>${codegateCaseBadge(item.case_id, true)}<p>环境：${esc(c.selection.environment_id)} · ${esc(statusText(c.technical_status))} · ${c.human_review_status==='NOT_REQUIRED'?'自测通过，可运行':`人工核对：${esc(statusText(c.human_review_status))}（未批准）`}</p>${reason?`<p class="notice warning">${esc(reason)}</p>`:''}${lookupNotice}${c.human_review_status==='NOT_REQUIRED' && !c.requirement_review?'':reviewHtml(c.requirement_review)}<p>脚本资格：${reason?'当前不可运行':c.human_review_status==='NOT_REQUIRED'?'自测通过，可运行':'限定技术试跑，未批准'}</p><a data-nav href="#/history?task_id=${encodeURIComponent(c.source_task_id)}">查看来源任务</a> · <a data-nav href="${records}">查看已有运行</a> · <a data-nav href="#/projects/${encodeURIComponent(project.project_id)}/cases/${encodeURIComponent(item.case_id)}?version=${c.selection.case_version}">查看脚本对应的用例版本</a><details><summary>候选代码与文件清单</summary>${c.files.map(f=>`<p>${esc(f.path)} · ${f.bytes}字节 <code>${esc(f.sha256)}</code>${f.file_id?` <button class="button" data-candidate-code="${esc(c.source_task_id)}|${esc(f.file_id)}">查看代码</button>`:' · 文件登记缺失'}</p>`).join('')}<pre class="candidate-code" hidden></pre></details>${authorizeButton}<button class="button primary" data-candidate-trial="${i}" ${canRun?'':'disabled'}>${c.human_review_status==='NOT_REQUIRED'?'运行当前脚本':'试跑当前文件包'}（不调用模型）</button>${negativeButton}<details><summary>技术身份</summary><pre>${esc(JSON.stringify(c.selection,null,2))}</pre></details></article>`;
   }).join('');
-  return `<section class="panel" data-testid="case-automation"><div class="panel-header"><h2>自动化脚本</h2></div><div class="panel-body"><p>运行已有脚本不调用模型。执行结果只对应所选用例与脚本版本。</p>${cards||`<p class="notice">${esc(data.error||'此用例尚无已提交的自主建例文件包；不会自动重新生成。')}</p>`}<p>请使用顶部“生成自动化脚本 / 重新生成脚本”或“更多 → 基于问题修订”。<a data-nav href="#/projects/${project.project_id}/generation">查看生成记录</a></p><details><summary>历史受控任务与兼容能力</summary><a data-nav href="#/projects/${project.project_id}/build-tasks">查看本项目既有开发任务</a>${version.version===1&&version.content.status==='CONFIRMED'&&(E2E01_ENVIRONMENTS[version.content.external_id]||AUTH01_ENVIRONMENTS[version.content.external_id])?'<p>仅适用于已登记的合成验证环境；不会扩展为通用业务规则。</p><button class="button" id="create-legacy-build">创建已有专项建例任务（不启动）</button>':''}</details></div></section>`;
+  return `<section class="panel" data-testid="case-automation"><div class="panel-header"><h2>自动化脚本</h2></div><div class="panel-body"><p>运行已有脚本不调用模型。执行结果只对应所选用例与脚本版本。</p>${cards||`<p class="notice">${esc(data.error ? messageFor(data.error) : '此用例尚无已提交的自主建例文件包；不会自动重新生成。')}</p>`}<p>请使用顶部“生成自动化脚本 / 重新生成脚本”或“更多 → 基于问题修订”。<a data-nav href="#/projects/${project.project_id}/generation">查看生成记录</a></p><details><summary>历史受控任务与兼容能力</summary><a data-nav href="#/projects/${project.project_id}/build-tasks">查看本项目既有开发任务</a>${version.version===1&&version.content.status==='CONFIRMED'&&(E2E01_ENVIRONMENTS[version.content.external_id]||AUTH01_ENVIRONMENTS[version.content.external_id])?'<p>仅适用于已登记的合成验证环境；不会扩展为通用业务规则。</p><button class="button" id="create-legacy-build">创建已有专项建例任务（不启动）</button>':''}</details></div></section>`;
 }
 function bindAutomation(project, item, version, data) {
   document.querySelector('#demonstrate-case')?.addEventListener('click', () => {
@@ -1191,7 +1268,7 @@ function bindAutomation(project, item, version, data) {
             if (!authorizationCurrent() || !guard.isCurrent()) return;
             const current = refreshed.candidates.find(row => sameTrialSelection(row.selection, selection));
             if (!current || !current.applies_to_selected_version || current.reason) {
-              toast(`授权已保存，但重新读取的候选准备状态仍未就绪：${current ? trialReasons[current.reason] || current.reason : '精确候选已变化或不可用'}。未启动试跑。`, 'error');
+              toast(`授权已保存，但重新读取的候选准备状态仍未就绪：${current ? trialReasons[current.reason] || messageFor(current.reason) : '精确候选已变化或不可用'}。未启动试跑。`, 'error');
               return;
             }
             await launchBatch(project, 'single', [selection.case_id], [current.selection],
@@ -1216,7 +1293,7 @@ async function renderCaseDetail(project,item,requestedVersion,isCurrent=()=>true
     setBreadcrumb([{label:'项目',href:'#/projects'},{label:project.name,href:`#/projects/${project.project_id}/cases`},{label:content.external_id}]);
     const ui=await loadBackendFeature();
     if(!isCurrent())return;
-    return ui.renderBackendCase({project,item,version,query:q,showPage,go,toast,api,launchBatch,
+    return ui.renderBackendCase({signal:navigationReadController.signal,project,item,version,query:q,showPage,go,toast,api,launchBatch,
       onDirty:dirty=>{state.editing=dirty?{kind:'backend-plan',dirty:true}:null;},
       onDelete,onEdit:()=>openCaseEdit(project,item,version)});
   }
@@ -1253,14 +1330,14 @@ async function renderCaseDetail(project,item,requestedVersion,isCurrent=()=>true
   const expiredTargetCandidate = Boolean(chosenIsUserTarget && !isLatestListedCandidate(automation, chosen));
   const reasonText = hasNativeDrafts && reason==='SCRIPT_MISSING' ? nativeScriptStatus.notice : hasNativeHistory && !hasNativeScripts && reason==='SCRIPT_MISSING' ? nativeScriptStatus.notice : hasNativeScripts && reason==='SCRIPT_MISSING' ? '已有 DSH 脚本，可查看结果与证据；请在自动化脚本页的“选择已有脚本复跑”中核对后运行' : nativeModel.load_error && reason==='SCRIPT_MISSING' ? 'DSH 状态读取失败，暂不能判断脚本是否缺失' : historicalTargetCandidate ? '用户登记环境不接受历史用例版本授权'
     : expiredTargetCandidate ? '此候选已过期，新候选不继承旧授权'
-      : batchReasons[reason] || reason;
+      : batchReasons[reason] || messageFor(reason);
   const reasonAction = (hasNativeHistory || hasNativeDrafts) && reason==='SCRIPT_MISSING' ? `<a data-nav href="${base}?version=${version.version}&tab=scripts">查看 DSH 已有脚本</a>` : historicalTargetCandidate
     ? `<a data-nav href="${base}?version=${item.current_version}&tab=scripts">查看当前用例版本的候选</a>`
     : expiredTargetCandidate ? `<a data-nav href="${base}?version=${version.version}&tab=scripts">查看最新候选</a>`
     : canAuthorizeChosen
     ? `<a data-nav href="${base}?version=${version.version}&tab=scripts">前往此候选明确授权正常技术试跑</a>`
     : remedyHtml({case_id:item.case_id,case_version:version.version,reason},project.project_id);
-  showPage(`<div class="page-heading case-heading"><div><a data-nav href="${esc(back)}">← ${esc(backLabel)}</a><h1>${esc(content.external_id)} · ${esc(content.title)}</h1><p>${esc(content.module||'未填写模块')} · 用例 v${version.version}</p></div><div class="actions"><button class="button${preferNative || !reason || reason==='SCRIPT_SELECTION_REQUIRED'?' primary':''}" id="run-case" ${reason?'disabled':''} title="${esc(reasonText||'运行已有脚本，不调用模型')}">运行此用例</button><button class="button${!applicable.length && !preferNative?' primary':''}" id="generate-case">${applicable.length||hasNativeScripts||hasNativeDrafts?'重新生成脚本':'生成自动化脚本'}</button>${content.case_type!=='BACKEND'&&content.status==='CONFIRMED'&&version.version===item.current_version?'<button class="button" id="demonstrate-case">人工示范</button>':''}<details class="script-menu"><summary>更多</summary><button class="button" id="revise-case" ${applicable.length?'':'disabled'}>基于问题修订</button><button class="button" id="report-case" ${!historyRows.length && (nativeModel.records.length || hasNativeDrafts)?'hidden':''}>导出本用例报告</button></details></div></div>
+  showPage(`<div class="page-heading case-heading"><div><a data-nav href="${esc(back)}">← ${esc(backLabel)}</a><h1>${esc(content.external_id)} · ${esc(content.title)}</h1>${codegateCaseBadge(item.case_id, true)}<p>${esc(content.module||'未填写模块')} · 用例 v${version.version}</p></div><div class="actions"><button class="button${preferNative || !reason || reason==='SCRIPT_SELECTION_REQUIRED'?' primary':''}" id="run-case" ${reason?'disabled':''} title="${esc(reasonText||'运行已有脚本，不调用模型')}">运行此用例</button><button class="button${!applicable.length && !preferNative?' primary':''}" id="generate-case">${applicable.length||hasNativeScripts||hasNativeDrafts?'重新生成脚本':'生成自动化脚本'}</button>${content.case_type!=='BACKEND'&&content.status==='CONFIRMED'&&version.version===item.current_version?'<button class="button" id="demonstrate-case">人工示范</button>':''}<details class="script-menu"><summary>更多</summary><button class="button" id="revise-case" ${applicable.length?'':'disabled'}>基于问题修订</button><button class="button" id="report-case" ${!historyRows.length && (nativeModel.records.length || hasNativeDrafts)?'hidden':''}>导出本用例报告</button></details></div></div>
   ${tab==='results'||preferNative?`<details class="case-run-preparation"><summary>${preferNative?'历史脚本准备与版本（旧流程）':'用例版本与再次运行准备'}</summary><p class="muted">${preferNative?'本轮 DSH 脚本与原稿复跑请进入“自动化脚本”；此处仅保留旧流程版本。':'这里检查当前环境和脚本，历史运行结果保留在下方。'}</p>`:''}<div class="case-context"><label>用例版本 <select id="content-version">${[...item.versions].reverse().map(v=>`<option value="${v.version}" ${v.version===version.version?'selected':''}>v${v.version}${v.version===item.current_version?' · 当前':' · 历史只读'}</option>`).join('')}</select></label><label>脚本版本 <select id="script-version"><option value="">${applicable.length?'请选择':nativeScriptStatus.label}</option>${applicable.map((c,i)=>`<option value="${i}" ${c===chosen?'selected':''}>${esc(candidateOptionLabel(c))}</option>`).join('')}</select></label><span>脚本资格：${chosen?chosen.selection?.kind==='HTTP_JSON'?'HTTP 技术计划（非产品验收）':chosen.human_review_status==='NOT_REQUIRED'?'自测通过，可运行':'候选未批准':hasNativeDrafts&&!hasNativeScripts?'DSH 稿件 · 未执行':hasNativeScripts?'DSH 自测 · 人工首审未登记':hasNativeHistory?'DSH 历史记录 · 待核验':'尚未选择'}</span>${reason?`<span class="muted">${esc(reasonText)} · ${reasonAction}</span>`:''}${recommendation?`<p>推荐 ${esc(candidateOptionLabel(recommendation))}；请选择后核对本次运行。</p>`:''}</div>${tab==='results'||preferNative?'</details>':''}
   <nav class="case-tabs" aria-label="用例详情页签">${[['results','运行结果'],['content','用例内容'],['scripts','脚本与复跑'],['history','历史记录']].map(([key,label])=>`<a data-nav href="${tabLink(key)}" ${tab===key?'aria-current="page" class="active"':''}>${label}</a>`).join('')}</nav>
   ${tab==='scripts'?nativeScriptsHtml(project,nativeModel,{caseDetail:true}):tab==='history'?nativeRecordsHtml(project,nativeModel,{selectedRunId:q.get('native_run'),caseDetail:true}):''}
@@ -1282,7 +1359,7 @@ async function renderCaseDetail(project,item,requestedVersion,isCurrent=()=>true
   document.querySelector('#create-legacy-build')?.addEventListener('click',async e=>{e.target.disabled=true;try{if(AUTH01_ENVIRONMENTS[content.external_id])await createAuth01BuildTask(project,item,version);else await createE2E01BuildTask(project,item,version);}catch(error){toast(messageFor(error),'error');e.target.disabled=false;}});
   if(tab==='results'){
     if(!q.has('run_id') && !q.has('batch_id') && (nativeModel.records.length||nativeModel.load_error)) document.querySelector('#case-results').outerHTML=nativeRecordsHtml(project,nativeModel,{selectedRunId:q.get('native_run')||nativeModel.latest[0]?.run_id,caseDetail:true});
-    else { await renderExecutionRecords(project,{item,version}); if(!q.has('batch_id'))document.querySelector('#case-results')?.insertAdjacentHTML('beforebegin',nativeRecordsHtml(project,nativeModel,{selectedRunId:q.get('native_run'),caseDetail:true})); }
+    else { await mountExecutionRecords(project,{item,version},records); if(!q.has('batch_id'))document.querySelector('#case-results')?.insertAdjacentHTML('beforebegin',nativeRecordsHtml(project,nativeModel,{selectedRunId:q.get('native_run'),caseDetail:true})); }
   }
   bindNativeConsole();
   if(q.get('demo')==='1' && content.status==='CONFIRMED' && version.version===item.current_version){
@@ -1451,22 +1528,24 @@ function buildTaskActions(project, task) {
   if (task.active_attempt_id) actions.push('<button class="button danger" id="stop-build">取消当前任务</button>');
   return actions.join('');
 }
-function renderBuildTaskDetail(project, task) {
+function renderBuildTaskDetail(project, task, refresh) {
   if (task.authorization?.logical_id) return renderDevelopmentDetail(project, task);
   setBreadcrumb([{label:'项目',href:'#/projects'},{label:project.name,href:`#/projects/${encodeURIComponent(project.project_id)}/cases`},{label:'建例任务',href:`#/projects/${encodeURIComponent(project.project_id)}/build-tasks`},{label:task.source?.external_id || task.task_id}]);
   const content=task.input_bundle?.snapshot?.content; const originalLatest=task.candidates?.at(-1);
   const latest=originalLatest?{...originalLatest,trial_runs:originalLatest.trial_runs?.map(run=>({...run,failure_step:displayFailureStep(run)}))}:null;
   const steps=(content?.steps || []).map((step)=>`<article class="step-pair"><div class="step-number">${step.order}</div><div><small>动作</small><p>${esc(step.action)}</p></div><div><small>对应预期</small><p>${esc(step.expected)}</p></div></article>`).join('');
-  const runs=(latest?.trial_runs || []).map((run)=>`<article class="preview-item"><header><div><h3>${esc(run.executed_external_id)} · ${esc(run.run_id)}</h3><p>入口 ${esc(run.entry_route)} · 候选 v${run.candidate_version} · ${esc(short(run.candidate_sha256,20))}${run.run_type ? ` · ${esc(run.run_type === 'auth-reexecution' ? '复跑（未调用模型）' : run.run_type === 'auth-initial' ? '建例执行' : run.run_type)}` : ''}</p></div>${resultBadge(run.status)}</header><p>${run.failure_step ? `失败步骤：${esc(run.failure_step)}` : '失败步骤：无'}</p>${run.auth ? `<p>登录身份：${esc(run.auth.account_id || '未确认')} · 角色 ${esc(run.auth.role)} · 会话版本 ${esc(short(run.auth.session_version,12))}</p>` : ''}${run.auth_block ? `<p class="notice danger">会话失效停止：${esc(run.auth_block.reason)}（${esc(run.auth_block.trigger)}）· ${esc(fmtDate(run.auth_block.detected_at))}；已执行步骤保留，未执行步骤不补写。</p>` : ''}${run.error ? `<p>错误：${esc(run.error.type || run.error.code || run.error.message)}${run.error.expected ? ` · 期望 ${esc(run.error.expected)} / 实际 ${esc(run.error.actual)}` : ''}</p>` : ''}<p>${run.specified_defect_detected ? '对照验证检出指定缺陷（原始业务结果仍为失败）' : run.run_type === 'negative' ? '未检出指定缺陷；保持原始运行状态' : ''}</p></article>`).join('');
+  const runs=(latest?.trial_runs || []).map((run)=>`<article class="preview-item"><header><div><h3>${esc(run.executed_external_id)} · ${esc(run.run_id)}</h3><p>入口 ${esc(run.entry_route)} · 候选 v${run.candidate_version} · ${esc(short(run.candidate_sha256,20))}${run.run_type ? ` · ${esc(run.run_type === 'auth-reexecution' ? '复跑（未调用模型）' : run.run_type === 'auth-initial' ? '建例执行' : run.run_type)}` : ''}</p></div>${resultBadge(run.status)}</header><p>${run.failure_step ? `失败步骤：${esc(run.failure_step)}` : '失败步骤：无'}</p>${run.auth ? `<p>登录身份：${esc(run.auth.account_id || '未确认')} · 角色 ${esc(run.auth.role)} · 会话版本 ${esc(short(run.auth.session_version,12))}</p>` : ''}${run.auth_block ? `<p class="notice danger">会话失效停止：${esc(messageFor(run.auth_block.reason))}（${esc(messageFor(run.auth_block.trigger))}）· ${esc(fmtDate(run.auth_block.detected_at))}；已执行步骤保留，未执行步骤不补写。</p>` : ''}${run.error ? `<p>错误：${esc(messageFor(run.error.code || run.error.type || run.error))}${run.error.expected ? ` · 期望 ${esc(run.error.expected)} / 实际 ${esc(run.error.actual)}` : ''}</p>` : ''}<p>${run.specified_defect_detected ? '对照验证检出指定缺陷（原始业务结果仍为失败）' : run.run_type === 'negative' ? '未检出指定缺陷；保持原始运行状态' : ''}</p></article>`).join('');
   const harness=task.attempts?.map((attempt)=>`<li>${esc(attempt.attempt_id)} · ${esc(statusText(attempt.status))} · 工具调用 ${attempt.harness?.total_tool_calls ?? '未知'} · 模型 ${esc(attempt.harness?.model_configuration?.model || '未知')}</li>`).join('') || '尚未启动';
   const pairText=task.trial_binding ? `${task.trial_binding.source.external_id} → ${task.trial_binding.paired.external_id}；候选来源与本次执行用例分别记录。` : '';
   const authText=task.auth_requirement ? `登录建例：环境 ${task.auth_requirement.environment_id} · 要求角色 ${task.auth_requirement.role}；启动与复跑前复核当前登录会话，会话失效或清除即停止关联运行。` : '';
   const media=(latest?.trial_runs || []).flatMap((run)=>run.media_file_ids.map((fileId)=>({run,file:task.files.find((item)=>item.file_id===fileId)}))).filter((item)=>item.file);
   const mediaHtml=(latest?.trial_runs||[]).map((run)=>`<a data-nav href="#/projects/${encodeURIComponent(project.project_id)}/execution-records?run_id=${encodeURIComponent(run.run_id)}">查看 ${esc(run.executed_external_id)} · ${esc(run.run_id)} 的步骤、录像与媒体</a>`).join('')+media.filter(({file})=>file.kind.endsWith('_screenshot')).map(({run,file})=>`<a href="${buildMediaUrl(task.task_id,file.file_id)}" target="_blank" rel="noreferrer">${esc(run.executed_external_id)} 截图 · ${esc(file.file_name)}</a>`).join('');
   showPage(`<div class="page-heading"><div><p class="eyebrow">${esc(task.task_id)}</p><h1>${esc(task.source?.external_id || task.template?.title || '建例任务')} · v${esc(task.source?.case_version || '')}</h1><p>任务状态：${esc(statusText(task.task_status))} · 生成：${esc(statusText(task.generation_status))} · 验证：${esc(statusText(task.verification_status))} · 人工核对：${esc(statusText(task.human_review_status))}</p></div><div class="actions">${buildTaskActions(project,task)}</div></div>${projectTabs(project,'build-tasks')}<div class="detail-layout"><div class="detail-main"><section class="panel"><div class="panel-header"><h2>本次冻结输入</h2><span class="mono">${esc(short(task.source?.content_sha256,20))}</span></div><div class="panel-body"><dl class="definition-grid"><div><dt>标题</dt><dd>${esc(content?.title)}</dd></div><div><dt>前置条件</dt><dd>${esc(content?.preconditions)}</dd></div><div class="wide"><dt>测试数据</dt><dd>${esc(content?.test_data)}</dd></div></dl><div class="step-list">${steps}</div><p class="notice">${esc(pairText)}${esc(authText)} Harness 输入只包含当前正常用例、正常入口及页面观察；对照入口信息由工作台执行端保管。</p></div></section><section class="panel"><div class="panel-header"><h2>候选与运行</h2><span class="muted">${latest ? `v${latest.version} · ${esc(short(latest.sha256,20))}` : '候选尚未生成'}</span></div><div class="panel-body">${runs || '<p class="muted">目前没有候选运行记录。</p>'}${mediaHtml ? `<div class="source-box">${mediaHtml}</div>`:''}</div></section></div><aside class="panel"><div class="panel-header"><h2>建例来源</h2></div><div class="panel-body"><p>${esc(task.source?.external_id || '固定模板')}</p><p>任务状态：${esc(statusText(task.task_status))}</p><p>人工核对：${esc(statusText(task.human_review_status))}；尚未登记批准。</p><h3>Harness 启动记录</h3><ul>${harness}</ul><a class="button" data-nav href="#/projects/${encodeURIComponent(project.project_id)}/execution-records">查看项目执行记录</a></div></aside></div>`);
-  const refresh=async()=>{if(BUILD_TERMINAL.has(task.task_status))return;try{const fresh=await api(`/api/build/tasks/${encodeURIComponent(task.task_id)}`);if(!BUILD_TERMINAL.has(fresh.task_status)){setTimeout(refresh,1500);return;}renderBuildTaskDetail(project,fresh);}catch{}};
-  if(!BUILD_TERMINAL.has(task.task_status)) setTimeout(refresh,1500);
-  const invoke=async(button,operation)=>{button.disabled=true;try{await operation();const fresh=await api(`/api/build/tasks/${encodeURIComponent(task.task_id)}`);renderBuildTaskDetail(project,fresh);}catch(error){toast(messageFor(error),'error');button.disabled=false;}};
+  const invoke=async(button,operation)=>{
+    button.disabled=true;
+    try { await operation(); await refresh(true); }
+    catch(error){if(button.isConnected){toast(describeError(error),'error');button.disabled=false;}}
+  };
   document.querySelector('#start-generation')?.addEventListener('click',(event)=>{if(!confirm('将启动一次真实 Harness 会话，生成新候选并试跑正常入口。继续？'))return;void invoke(event.currentTarget,()=>mutate(`/api/build/tasks/${encodeURIComponent(task.task_id)}/start`,jsonOptions({})));});
   document.querySelector('#revise-candidate')?.addEventListener('click',(event)=>{if(!confirm('将消耗本组最多一次修订额度；反馈仅使用正常入口问题。继续？'))return;void invoke(event.currentTarget,()=>mutate(`/api/build/tasks/${encodeURIComponent(task.task_id)}/revise`,jsonOptions({})));});
   document.querySelector('#stop-build')?.addEventListener('click',(event)=>void invoke(event.currentTarget,()=>mutate(`/api/build/tasks/${encodeURIComponent(task.task_id)}/stop`,jsonOptions({}))));
@@ -1476,16 +1555,44 @@ function renderBuildTaskDetail(project, task) {
   document.querySelector('#rerun-normal')?.addEventListener('click',()=>void runCase(task.trial_binding.source));
   document.querySelector('#rerun-auth')?.addEventListener('click',(event)=>{if(!confirm(`将使用同一候选 v${latest.version} 与当前登录会话复跑一次，不调用模型；会话失效会立即停止。继续？`))return;void invoke(event.currentTarget,()=>mutate(`/api/build/tasks/${encodeURIComponent(task.task_id)}/auth-trial-runs`,jsonOptions({candidate_version:latest.version,candidate_sha256:latest.sha256})));});
 }
-async function renderBuildTasksRoute(project, taskId = null, isCurrent = currentNavigation()) {
-  if(!taskId){const {tasks}=await api(`/api/case-library/projects/${encodeURIComponent(project.project_id)}/build-tasks`);if(!isCurrent())return;return renderBuildTasks(project,tasks);}
-  const task=await api(`/api/build/tasks/${encodeURIComponent(taskId)}`);if(!isCurrent())return;if(task.source?.project_id!==project.project_id)throw new ApiError('BUILD_TASK_NOT_FOUND',404);return renderBuildTaskDetail(project,task);
+async function renderBuildTasksRoute(project, taskId = null, isCurrent = currentNavigation(), signal) {
+  if (!isCurrent() || signal?.aborted) return;
+  if (!taskId) {
+    const {tasks} = await api(`/api/case-library/projects/${encodeURIComponent(project.project_id)}/build-tasks`, {signal});
+    if (isCurrent() && !signal?.aborted) renderBuildTasks(project,tasks);
+    return;
+  }
+  let timer, revision = 0, disposed = false;
+  const live = () => !disposed && !signal?.aborted && isCurrent();
+  function dispose() {
+    disposed = true;
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', dispose);
+  }
+  async function refresh(forcePaint = false) {
+    if (!live()) return;
+    clearTimeout(timer);
+    const request = ++revision;
+    const task = await api(`/api/build/tasks/${encodeURIComponent(taskId)}`, {signal});
+    if (!live() || request !== revision) return;
+    if (task.source?.project_id !== project.project_id) throw new ApiError('BUILD_TASK_NOT_FOUND',404);
+    const development = Boolean(task.authorization?.logical_id);
+    const polling = development ? Boolean(task.active_attempt_id) : !BUILD_TERMINAL.has(task.task_status);
+    if (forcePaint || development || !polling) renderBuildTaskDetail(project, task, refresh);
+    if (polling && live()) timer = setTimeout(() => refresh().catch(error => {
+      if (live()) toast(describeError(error), 'error');
+    }), 1500);
+  }
+  signal?.addEventListener('abort', dispose, {once:true});
+  await refresh(true);
+  return dispose;
 }
 
 function failureSummary(run) {
   if (!run.error) return '';
   const expected = run.error.expected;
   const actual = run.error.actual;
-  return `<div class="notice danger"><strong>${esc(run.error.type==='LOCATOR_OR_TARGET'?'断言或页面定位失败':statusText(run.error.type)||'执行失败')}</strong>${expected!=null?`<p>失败断言预期：${esc(expected)}</p>`:''}${actual!=null?`<p>失败断言实际：${esc(actual)}</p>`:expected==null?'<p>本次执行未单独采集断言实际值，请查看原始错误与证据。</p>':''}<details><summary>查看原始错误</summary><pre>${esc(run.error.message||run.error.type)}</pre></details></div>`;
+  return `<div class="notice danger"><strong>${esc(run.error.type==='LOCATOR_OR_TARGET'?'断言或页面定位失败':messageFor(run.error))}</strong>${expected!=null?`<p>失败断言预期：${esc(expected)}</p>`:''}${actual!=null?`<p>失败断言实际：${esc(actual)}</p>`:expected==null?'<p>本次执行未单独采集断言实际值，请查看原始错误与证据。</p>':''}<details><summary>查看原始错误</summary><pre>${esc(run.error.message||run.error.type)}</pre></details></div>`;
 }
 
 // Keep recorded evidence ahead of explanatory material. Failure and incomplete
@@ -1510,26 +1617,42 @@ function prioritizeCaseEvidence(target) {
   else detail.append(explanation);
 }
 
-async function renderExecutionRecords(project, context=null, isCurrent=currentNavigation()) {
+async function mountExecutionRecords(project, context, initialRecords) {
+  const current = currentNavigation();
+  const poller = createRecordPoller(async signal => {
+    let active = false;
+    const records = initialRecords;
+    initialRecords = undefined;
+    await renderExecutionRecords(project, context, () => current() && !signal.aborted, {
+      signal, records, refresh:poller.refresh, setActive:value => { active = value; },
+    });
+    return active;
+  }, {signal:navigationReadController.signal, isCurrent:current});
+  await poller.refresh();
+}
+async function renderExecutionRecords(project, context=null, isCurrent=currentNavigation(), poll={}) {
   const [{records:loadedRecords},nativeData,batchData]=await Promise.all([
-    api(`/api/case-library/projects/${encodeURIComponent(project.project_id)}/execution-records`),
-    context?null:loadNativeConsole(project,api),
-    context?api(`/api/case-library/projects/${project.project_id}/batches`):null,
+    poll.records ? {records:poll.records} : api(`/api/case-library/projects/${encodeURIComponent(project.project_id)}/execution-records`,{signal:poll.signal}),
+    context?null:loadNativeConsole(project,api,{signal:poll.signal}),
+    context?api(`/api/case-library/projects/${project.project_id}/batches`,{signal:poll.signal}):null,
   ]);
   if(!isCurrent())return;
+  if(nativeData?.load_error)throw Error(nativeData.load_error);
   let records=loadedRecords;
   const nativeHistory=context?null:nativeConsoleModel(project,nativeData);
   records=records.map(run=>({...run,failure_step:displayFailureStep(run)}));
   if(context)records=records.filter(r=>r.executed_case_id===context.item.case_id&&r.executed_case_version===context.version.version);
   const availableBatches=context?batchData.batches.filter(b=>b.state!=='PREVIEW'&&b.items.some(i=>i.case_id===context.item.case_id&&i.case_version===context.version.version)):[];
   let batch=null;const batchId=route().query.get('batch_id');
-  if(context&&batchId){try{batch=await api(`/api/case-library/projects/${project.project_id}/batches/${encodeURIComponent(batchId)}`);if(!isCurrent())return;if(!batch.items.some(i=>i.case_id===context.item.case_id&&i.case_version===context.version.version))throw Error('批次不包含此用例版本');records=records.filter(r=>r.batch_id===batchId);}catch(e){if(isCurrent())document.querySelector('#case-results').textContent='指定批次不可用：'+e.message;return;}}
+  if(context&&batchId){batch=await api(`/api/case-library/projects/${project.project_id}/batches/${encodeURIComponent(batchId)}`,{signal:poll.signal});if(!isCurrent())return;if(!batch.items.some(i=>i.case_id===context.item.case_id&&i.case_version===context.version.version))throw Error('批次不包含此用例版本');records=records.filter(r=>r.batch_id===batchId);}
   if(!context)  setBreadcrumb([{label:'项目',href:'#/projects'},{label:project.name,href:`#/projects/${encodeURIComponent(project.project_id)}/cases`},{label:'执行记录'}]);
   const recordsUrl = context ? `#/projects/${project.project_id}/cases/${context.item.case_id}?version=${context.version.version}&tab=results` : `#/projects/${encodeURIComponent(project.project_id)}/execution-records`;
   const query=route().query;
   const requestedRunId=query.has('run_id')?query.get('run_id'):(context?.pinnedRunId||null);
   const ordered=[...records].sort((left,right)=>String(left.started_at||'').localeCompare(String(right.started_at||'')));
   const selected=requestedRunId===null?(ordered.at(-1)||null):records.find((run)=>run.run_id===requestedRunId)||null;
+  const activeState = status => ['QUEUED','RUNNING','STOPPING'].includes(status);
+  poll.setActive?.(activeState(batch?.state) || (requestedRunId ? activeState(selected?.execution_status) : records.some(run=>activeState(run.execution_status))));
   if(context&&selected)context.pinnedRunId=selected.run_id;
   const invalidRunMessage=requestedRunId!==null
     ?`指定的运行记录“${esc(requestedRunId||'（空值）')}”不存在、编号无效或不属于当前项目。没有替换为其他运行记录。`
@@ -1555,7 +1678,7 @@ async function renderExecutionRecords(project, context=null, isCurrent=currentNa
       const image=selected.files.find((file)=>file.file_name===step.screenshot_file_name&&file.kind.endsWith('_screenshot'));
       return `<li class="execution-step" data-step-id="${esc(step.step_id)}"><button type="button" class="execution-step-select" data-step-seek="${esc(step.step_id)}" ${replayReady&&chapter?'':'disabled'}>${esc(step.order)}. ${esc(step.action)}</button><span class="badge ${step.execution_status==='FAILED'?'danger':step.execution_status==='PASSED'?'success':'warning'}">${esc(stepResultLabel(step, selected)||statusText(step.execution_status))}</span><dl><dt>预期</dt><dd>${esc(step.expected)}</dd><dt>实际</dt><dd>${esc(step.actual)}</dd>${step.execution_status==='FAILED'?`<dt>原断言预期</dt><dd>${esc(step.assertion_expected||step.expected)}</dd>`:''}<dt>采集</dt><dd>${esc(step.screenshot_phase||'未采集')} · ${esc(step.screenshot_error||'步骤结束后截图，未录得连续动作片段')}</dd></dl>${image?`<a href="${executionMediaUrl(selected,image.file_id)}" target="_blank" rel="noreferrer">打开本步骤原始截图</a>`:step.execution_status!=='NOT_EXECUTED'?'<p class="notice danger">本步骤截图缺失。</p>':''}</li>`;
     }).join('');
-    detail=`<article class="preview-item execution-detail" data-run-id="${esc(selected.run_id)}"><header><div><h3>${esc(selected.executed_external_id)} · 运行结果</h3><p>来源 ${esc(selected.source_external_id)} · ${selected.origin==='DEVELOPMENT_SELF_TEST'?'开发草稿 / 自测 '+esc(selected.number):selected.script_version?'脚本 S'+esc(selected.script_version):'历史候选 v'+esc(selected.candidate_version||'未登记')}</p></div>${resultBadge(executionDisplayStatus(selected))}</header><p>执行用例 v${selected.executed_case_version} · 运行器 ${esc(selected.runner_version||'自主开发验证执行器')}</p>${failureSummary(selected)}<details><summary>技术详情：运行身份与原始记录</summary><pre>${esc(JSON.stringify({run_id:selected.run_id,bundle_sha256:selected.bundle_sha256,candidate_sha256:selected.candidate_sha256,source_task_id:selected.source_build_task_id,environment:selected.environment_binding,execution_status:selected.execution_status,evidence_status:selected.evidence_status,technical_error:selected.technical_error,service_identity:selected.service_identity},null,2))}</pre></details>${selected.specified_defect_detected?'<p>对照验证检出指定缺陷；原始业务状态仍为失败。</p>':''}<p class="notice">步骤证据回放由本次运行的步骤截图和实际结果合成，不是原始连续录像。浏览器录像在本次时间轴核验通过后支持步骤定位。</p><div class="execution-evidence-layout"><div class="execution-media"><h4>中文步骤证据回放（非原始连续录像）</h4>${replayReady?`<video data-testid="execution-video" controls preload="metadata" src="${executionMediaUrl(selected,replayFile.file_id)}"></video><p id="execution-video-message" role="status">播放位置随回放章节更新；点击已执行步骤可定位。</p><a href="${executionMediaUrl(selected,replayFile.file_id)}" download="${esc(selected.executed_external_id)}-step-replay.webm">下载带中文字幕的步骤证据回放</a>`:`<p class="notice danger">步骤回放不可用：${esc(replay.reason||'素材未登记')}；原始业务结果未改变。</p>`}<h4>原始连续录像（不支持精确步骤定位）</h4>${original?`<video data-testid="original-video" controls preload="metadata" src="${executionMediaUrl(selected,original.file_id)}"></video><a href="${executionMediaUrl(selected,original.file_id)}" target="_blank" rel="noreferrer">单独打开原始连续录像</a><a href="${executionMediaUrl(selected,original.file_id)}" download="original.webm">下载原始连续录像</a>`:'<p class="notice danger">原始录像缺失。</p>'}${screenshot?`<a href="${executionMediaUrl(selected,screenshot.file_id)}" target="_blank" rel="noreferrer">查看运行截图</a>`:''}${trace?`<a href="${executionMediaUrl(selected,trace.file_id)}" download>下载本次 Trace</a>`:'<p>Trace 未采集</p>'}</div><div class="execution-steps"><h4>本次运行步骤</h4><p id="execution-playing-step">播放位置：尚未播放</p><ol>${cards}</ol></div></div></article>`;
+    detail=`<article class="preview-item execution-detail" data-run-id="${esc(selected.run_id)}"><header><div><h3>${esc(selected.executed_external_id)} · 运行结果</h3><p>来源 ${esc(selected.source_external_id)} · ${selected.origin==='DEVELOPMENT_SELF_TEST'?'开发草稿 / 自测 '+esc(selected.number):selected.script_version?'脚本 S'+esc(selected.script_version):'历史候选 v'+esc(selected.candidate_version||'未登记')}</p></div>${resultBadge(executionDisplayStatus(selected))}</header><p>执行用例 v${selected.executed_case_version} · 运行器 ${esc(selected.runner_version||'自主开发验证执行器')}</p>${failureSummary(selected)}<details><summary>技术详情：运行身份与原始记录</summary><pre>${esc(JSON.stringify({run_id:selected.run_id,bundle_sha256:selected.bundle_sha256,candidate_sha256:selected.candidate_sha256,source_task_id:selected.source_build_task_id,environment:selected.environment_binding,execution_status:selected.execution_status,evidence_status:selected.evidence_status,technical_error:selected.technical_error,service_identity:selected.service_identity},null,2))}</pre></details>${selected.specified_defect_detected?'<p>对照验证检出指定缺陷；原始业务状态仍为失败。</p>':''}<p class="notice">步骤证据回放由本次运行的步骤截图和实际结果合成，不是原始连续录像。浏览器录像在本次时间轴核验通过后支持步骤定位。</p><div class="execution-evidence-layout"><div class="execution-media"><h4>中文步骤证据回放（非原始连续录像）</h4>${replayReady?`<video data-testid="execution-video" controls preload="metadata" src="${executionMediaUrl(selected,replayFile.file_id)}"></video><p id="execution-video-message" role="status">播放位置随回放章节更新；点击已执行步骤可定位。</p><a href="${executionMediaUrl(selected,replayFile.file_id)}" download="${esc(selected.executed_external_id)}-step-replay.webm">下载带中文字幕的步骤证据回放</a>`:`<p class="notice danger">步骤回放不可用：${esc(replay.reason ? messageFor(replay.reason) : '素材未登记')}；原始业务结果未改变。</p>`}<h4>原始连续录像（不支持精确步骤定位）</h4>${original?`<video data-testid="original-video" controls preload="metadata" src="${executionMediaUrl(selected,original.file_id)}"></video><a href="${executionMediaUrl(selected,original.file_id)}" target="_blank" rel="noreferrer">单独打开原始连续录像</a><a href="${executionMediaUrl(selected,original.file_id)}" download="original.webm">下载原始连续录像</a>`:'<p class="notice danger">原始录像缺失。</p>'}${screenshot?`<a href="${executionMediaUrl(selected,screenshot.file_id)}" target="_blank" rel="noreferrer">查看运行截图</a>`:''}${trace?`<a href="${executionMediaUrl(selected,trace.file_id)}" download>下载本次 Trace</a>`:'<p>Trace 未采集</p>'}</div><div class="execution-steps"><h4>本次运行步骤</h4><p id="execution-playing-step">播放位置：尚未播放</p><ol>${cards}</ol></div></div></article>`;
   }
   if (original && selected?.step_replay?.action_highlight?.version==='passive-dom-v1' && selected.step_replay.action_highlight.status==='INSTALLED') {
     const highlightNote=selected.step_replay.action_highlight.style==='operation-verdict'
@@ -1571,7 +1694,6 @@ async function renderExecutionRecords(project, context=null, isCurrent=currentNa
     if (selected.evidence_status === 'LEGACY_STEP_CAPTURES_UNAVAILABLE') detail += '<p class="notice warning">本次运行未采集现场步骤截图，无法提供中文步骤证据回放；不事后补拍。</p>';
     if (selected.technical_error || selected.evidence_status === 'INCOMPLETE') detail += `<p class="notice danger">证据或技术处理不完整：${esc(selected.technical_error?.code || selected.evidence_error || '未取得完整证据')}；请与业务结果分开核对。</p>`;
     if (screenshot) detail += `<img data-testid="run-screenshot" src="${executionMediaUrl(selected,screenshot.file_id)}" width="640" alt="本次运行截图">`;
-    if(active&&!context)setTimeout(()=>{if(route().parts[2]==='execution-records'&&route().query.get('run_id')===selected.run_id)void renderExecutionRecords(project);},1500);
   }
   if(selected){
     const note=stepOutcomeNotice(selected,steps);
@@ -1590,14 +1712,13 @@ async function renderExecutionRecords(project, context=null, isCurrent=currentNa
   if(context){
     const target=document.querySelector('#case-results');if(!target)return;
     const fingerprint=JSON.stringify([selected?.run_id,selected?.execution_status,selected?.evidence_status,selected?.window_recording,selected?.window_timeline,selected?.files,batch?.state]);
-    if(target.dataset.fingerprint===fingerprint){if(batch&&['QUEUED','RUNNING','STOPPING'].includes(batch.state)){const raw=route().raw;setTimeout(()=>{if(route().raw===raw)void renderExecutionRecords(project,context);},1500);}return;}
+    if(target.dataset.fingerprint===fingerprint)return;
     const oldVideos=[...target.querySelectorAll('video')];target.dataset.fingerprint=fingerprint;
     target.innerHTML=`<div class="panel-body case-result-body"><details class="result-history-switch"><summary>切换测试批次或历史运行</summary><div class="result-history-fields"><label>选择测试批次<select id="case-batch-choice"><option value="">全部历史（来源分别标识）</option>${availableBatches.map(b=>`<option value="${b.batch_id}" ${b.batch_id===batchId?'selected':''}>${esc(b.created_at)} · ${esc(b.software_version||'软件版本未提供')} · ${esc(stateLabel(b.state))}</option>`).join('')}</select></label>${batch?`<p><a data-nav href="#/projects/${project.project_id}/batches?batch_id=${batch.batch_id}">返回本批次</a> · ${esc(stateLabel(batch.state))} · 软件 ${esc(batch.software_version||'未提供')}</p>`:'<p>历史结果 / 来源未分批；开发自测与独立验证分别保留。</p>'}<label>选择本版本具体结果<select id="case-result-choice"><option value="">${batch?'本批最近结果':'本版本最近历史结果'}</option>${records.map(r=>`<option value="${esc(r.run_id)}" ${selected?.run_id===r.run_id?'selected':''}>${esc(r.started_at)} · ${esc(r.origin==='DEVELOPMENT_SELF_TEST'?'开发自测':r.batch_id?(r.approval_status==='NOT_REQUIRED'?'批次运行':'批次技术试跑'):'独立验证')} · ${esc(statusText(executionDisplayStatus(r)))}</option>`).join('')}</select></label></div></details>${selected?`<p class="selected-run-summary">${esc(fmtDate(selected.started_at))} · 用例 v${esc(selected.executed_case_version)} · ${selected.origin==='DEVELOPMENT_SELF_TEST'?'开发自测 '+esc(selected.number):selected.script_version?'脚本 S'+esc(selected.script_version):'历史候选 v'+esc(selected.candidate_version||'未登记')} · 软件 ${esc(selected.software_version||'未提供')}${batch?` · <a data-nav href="#/projects/${project.project_id}/batches?batch_id=${batch.batch_id}">查看本批次</a>`:''}</p>`:''}${detail}${!records.length?'<p>当前版本/选定批次尚未执行，不借用其他版本或批次的结果。</p>':''}</div>`;
     prioritizeCaseEvidence(target);
     for(const old of oldVideos){const replacement=[...target.querySelectorAll('video')].find(v=>v.src===old.src);if(replacement)replacement.replaceWith(old);else old.pause();}
     document.querySelector('#case-batch-choice').onchange=e=>go(recordsUrl+(e.target.value?'&batch_id='+e.target.value:''));
     document.querySelector('#case-result-choice').onchange=e=>go(recordsUrl+(batch?'&batch_id='+batch.batch_id:'')+(e.target.value?'&run_id='+encodeURIComponent(e.target.value):''));
-    if(batch&&['QUEUED','RUNNING','STOPPING'].includes(batch.state)){const activeRoute=route().raw;setTimeout(()=>{if(route().raw===activeRoute)void renderExecutionRecords(project,context);},1500);}
   }else {
     const indexHtml=(selected||requestedRunId===null)?`<section class="panel"><div class="panel-header"><h2>运行索引</h2><span class="muted">${records.length} 条</span></div><div class="panel-body">${rows?`<div class="table-wrap"><table><thead><tr><th>执行用例</th><th>生成来源</th><th>技术详情</th><th>原始结果</th><th>失败步骤</th><th>详情</th></tr></thead><tbody>${rows}</tbody></table></div>`:'<div class="empty"><h2>暂无执行记录</h2><p>从用例创建任务并试跑后，记录会显示在这里。</p></div>'}</div></section>`:'';
     const detailHtml=`<section class="panel"><div class="panel-header"><h2>${requestedRunId!==null&&!selected?'运行记录未找到':'步骤与媒体'}</h2></div><div class="panel-body">${detail}</div></section>`;
@@ -1610,7 +1731,7 @@ async function renderExecutionRecords(project, context=null, isCurrent=currentNa
     if(host){host.insertAdjacentHTML('beforeend',executionNotesHtml());void mountExecutionNotes({root:host.querySelector('.execution-notes'),projectId:project.project_id,runId:selected.run_id,api,jsonOptions});}
   }
   document.querySelector('#stop-candidate-trial')?.addEventListener('click',async()=>{await mutate(`/api/candidate-trials/${selected.run_id}/stop`,jsonOptions({}));});
-  document.querySelector('#stop-backend-batch')?.addEventListener('click',async()=>{await mutate(`/api/case-library/projects/${project.project_id}/batches/${selected.batch_id}/cancel`,jsonOptions({}));await renderExecutionRecords(project,context);});
+  document.querySelector('#stop-backend-batch')?.addEventListener('click',async()=>{await mutate(`/api/case-library/projects/${project.project_id}/batches/${selected.batch_id}/stop`,jsonOptions({}));await poll.refresh();});
   const mediaController=selected&&!backendRecord?enhanceMedia(context?document.querySelector('#case-results'):app,selected):null;
   // The shared controller owns both real-window and synthetic replay clocks.
   // Legacy caption timelines below remain separate and must not bind this video.
@@ -1676,12 +1797,13 @@ function focusExecutionRecord(runId) {
   if (target) { target.tabIndex = -1; target.style.scrollMarginTop = '72px'; target.scrollIntoView({ block:'start' }); target.focus({ preventScroll:true }); }
 }
 
-async function renderSettings(project) {
+async function renderSettings(project, isCurrent=currentNavigation()) {
   const id = encodeURIComponent(project.project_id);
   const [uiResult, backendResult] = await Promise.allSettled([
-    api(`/api/script-environments?project_id=${id}`),
+    api(`/api/script-environments?project_id=${id}&probe=0`),
     api(`/api/case-library/projects/${id}/backend/environments`),
   ]);
+  if (!isCurrent()) return;
   const uiEnvironments = uiResult.status === 'fulfilled' ? uiResult.value.environments : [];
   const backendEnvironments = backendResult.status === 'fulfilled' ? (backendResult.value.environments || []).map(env => ({
     id: env.environment_id, name: env.name, entry_url: env.base_url,
@@ -1695,7 +1817,7 @@ async function renderSettings(project) {
   setBreadcrumb([{ label:'项目', href:'#/projects' }, { label:project.name, href:`#/projects/${encodeURIComponent(project.project_id)}/cases` }, { label:'项目设置' }]);
   showPage(`<div class="page-heading"><div><p class="eyebrow">PROJECT SETTINGS</p><h1>项目设置</h1><p>管理项目名称和说明，并查看本项目可见的被测系统配置。</p></div></div>${projectTabs(project, 'settings')}
     <section class="panel settings-card"><div class="panel-header"><h2>基本信息</h2><span class="mono">${esc(project.project_id)}</span></div><div class="panel-body"><form id="settings-form" class="form-grid"><label class="field wide"><span>项目名称</span><input name="name" value="${esc(project.name)}" maxlength="120" required></label><label class="field wide"><span>项目说明</span><textarea name="description" rows="5" maxlength="5000">${esc(project.description)}</textarea></label><div class="notice wide">当前项目修订 r${project.revision}。若其他标签页先保存，当前请求会被后端拒绝而不会静默覆盖。</div><div class="actions wide"><button class="button primary" type="submit">保存项目信息</button></div></form></div></section>${catalogNotice ? `<p class="notice warning">${catalogNotice}</p>` : ''}${targetCatalogMarkup([...uiEnvironments, ...backendEnvironments])}<p><a data-nav href="#/projects/${id}/auth">查看登录状态或登记无需登录的新被测系统</a></p>`);
-  document.querySelector('#settings-form').addEventListener('submit', async (event) => { event.preventDefault(); const button = event.currentTarget.querySelector('[type=submit]'); button.disabled = true; const data = new FormData(event.currentTarget); try { state.project = await mutate(`/api/case-library/projects/${encodeURIComponent(project.project_id)}`, jsonOptions({ revision:project.revision, name:String(data.get('name')), description:String(data.get('description')) }, 'PATCH')); toast('项目信息已由后端保存。'); renderSettings(state.project); } catch (error) { toast(messageFor(error), 'error'); button.disabled = false; } });
+  document.querySelector('#settings-form').addEventListener('submit', async (event) => { event.preventDefault(); const button = event.currentTarget.querySelector('[type=submit]'); button.disabled = true; const data = new FormData(event.currentTarget); try { const saved = await mutate(`/api/case-library/projects/${encodeURIComponent(project.project_id)}`, jsonOptions({ revision:project.revision, name:String(data.get('name')), description:String(data.get('description')) }, 'PATCH')); if (!isCurrent()) return; state.project = saved; toast('项目信息已由后端保存。'); renderSettings(state.project); } catch (error) { toast(messageFor(error), 'error'); button.disabled = false; } });
 }
 
 const authStatusLabels = {
@@ -1736,8 +1858,8 @@ async function renderAuth(project) {
   };
   const showStatus = (value) => {
     statusNode.textContent = value.verification_mode==='browser-page'
-      ? `状态：${value.status==='VALID'?'页面访问已确认':authStatusLabels[value.status] || value.status} · 人工登录会话${value.reason?' · 请检查页面访问或重新登录':''}`
-      : `状态：${authStatusLabels[value.status] || value.status} · 角色：${value.role} · 账号：${value.account_id || '未确认'}${value.expires_at ? ` · 服务端有效期至 ${fmtDate(value.expires_at)}` : ''}${value.reason ? ` · 原因：${value.reason}` : ''}`;
+      ? `状态：${value.status==='VALID'?'页面访问已确认':authStatusLabels[value.status] || messageFor(value.status)} · 人工登录会话${value.reason?' · 请检查页面访问或重新登录':''}`
+      : `状态：${authStatusLabels[value.status] || messageFor(value.status)} · 角色：${value.role} · 账号：${value.account_id || '未确认'}${value.expires_at ? ` · 服务端有效期至 ${fmtDate(value.expires_at)}` : ''}${value.reason ? ` · 原因：${messageFor(value.reason)}` : ''}`;
     statusNode.classList.toggle('danger', value.status !== 'VALID' && value.status !== 'AWAITING_LOGIN' && value.status !== 'NOT_LOGGED_IN');
   };
   const loadStatus = async () => {
@@ -1767,7 +1889,7 @@ async function renderAuth(project) {
 async function renderProjectEnvironment(project, isCurrent=currentNavigation()) {
   const id = encodeURIComponent(project.project_id), endpoint = `/api/case-library/projects/${id}/environment`;
   const [environment, targets, authData] = await Promise.all([
-    api(endpoint), api(`/api/case-library/projects/${id}/targets`), api(`/api/case-library/projects/${id}/auth`),
+    api(endpoint + '?probe=0'), api(`/api/case-library/projects/${id}/targets?probe=0`), api(`/api/case-library/projects/${id}/auth`),
   ]);
   if(!isCurrent())return;
   const uiOptions = environment.ui_options || [], backendOptions = environment.backend_options || [];
@@ -1811,7 +1933,7 @@ async function renderProjectEnvironment(project, isCurrent=currentNavigation()) 
   if(ui?.auth_required){
     const endpointAuth=`/api/case-library/projects/${id}/auth`, role=document.querySelector('#project-auth-role'), status=document.querySelector('#project-auth-status');
     const scope=()=>({environment_id:environment.ui_environment_id,role:role.value});
-    const show=session=>{status.textContent=session.verification_mode==='browser-page'?`状态：${session.status==='VALID'?'页面访问已确认':authStatusLabels[session.status]||session.status} · 人工登录会话`:`状态：${authStatusLabels[session.status]||session.status} · 角色：${session.role} · 账号：${session.account_id||'未确认'}${session.reason?` · ${session.reason}`:''}`;};
+    const show=session=>{status.textContent=session.verification_mode==='browser-page'?`状态：${session.status==='VALID'?'页面访问已确认':authStatusLabels[session.status]||messageFor(session.status)} · 人工登录会话`:`状态：${authStatusLabels[session.status]||messageFor(session.status)} · 角色：${session.role} · 账号：${session.account_id||'未确认'}${session.reason?` · ${messageFor(session.reason)}`:''}`;};
     const check=async()=>show((await api(`${endpointAuth}?environment_id=${encodeURIComponent(scope().environment_id)}&role=${encodeURIComponent(scope().role)}`)).session);
     const act=async operation=>{try{const value=await mutate(`${endpointAuth}/${operation}`,jsonOptions({...scope(),...(operation==='check'?{confirm_login:true}:{})}));show(value);if(operation==='open')toast('专用登录窗口已打开；完成登录后点击“检查登录”。');}catch(error){toast(messageFor(error),'error');}};
     document.querySelector('#project-auth-open').onclick=()=>void act('open'); document.querySelector('#project-auth-check').onclick=()=>void act('check'); document.querySelector('#project-auth-clear').onclick=()=>void act('clear');
@@ -1848,14 +1970,11 @@ function renderDevelopmentDetail(project, task) {
   const fidelitySummary = fastMode ? `有限规则检查：${fidelityGaps} 项已识别缺口；运行资格依据当前脚本的自测结果。` : fidelity ? `有限规则核查：${fidelityGaps} 项明确缺口，${(finiteChecks.pre_step_state_changes || []).length} 处初始化或首步骤内状态选择，需对照原动作；材料不代替人工核对。` : '有限规则核查材料未记录；仍需人工核对。';
   const bundleMatch = fidelity?.bundle_sha256 && development.submission?.bundle?.sha256 ? fidelity.bundle_sha256 === development.submission.bundle.sha256 : null;
   const statusLabel = task.active_attempt_id ? (task.task_status === 'VERIFYING' ? '正在独立验收' : tests.at(-1)?.result?.test_status === 'FAILED' ? '发现执行问题，正在分析与修订' : '正在自主开发') : task.task_status === 'READY' ? '自测通过，脚本已保存，可直接运行' : task.task_status === 'ENVIRONMENT_BLOCKED' ? '前置条件受阻，请补齐数据或环境' : task.task_status === 'WAITING_HUMAN_REVIEW' ? '独立技术验证完成，待核对' : task.task_status === 'CANCELLED' ? '已取消' : development.submission?.outcome === 'business_difference' ? '发现业务差异，待分析' : '任务未完成，查看原因';
-  const row = run => `<article class="preview-item"><h3>${esc(run.number ? `开发自测 ${run.number}` : `最终 ${run.run_type}`)} · ${esc(run.status)}</h3><p>候选 SHA：${esc(run.sha256 || run.candidate_sha256)}</p><pre>${esc(JSON.stringify(run.result?.error || run.error || null, null, 2))}</pre><ul>${(run.coverage?.items || run.step_coverage?.items || []).map(step => `<li>${esc(step.marker)}：${esc(step.execution_status)}</li>`).join('')}</ul></article>`;
+  const row = run => `<article class="preview-item"><h3>${esc(run.number ? `开发自测 ${run.number}` : `最终 ${run.run_type}`)} · ${esc(run.status)}</h3><p>候选 SHA：${esc(run.sha256 || run.candidate_sha256)}</p>${run.result?.error || run.error ? `<p>${esc(messageFor(run.result?.error || run.error))}</p>` : ''}<ul>${(run.coverage?.items || run.step_coverage?.items || []).map(step => `<li>${esc(step.marker)}：${esc(step.execution_status)}</li>`).join('')}</ul></article>`;
   const files = (task.files || []).filter(file => file.web_visible && /\.(json|mjs|txt|png|webm|zip)$/.test(file.file_name)).map(file => `<a href="/api/build/tasks/${encodeURIComponent(task.task_id)}/${/\.(png|webm|zip)$/.test(file.file_name)?'media':'files'}/${encodeURIComponent(file.file_id)}" target="_blank" rel="noopener">${esc(file.relative_path)}</a>`).join('<br>');
-   showPage(`<div class="page-heading"><h1>自主建例任务 · ${esc(task.source.external_id)}</h1></div>${projectTabs(project, 'build-tasks')}<section class="panel"><div class="panel-body"><p data-testid="development-status" data-state="${esc(task.task_status)}">${esc(statusLabel)}</p><p>${fastMode?'自测通过即可运行；AI 审核和人工确认已关闭。':'冻结业务预期不变；技术验证不代表人工批准。'}</p>${development.blocker?`<div class="notice warning"><strong>前置条件：${esc(development.blocker.requirement)}</strong><p>实际检查：${esc(development.blocker.observed)}</p><p>受阻原因：${esc(development.blocker.reason)}</p></div>`:''}${failure ? `<p class="notice warning">任务未完成原因：${esc(failure.category || '未分类')} · ${esc(failure.reason || '未记录')}</p>` : ''}<p>${esc(fidelitySummary)}</p>${task.active_attempt_id ? '<button class="button" id="cancel-development">取消任务</button>' : ''}${task.error ? `<pre>${esc(JSON.stringify(task.error, null, 2))}</pre>` : ''}${(candidate?.trial_runs || []).map(row).join('')}<details data-testid="development-technical"><summary>技术详情：开发过程、资源与覆盖核查</summary><p data-testid="development-counts">审查模式 ${esc(reviewMode)} · 作者 Harness ${development.harness_starts || 0} · 审查 DSH 启动占额 ${development.reviewer_harness_starts ?? 0} · 工具合计 ${development.tool_calls || 0}（审查工具 ${development.reviewer_tool_calls_used ?? 0}） · 开发执行 ${tests.length}/${task.authorization?.limits?.self_tests || '未登记'} · 质量审查 ${qualityReviews.length}/${task.authorization?.limits?.quality_reviews ?? 3} · 独立复验 ${independentValidations.length}/${task.authorization?.limits?.independent_validations ?? 2}</p><p>${esc(task.task_status)} · ${esc(task.human_review_status)} · 验证范围 ${esc(task.environment_ref?.validation_mode || 'paired')}</p>${tests.map(row).join('')}<h2>${fastMode?'AI 审核已关闭':'独立质量审查（不代替人工批准）'}</h2>${qualityReviews.map(review => `<p>第 ${esc(review.number)} 次 · ${esc(review.status)} · 自测 ${esc(review.self_test)} · 发现 ${esc(review.review?.findings?.length ?? '未知')} 项 · 错误 ${esc(review.review?.error_code ?? '无')} · 模式 ${esc(review.mode || reviewMode)} · 审查 DSH 启动占额 ${esc(review.reviewer_harness_starts ?? 0)} · 实际启动 ${esc(review.review?.harness_starts ?? '未知')} · 审查工具 ${esc(review.reviewer_tool_calls_used ?? 0)} · 模型调用 ${esc(review.review?.model_calls ?? '未知')} · 模型用量 ${esc(review.review?.usage == null ? '未知' : JSON.stringify(review.review.usage))}</p><details><summary>逐项审查及受控工具过程</summary><pre>${esc(JSON.stringify({findings: review.review?.findings || [], investigation: review.review?.investigation || null, process_diagnostic: review.review?.process_diagnostic || null}, null, 2))}</pre></details>`).join('')}<h2>${fastMode?'复用已通过的自测证据，无重复复验':'提交前独立正常复验'}</h2>${independentValidations.map(row).join('')}<h2>Agent提交的覆盖核查材料（不代替独立验收）</h2><pre>${esc(JSON.stringify(development.submission?.coverage || [], null, 2))}</pre><h2>有限规则与原要求核查</h2><p>有限规则检查保留已识别的动作、前提与断言缺口。</p><p>核查包与提交包：${bundleMatch === true ? '哈希一致' : bundleMatch === false ? '哈希不一致，待核对' : '未能比对'}</p><pre>${esc(JSON.stringify(fidelity, null, 2))}</pre><h2>任务失败分类与服务身份</h2><pre>${esc(JSON.stringify({failure, service_identity:serviceIdentity}, null, 2))}</pre></details><details><summary>执行证据与文件</summary>${files}</details></div></section>`);
+   showPage(`<div class="page-heading"><h1>自主建例任务 · ${esc(task.source.external_id)}</h1></div>${projectTabs(project, 'build-tasks')}<section class="panel"><div class="panel-body"><p data-testid="development-status" data-state="${esc(task.task_status)}">${esc(statusLabel)}</p><p>${fastMode?'自测通过即可运行；AI 审核和人工确认已关闭。':'冻结业务预期不变；技术验证不代表人工批准。'}</p>${development.blocker?`<div class="notice warning"><strong>前置条件：${esc(development.blocker.requirement)}</strong><p>实际检查：${esc(development.blocker.observed)}</p><p>受阻原因：${esc(messageFor(development.blocker.reason))}</p></div>`:''}${failure ? `<p class="notice warning">任务未完成原因：${esc(failure.category ? messageFor(failure.category) : '未分类')} · ${esc(failure.reason ? messageFor(failure.reason) : '未记录')}</p>` : ''}<p>${esc(fidelitySummary)}</p>${task.active_attempt_id ? '<button class="button" id="cancel-development">取消任务</button>' : ''}${task.error ? `<p>${esc(messageFor(task.error))}</p>` : ''}${(candidate?.trial_runs || []).map(row).join('')}<details data-testid="development-technical"><summary>技术详情：开发过程、资源与覆盖核查</summary>${task.error ? `<pre>${esc(JSON.stringify(task.error, null, 2))}</pre>` : ''}<p data-testid="development-counts">审查模式 ${esc(reviewMode)} · 作者 Harness ${development.harness_starts || 0} · 审查 DSH 启动占额 ${development.reviewer_harness_starts ?? 0} · 工具合计 ${development.tool_calls || 0}（审查工具 ${development.reviewer_tool_calls_used ?? 0}） · 开发执行 ${tests.length}/${task.authorization?.limits?.self_tests || '未登记'} · 质量审查 ${qualityReviews.length}/${task.authorization?.limits?.quality_reviews ?? 3} · 独立复验 ${independentValidations.length}/${task.authorization?.limits?.independent_validations ?? 2}</p><p>${esc(task.task_status)} · ${esc(task.human_review_status)} · 验证范围 ${esc(task.environment_ref?.validation_mode || 'paired')}</p>${tests.map(row).join('')}<h2>${fastMode?'AI 审核已关闭':'独立质量审查（不代替人工批准）'}</h2>${qualityReviews.map(review => `<p>第 ${esc(review.number)} 次 · ${esc(review.status)} · 自测 ${esc(review.self_test)} · 发现 ${esc(review.review?.findings?.length ?? '未知')} 项 · 错误 ${esc(review.review?.error_code ?? '无')} · 模式 ${esc(review.mode || reviewMode)} · 审查 DSH 启动占额 ${esc(review.reviewer_harness_starts ?? 0)} · 实际启动 ${esc(review.review?.harness_starts ?? '未知')} · 审查工具 ${esc(review.reviewer_tool_calls_used ?? 0)} · 模型调用 ${esc(review.review?.model_calls ?? '未知')} · 模型用量 ${esc(review.review?.usage == null ? '未知' : JSON.stringify(review.review.usage))}</p><details><summary>逐项审查及受控工具过程</summary><pre>${esc(JSON.stringify({findings: review.review?.findings || [], investigation: review.review?.investigation || null, process_diagnostic: review.review?.process_diagnostic || null}, null, 2))}</pre></details>`).join('')}<h2>${fastMode?'复用已通过的自测证据，无重复复验':'提交前独立正常复验'}</h2>${independentValidations.map(row).join('')}<h2>Agent提交的覆盖核查材料（不代替独立验收）</h2><pre>${esc(JSON.stringify(development.submission?.coverage || [], null, 2))}</pre><h2>有限规则与原要求核查</h2><p>有限规则检查保留已识别的动作、前提与断言缺口。</p><p>核查包与提交包：${bundleMatch === true ? '哈希一致' : bundleMatch === false ? '哈希不一致，待核对' : '未能比对'}</p><pre>${esc(JSON.stringify(fidelity, null, 2))}</pre><h2>任务失败分类与服务身份</h2><pre>${esc(JSON.stringify({failure, service_identity:serviceIdentity}, null, 2))}</pre></details><details><summary>执行证据与文件</summary>${files}</details></div></section>`);
   document.querySelector('#cancel-development')?.addEventListener('click', async () => { await mutate(`/api/build/tasks/${encodeURIComponent(task.task_id)}/stop`, jsonOptions({})); });
-  if (task.active_attempt_id) setTimeout(async () => {
-    if (!location.hash.includes(task.task_id)) return;
-    try { renderDevelopmentDetail(project, await api(`/api/build/tasks/${encodeURIComponent(task.task_id)}`)); } catch (error) { toast(messageFor(error), 'error'); }
-  }, 1500);
+
 }
 
 let renderEpoch = 0;
@@ -1865,11 +1984,16 @@ function currentNavigation() {
 }
 let activeRequirementsRoute = null;
 let activeProjectDispose = null;
+let projectPageLeaving = Promise.resolve();
 async function render(force = false) {
   const epoch = ++renderEpoch;
   navigationReadController?.abort();
   const controller = navigationReadController = new AbortController(), signal = controller.signal;
-  activeProjectDispose?.(); activeProjectDispose = null;
+  const dispose = activeProjectDispose;
+  activeProjectDispose = null;
+  if (dispose) projectPageLeaving = Promise.resolve(dispose()).catch(error => {
+    toast('草稿保存失败：' + messageFor(error), 'error');
+  });
   const requestedRoute = route(), requestedHash = location.hash;
   if (stageNav.dataset.projectId && stageNav.dataset.projectId !== requestedRoute.projectId) renderProjectStages(null);
   if (!requestedRoute.projectId || requestedRoute.projectId !== state.activeProjectId) projectProgress.enter(requestedRoute.parts.length===1 && requestedRoute.parts[0]==='projects' ? '@workbench' : null);
@@ -1879,8 +2003,12 @@ async function render(force = false) {
     loadedRequirementsUi?.disposeRequirementsPolling?.();
   }
   activeRequirementsRoute = nextRequirementsRoute;
-  if (force || visiblePageRoute !== location.hash) { loading.hidden = false; app.hidden = true; state.error = null; loading.innerHTML = requestedRoute.parts[0] === 'projects' ? '<span class="spinner"></span>正在读取项目资料，最多等待 15 秒…' : '<span class="spinner"></span>正在读取真实后端数据…'; }
+  const reuseProject = () => Boolean(requestedRoute.projectId && state.project?.project_id === requestedRoute.projectId &&
+    !force && !requestedRoute.query.has('assistant_import') && state.projectLoadedAt && Date.now() - state.projectLoadedAt <= 5000);
+  if (!reuseProject() && (force || visiblePageRoute !== location.hash)) { loading.hidden = false; app.hidden = true; state.error = null; loading.innerHTML = requestedRoute.parts[0] === 'projects' ? '<span class="spinner"></span>正在读取项目资料，最多等待 15 秒…' : '<span class="spinner"></span>正在读取真实后端数据…'; }
   try {
+    await projectPageLeaving;
+    if (epoch !== renderEpoch) return;
     // Connection monitoring must not serialize every navigation behind health.
     // Execution and restart still use their own server-side admission checks.
     void refreshServiceHealth().catch(() => {});
@@ -1889,12 +2017,12 @@ async function render(force = false) {
     if (epoch !== renderEpoch || location.hash !== requestedHash) return;
     const value = requestedRoute; const parts = value.parts;
     if(parts[0]==='model-settings') {setSidebarNavigation(null);setBreadcrumb([{label:'项目',href:'#/projects'},{label:'模型设置'}]);const dispose=await renderModelSettings({showPage:html=>{if(epoch===renderEpoch)showPage(html);},isCurrent:()=>epoch===renderEpoch});if(epoch===renderEpoch)activeProjectDispose=dispose;else dispose?.();return;}
-    if(parts[0]==='history'){setSidebarNavigation(null);setBreadcrumb([{label:'项目',href:'#/projects'},{label:'历史记录'}]);return await renderHistory({query:value.query,showPage,go});}
+    if(parts[0]==='history'){setSidebarNavigation(null);setBreadcrumb([{label:'项目',href:'#/projects'},{label:'历史记录'}]);return await renderHistory({query:value.query,showPage,go,signal});}
     if (!parts.length || parts[0] !== 'projects') return go('#/projects', true);
     if (parts.length === 1) { state.activeProjectId = null; state.selected.clear(); state.caseType = ''; state.query = ''; state.module = ''; state.status = ''; return renderProjects(); }
     const projectId = parts[1];
     if (state.activeProjectId !== projectId) { loadedRequirementsUi?.resetRequirementsSelection(); state.selected.clear(); state.query = ''; state.module = ''; state.status = ''; state.caseType = ''; state.page = 1; state.activeProjectId = projectId; }
-    const project = await loadProject(projectId, () => epoch === renderEpoch && location.hash === requestedHash);
+    const project = reuseProject() ? state.project : await loadProject(projectId, () => epoch === renderEpoch && location.hash === requestedHash);
     if (!project || epoch !== renderEpoch || location.hash !== requestedHash) return;
     projectProgress.enter(projectId);
     loading.innerHTML = '<span class="spinner"></span>正在读取真实后端数据…';
@@ -1904,13 +2032,13 @@ async function render(force = false) {
     const isCurrent = () => epoch === renderEpoch && selectionRouteIdentity(location.hash) === expectedHash;
     const installProjectPage = async pending => {
       const dispose = await pending;
-      if (isCurrent()) activeProjectDispose = dispose || null; else dispose?.();
+      if (isCurrent()) activeProjectDispose = dispose || null; else await dispose?.();
     };
-    const setupPage = () => renderProjectSetup({project,showPage:scopedShowPage,go,isCurrent,onDirty:dirty=>{if(isCurrent())state.environmentDirty=dirty;}});
+    const setupPage = initialEnvironment => renderProjectSetup({project,initialEnvironment,signal,showPage:scopedShowPage,go,isCurrent,onDirty:dirty=>{if(isCurrent())state.environmentDirty=dirty;}});
     if (!parts[2] || parts[2] === 'automation') {
       scopedShowPage(`<div class="page-heading"><div><h1>${esc(project.name)}</h1><p>正在读取项目环境…</p></div><a class="button" data-nav href="#/projects/${encodeURIComponent(projectId)}/cases">查看用例</a></div><section class="panel"><div class="panel-body" role="status"><progress aria-label="正在读取项目环境"></progress><p>环境与准备状态尚未取得，读取完成后显示项目入口。</p></div></section>`);
       loading.innerHTML = '<span class="spinner"></span>正在读取项目环境，最多等待 15 秒…';
-      const environment = await readProjectWithTimeout(`/api/case-library/projects/${encodeURIComponent(projectId)}/environment`, 15000, 'CASE_ENVIRONMENT_READ_TIMEOUT', signal);
+      const environment = await readProjectWithTimeout(`/api/case-library/projects/${encodeURIComponent(projectId)}/environment?probe=0`, 15000, 'CASE_ENVIRONMENT_READ_TIMEOUT', signal);
       if (!isCurrent()) return;
       loading.innerHTML = '<span class="spinner"></span>正在读取真实后端数据…';
       const hasImportedScripts = project.cases.some(item=>item.versions.some(version=>version.imported_scripts?.length));
@@ -1918,26 +2046,26 @@ async function render(force = false) {
       const needsSetup = !environment.ui_environment_id && !environment.backend_environment_id && !hasImportedScripts;
       if (needsSetup) {
         setBreadcrumb([{label:'项目',href:'#/projects'},{label:project.name},{label:'配置项目环境'}]);
-        return await installProjectPage(setupPage());
+        return await installProjectPage(setupPage(environment));
       }
-      if (!parts[2]) return await renderProjectOverview(project, {initialEnvironment:environment, signal, isCurrent});
+      if (!parts[2]) return await installProjectPage(renderProjectOverview(project, {initialEnvironment:environment, signal, isCurrent}));
       setBreadcrumb([{label:'项目',href:'#/projects'},{label:project.name,href:`#/projects/${projectId}`},{label:'脚本与运行'}]);
       return await installProjectPage(renderProjectWorkflow({project,initialEnvironment:environment,signal,showPage:scopedShowPage,go,launchBatch,isCurrent,onError:error=>toast(messageFor(error),'error')}));
     }
-    if (parts[2] === 'overview-advanced') return await renderProjectOverview(project, {signal, isCurrent});
+    if (parts[2] === 'overview-advanced') return await installProjectPage(renderProjectOverview(project, {signal, isCurrent}));
     if (parts[2] === 'automation-advanced') return await renderAutomation(project, scopedShowPage, {signal, isCurrent});
     if (parts[2] === 'native-dsh') {
       const { renderNativeDsh } = await loadWorkspaceModule('/workspace/native-dsh.js');
       if (!isCurrent()) return;
       setBreadcrumb([{label:'项目',href:'#/projects'},{label:project.name,href:`#/projects/${project.project_id}`},{label:'原生 dsh 项目测试'}]);
-      return await installProjectPage(renderNativeDsh({project,query:value.query,showPage:scopedShowPage,isCurrent}));
+      return await installProjectPage(renderNativeDsh({project,signal,query:value.query,showPage:scopedShowPage,isCurrent}));
     }
     if (parts[2] === 'requirements' || parts[2] === 'bindings') {
       if (parts[2] === 'requirements' && value.query.get('view') !== 'legacy') {
         const ui = await loadCaseAssistantFeature();
         if (!isCurrent()) return;
         setBreadcrumb([{label:'项目',href:'#/projects'},{label:project.name,href:`#/projects/${project.project_id}`},{label:'AI 用例助手'}]);
-        return await installProjectPage(ui.renderCaseAssistant({project,query:value.query,showPage:scopedShowPage,go,isCurrent}));
+        return await installProjectPage(ui.renderCaseAssistant({project,query:value.query,showPage:scopedShowPage,go,toast,isCurrent}));
       }
       const { ui, requirementsApi } = await loadRequirementsFeature();
       if (epoch !== renderEpoch) return;
@@ -1949,7 +2077,7 @@ async function render(force = false) {
           return go(href, ...args);
         };
         setBreadcrumb([{label:'项目',href:'#/projects'},{label:project.name,href:`#/projects/${project.project_id}`},{label:'旧版资料与用例设计'}]);
-        return await ui.renderRequirements({project,query:value.query,showPage:scopedShowPage,go:legacyGo,toast,requirementsApi,isCurrent});
+        return await installProjectPage(ui.renderRequirements({project,query:value.query,showPage:scopedShowPage,go:legacyGo,toast,requirementsApi,isCurrent}));
       }
       setBreadcrumb([{label:'项目',href:'#/projects'},{label:project.name,href:`#/projects/${project.project_id}`},{label:'协议绑定'}]);
       return await ui.renderBindings({project,query:value.query,showPage:scopedShowPage,go,toast,requirementsApi,isCurrent});
@@ -1959,7 +2087,7 @@ async function render(force = false) {
       const { renderExecutionList } = await loadWorkspaceModule('/workspace/execution-list.js');
       if (epoch !== renderEpoch) return;
       setBreadcrumb([{label:'项目',href:'#/projects'},{label:project.name,href:`#/projects/${project.project_id}`},{label:'执行结果'}]);
-      return await renderExecutionList({project,query:value.query,showPage:scopedShowPage,go,api,
+      return await renderExecutionList({project,signal,query:value.query,showPage:scopedShowPage,go,api,
         onRerun: rows => {
           if (!rows.length || rows.some(row => row.project_id !== project.project_id || !row.eligible_to_rerun || !row.selection || row.selection.case_id !== row.case_id || row.selection.case_version !== row.case_version)) return toast('复跑范围或冻结脚本身份无效，请刷新执行列表。','error');
           return launchBatch(project,'selected',rows.map(row => row.case_id),rows.map(row => structuredClone(row.selection)));
@@ -1987,7 +2115,7 @@ async function render(force = false) {
           return openScriptOperation({project,items:rows.map(row => ({case_id:row.case_id,case_version:row.case_version,external_id:row.external_id,source_task_id:row.source_task_id,candidate_version:row.candidate_version,bundle_sha256:row.bundle_sha256,run_id:row.run_id})),mode:'revise',initialFeedback:feedback,go,onError:error=>toast(messageFor(error),'error')});
         }});
     }
-    if (parts[2] === 'reports') {setBreadcrumb([{label:'项目',href:'#/projects'},{label:project.name,href:`#/projects/${project.project_id}/cases`},{label:'报告'}]);return await installProjectPage(renderReports({project,query:value.query,showPage:scopedShowPage,go,isCurrent}));}
+    if (parts[2] === 'reports') {setBreadcrumb([{label:'项目',href:'#/projects'},{label:project.name,href:`#/projects/${project.project_id}/cases`},{label:'报告'}]);return await installProjectPage(renderReports({project,signal,query:value.query,showPage:scopedShowPage,go,isCurrent}));}
     if (parts[2] === 'generation') {setBreadcrumb([{label:'项目',href:'#/projects'},{label:project.name,href:`#/projects/${project.project_id}/cases`},{label:'脚本生成'}]);return await installProjectPage(renderGeneration({project,id:parts[3],showPage:scopedShowPage,isCurrent}));}
     if (parts[2] === 'import') return renderImport(project);
     if (parts[2] === 'settings') return renderSettings(project);
@@ -1997,12 +2125,12 @@ async function render(force = false) {
     }
     if (parts[2] === 'environment-advanced') return await renderProjectEnvironment(project);
     if (parts[2] === 'develop') return await renderDevelopmentStart(project);
-    if (parts[2] === 'build-tasks') return await renderBuildTasksRoute(project, parts[3] || null);
+    if (parts[2] === 'build-tasks') return await installProjectPage(renderBuildTasksRoute(project, parts[3] || null, isCurrent, signal));
     if (parts[2] === 'batches') {
       setBreadcrumb([{label:'项目',href:'#/projects'},{label:project.name,href:`#/projects/${projectId}`},{label:'测试记录'}]);
-      return await installProjectPage(renderBatchPage({project,query:value.query,showPage:scopedShowPage,api,mutate,jsonOptions,launchBatch,isCurrent}));
+      return await installProjectPage(renderBatchPage({project,signal,query:value.query,showPage:scopedShowPage,api,mutate,jsonOptions,launchBatch,isCurrent}));
     }
-    if (parts[2] === 'execution-records') { await renderExecutionRecords(project); focusExecutionRecord(value.query.get('run_id')); return; }
+    if (parts[2] === 'execution-records') { await mountExecutionRecords(project); focusExecutionRecord(value.query.get('run_id')); return; }
     if (parts[2] === 'cases' && parts[3]) { const item = project.cases.find((entry) => entry.case_id === parts[3]); if (!item) throw new ApiError('CASE_NOT_FOUND', 404); return await renderCaseDetail(project, item, value.query.get('version'),isCurrent); }
     return await renderCases(project);
   } catch (error) { if (!signal.aborted && error?.name !== 'AbortError' && epoch === renderEpoch && location.hash === requestedHash) showFatal(error); }

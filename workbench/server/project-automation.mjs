@@ -1,5 +1,5 @@
-// A navigation shares only its task-list snapshot. Each candidate still goes
-// through the existing source, bundle, version, environment and grant checks.
+import { batchChecks } from './build/candidate-trials.mjs';
+
 export async function projectAutomation({caseStore,buildManager,backendManager,projectId,revision,isCancelled=()=>false}) {
   if(!Number.isSafeInteger(revision)||revision<0)throw Error('CASE_AUTOMATION_REVISION_INVALID');
   const project=await caseStore.getProject(projectId);
@@ -8,12 +8,13 @@ export async function projectAutomation({caseStore,buildManager,backendManager,p
   if(isCancelled())return null;
   const backendCase=item=>Boolean(backendManager&&item.versions.find(v=>v.version===item.current_version).content.case_type==='BACKEND');
   const allTasks=project.cases.some(item=>!backendCase(item))?await buildManager.store.listTasks():[];
+  const checks = batchChecks(project);
   const items=[];
   for(const item of project.cases){
     if(isCancelled())return null;
     const automation=backendCase(item)
-      ?await backendManager.automation(projectId,item.case_id,item.current_version)
-      :await buildManager.caseAutomation(projectId,item.case_id,item.current_version,{allTasks});
+      ?await backendManager.automation(projectId,item.case_id,item.current_version,checks)
+      :await buildManager.caseAutomation(projectId,item.case_id,item.current_version,{allTasks, checks});
     items.push({case_id:item.case_id,case_version:item.current_version,automation});
   }
   if(isCancelled())return null;

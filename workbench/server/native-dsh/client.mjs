@@ -91,9 +91,12 @@ function numericUsage(events) {
   return Object.keys(total).length ? total : null;
 }
 
+export const GROUP_TIMEOUT_MS = 30 * 60_000;
+
 /** A thin client for dsh Web 0.2's public Remote protocol. It never starts or stops its Host. */
 export function createNativeDshClient({ baseUrl, resolveBaseUrl, fetchImpl = globalThis.fetch, pollIntervalMs = 1000,
-  requestTimeoutMs = 10000, cancelTimeoutMs = 30000, startTimeoutMs = 30000 } = {}) {
+  requestTimeoutMs = 10000, cancelTimeoutMs = 15000, startTimeoutMs = 30000,
+  idleTimeoutMs = 5 * 60_000, taskTimeoutMs = GROUP_TIMEOUT_MS } = {}) {
   let address = endpoint(baseUrl), resolving, runtimeVersion;
   let browserLaunchUrl = address?.launchUrl || null;
   const identity = () => ({ engine: 'dsh-web-native', host: address?.origin || null, protocol: 'remote-v2', tool_exit_code_tracking: true,
@@ -101,9 +104,9 @@ export function createNativeDshClient({ baseUrl, resolveBaseUrl, fetchImpl = glo
   const active = new Map(), uncertain = new Set();
   let closed = false, cookie = '', authentication;
 
-  async function request(url, init = {}) {
+  async function request(url, init = {}, deadline = Infinity) {
     try {
-      return await fetchImpl(url, { ...init, redirect: 'manual', signal: AbortSignal.timeout(requestTimeoutMs) });
+      return await fetchImpl(url, { ...init, redirect: 'manual', signal: AbortSignal.timeout(Math.max(0, Math.min(requestTimeoutMs, deadline - Date.now()))) });
     } catch(error) {await diagnostics.record('dsh','request.failed',{error},'error');throw fail('NATIVE_DSH_CONNECTION_FAILED'); }
   }
 
@@ -131,11 +134,11 @@ export function createNativeDshClient({ baseUrl, resolveBaseUrl, fetchImpl = glo
     await authentication;
   }
 
-  async function rpc(method, value, { args = value === undefined ? {} : { request: value }, rpcId = randomUUID() } = {}) {
+  async function rpc(method, value, { deadline, args = value === undefined ? {} : { request: value }, rpcId = randomUUID() } = {}) {
     await authenticate();
     const response = await request(`${address.origin}/api/${method}`, { method: 'POST',
       headers: { 'Content-Type': 'application/json', ...(cookie ? { Cookie: cookie } : {}) },
-      body: JSON.stringify({ type: 'client-request', rpcId, method, payload: { args } }) });
+      body: JSON.stringify({ type: 'client-request', rpcId, method, payload: { args } }) }, deadline);
     if (response.status === 401 || response.status === 403) throw fail('NATIVE_DSH_AUTH_REQUIRED');
     if (response.status === 404) throw fail('NATIVE_DSH_PROTOCOL_UNSUPPORTED');
     if (!response.ok) throw fail('NATIVE_DSH_CONNECTION_FAILED');
@@ -151,8 +154,8 @@ export function createNativeDshClient({ baseUrl, resolveBaseUrl, fetchImpl = glo
     return data.result.value;
   }
 
-  async function snapshot(sessionId, after = -1) {
-    const projections = await rpc('session/projections', { sessionId });
+  async function snapshot(sessionId, after = -1, deadline = Infinity) {
+    const projections = await rpc('session/projections', { sessionId }, {deadline});
     if (!object(projections) || !Number.isInteger(projections.asOfSeq) || projections.asOfSeq < -1) throw fail('NATIVE_DSH_STATE_UNAVAILABLE');
     const queued = pending(projections), cursor = projections.asOfSeq;
     if (cursor < after) throw fail('NATIVE_DSH_HISTORY_REWOUND');
@@ -161,7 +164,7 @@ export function createNativeDshClient({ baseUrl, resolveBaseUrl, fetchImpl = glo
     let beforeSeq;
     while (true) {
       const page = await rpc('session/page', { address: { kind: 'session', sessionId }, throughSeq: cursor,
-        maxMessages: 100, ...(beforeSeq === undefined ? {} : { beforeSeq }) });
+        maxMessages: 100, ...(beforeSeq === undefined ? {} : { beforeSeq }) }, {deadline});
       if (!Array.isArray(page?.records) || typeof page.hasMore !== 'boolean') throw fail('NATIVE_DSH_RESPONSE_INVALID');
       const events = page.records.map(record => record?.type === 'event' ? record.event : null);
       if (events.some(event => !object(event) || !Number.isInteger(event.seq) || event.seq < 0 || event.seq > cursor || typeof event.type !== 'string')) throw fail('NATIVE_DSH_RESPONSE_INVALID');
@@ -199,7 +202,8 @@ export function createNativeDshClient({ baseUrl, resolveBaseUrl, fetchImpl = glo
       url.hash = `workbench-session=${encodeURIComponent(sessionId)}`;
       return { session_id: sessionId, url: url.href };
     },
-    async run({ workspace, prompt, sessionId, signal, completionSignal, closeoutCheck, onEvent = async () => {} }) {
+    async run({ workspace, prompt, sessionId, signal, completionSignal, closeoutCheck, deadline = Date.now() + taskTimeoutMs,
+      isExternallyActive, progressToken, onTimeout, onEvent = async () => {} }) {
       if (closed) throw fail('NATIVE_DSH_CLIENT_CLOSED');
       if (!address && typeof resolveBaseUrl !== 'function') throw fail('NATIVE_DSH_NOT_CONFIGURED');
       if (typeof workspace !== 'string' || !path.isAbsolute(workspace) || typeof prompt !== 'string' || !prompt.trim() ||
@@ -297,22 +301,27 @@ export function createNativeDshClient({ baseUrl, resolveBaseUrl, fetchImpl = glo
         const isIdle = state => (!lastEvent || lastEvent.type === 'turn/end') && state.queued.length === 0;
         const cancel = async (outcome = 'NATIVE_DSH_CANCELLED') => {
           await emit({ type: 'status', stage: outcome === null ? '本批结果已保存，正在确认 DSH 结束' : '正在等待原生 dsh 停止确认' }).catch(() => {});
-          let accepted = false;
-          try { accepted = (await rpc('session/cancel', { sessionId: id }))?.accepted === true; } catch { /* Confirm from the log even if the receipt was lost. */ }
           const until = Date.now() + cancelTimeoutMs;
+          let accepted = false;
+          try { accepted = (await rpc('session/cancel', { sessionId: id }, {deadline:until}))?.accepted === true; } catch { /* Confirm from the log even if the receipt was lost. */ }
           do {
             try {
-              const state = await consume(await snapshot(id, cursor));
+              const state = await consume(await snapshot(id, cursor, until));
               // Acknowledgement is insufficient: cancel retains queued inbox entries.
               if (isIdle(state) && (((seenPrompt || queuedPrompt) && terminal) || (accepted && !submitted))) return result(outcome);
             } catch { /* Keep waiting within the stop-confirmation window. */ }
-            await delay(pollIntervalMs);
+            await delay(Math.min(pollIntervalMs, Math.max(0, until - Date.now())));
           } while (Date.now() < until);
           uncertain.add(key);
           return result('NATIVE_DSH_CANCEL_NOT_CONFIRMED', true, false);
         };
+        const timeout = code => {
+          onTimeout?.();
+          return cancel(code);
+        };
         try {
           if (controller.signal.aborted) return result('NATIVE_DSH_CANCELLED');
+          if (Date.now() >= deadline) return result('NATIVE_DSH_TASK_DEADLINE_EXCEEDED');
           const adopted = await rpc('session/create', { cwd: workspace, ...(id ? { sessionId: id } : {}) });
           if (!validSession(adopted?.sessionId) || (id && id !== adopted.sessionId)) throw fail('NATIVE_DSH_RESPONSE_INVALID');
           id = adopted.sessionId;
@@ -327,6 +336,7 @@ export function createNativeDshClient({ baseUrl, resolveBaseUrl, fetchImpl = glo
             selected_model: model, permissions });
           if (controller.signal.aborted) return result('NATIVE_DSH_CANCELLED');
           // Mark the send before awaiting it. A lost HTTP reply must never cause a duplicate prompt.
+          if (Date.now() >= deadline) return result('NATIVE_DSH_TASK_DEADLINE_EXCEEDED');
           submitted = true;
           try {
             const response = await rpc('session/prompt', { sessionId: id, requestId, mode: 'queue',
@@ -339,12 +349,34 @@ export function createNativeDshClient({ baseUrl, resolveBaseUrl, fetchImpl = glo
             throw error;
           }
           const admittedAt = Date.now();
+          let lastCheck = admittedAt, idleRemaining = idleTimeoutMs, paused = false, progress = progressToken?.();
+          const checkIdle = (newEvents = false) => {
+            const now = Date.now(), token = progressToken?.();
+            const waiting = approvals.size > 0 || Boolean(isExternallyActive?.());
+            if (newEvents || token !== progress) idleRemaining = idleTimeoutMs;
+            else if (!paused && !waiting) idleRemaining -= now - lastCheck;
+            lastCheck = now;
+            paused = waiting;
+            progress = token;
+            return !paused && idleRemaining <= 0;
+          };
           while (true) {
+            if (Date.now() >= deadline) return await timeout('NATIVE_DSH_TASK_DEADLINE_EXCEEDED');
+            if (checkIdle()) return await timeout('NATIVE_DSH_NO_PROGRESS_TIMEOUT');
             if (controller.signal.aborted) return await cancel();
             if (completionSignal?.aborted) return await cancel(null);
             const closeoutError = closeoutCheck?.();
             if (closeoutError) return await cancel(closeoutError);
-            const state = await consume(await snapshot(id, cursor));
+            const pollDeadline = Math.min(deadline, paused ? Infinity : Date.now() + idleRemaining);
+            let snapshotResult;
+            try { snapshotResult = await snapshot(id, cursor, pollDeadline); }
+            catch (error) {
+              if (Date.now() >= pollDeadline && error.code === 'NATIVE_DSH_CONNECTION_FAILED') continue;
+              throw error;
+            }
+            const state = await consume(snapshotResult);
+            if (Date.now() >= deadline) return await timeout('NATIVE_DSH_TASK_DEADLINE_EXCEEDED');
+            if (checkIdle(state.events.length > 0)) return await timeout('NATIVE_DSH_NO_PROGRESS_TIMEOUT');
             if (terminal && (seenPrompt || queuedPrompt) && terminal.seq > baseline && isIdle(state)) {
               const kind = terminal.data?.reason?.kind;
               return result(kind === 'completed' && seenPrompt ? null : kind === 'aborted' || kind === 'interrupted' ? 'NATIVE_DSH_INTERRUPTED' : 'NATIVE_DSH_TURN_FAILED');
@@ -354,7 +386,7 @@ export function createNativeDshClient({ baseUrl, resolveBaseUrl, fetchImpl = glo
               uncertain.add(key);
               return result('NATIVE_DSH_PROMPT_NOT_OBSERVED', true, false);
             }
-            await delay(pollIntervalMs, controller.signal);
+            await delay(Math.min(pollIntervalMs, deadline - Date.now(), paused ? Infinity : idleRemaining), controller.signal);
           }
         } catch (error) {
           await diagnostics.record('dsh','transport.failed',{session_id:id,error},'error');

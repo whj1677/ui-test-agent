@@ -38,7 +38,7 @@ export async function readFrozenNativeFile(projectDirectory, runId, relative, st
 }
 const frozenFile = readFrozenNativeFile;
 
-function artifactsFor(projectId, taskId, run) {
+export function artifactsFor(projectId, taskId, run) {
   return (run.artifacts || []).flatMap(file => {
     try {
       relativeSource(file.relative_path);
@@ -87,7 +87,7 @@ function mediaProjection(run, artifacts) {
   return { ...evidence, files, evidence_status: run.evidence_status || 'NOT_CAPTURED' };
 }
 
-async function frozenSource(manager, projectId, run, artifacts, store = 'runs') {
+export async function frozenSource(manager, projectId, run, artifacts, store = 'runs') {
   const unavailable = reason => ({ available: false, reason, script_url: null, manifest_url: null });
   let manifestBytes;
   try { manifestBytes = await frozenFile(manager.directory(projectId), run.id, 'source-manifest.json', store); }
@@ -119,12 +119,10 @@ async function frozenSource(manager, projectId, run, artifacts, store = 'runs') 
   } catch (error) { return unavailable(error.code === 'ENOENT' ? 'SOURCE_FILE_MISSING' : 'SOURCE_FILE_UNREADABLE'); }
 }
 
-function bindingFor(project, task, run) {
-  const item = task.items?.find(item => item.case_id === run.case_id);
+export function bindingFor(project, task, run, item = task.items?.find(item => item.case_id === run.case_id), current = project.cases.find(row => row.case_id === run.case_id)) {
   const caseVersion = run.case_version ?? item?.case_version;
   const contentSha = sha(run.case_content_sha256 ?? item?.content_sha256);
   const externalId = run.external_id ?? item?.external_id;
-  const current = project.cases.find(row => row.case_id === run.case_id);
   const version = current?.versions?.find(version => version.version === caseVersion);
   const bound = (!task.project_id || task.project_id === project.project_id) && item && Number.isSafeInteger(caseVersion) && contentSha &&
     caseVersion === item.case_version && contentSha === sha(item.content_sha256) && externalId === item.external_id &&
@@ -165,7 +163,7 @@ export async function nativeDshConsole(manager, projectId, { caseId, caseVersion
       sources.set(`${store}/${run.id}`, await frozenSource(manager, projectId, bound, artifactsFor(projectId, task.id, run), store));
     }
   }));
-  const records = [], drafts = importedScriptDrafts(project).filter(row => !runId && (!caseId || row.case_id === caseId) && (caseVersion == null || row.case_version === caseVersion));
+  const records = [], drafts = runId ? [] : importedScriptDrafts(project, { caseId, caseVersion });
   for (const task of session.tasks || []) {
     if (task.project_id && task.project_id !== projectId) continue;
     // Preserve registration order when two versions share the same timestamp.
@@ -191,7 +189,7 @@ export async function nativeDshConsole(manager, projectId, { caseId, caseVersion
       records.push({ origin: 'NATIVE_DSH', project_id: projectId, task_id: task.id, run_id: run.id, ...binding,
         execution_kind: run.execution_kind || task.kind || 'DSH_GENERATION_SELF_TEST', source_task_id: run.source_task_id || null, source_run_id: run.source_run_id || null,
         ...(run.source_kind==='IMPORTED_SCRIPT'?{source_kind:'IMPORTED_SCRIPT',source_draft_id:run.source_draft_id}:{}),
-        status: run.status, purpose: run.purpose || 'unclassified', recorded_counts_for_case: counted, ...(item?.account_plan?.accounts?.length ? { prepared_accounts: item.account_plan.accounts.map(({ account, confirmation }) => ({ account, confirmation })) } : {}),
+        ...(run.codegate && {codegate: run.codegate}), status: run.status, purpose: run.purpose || 'unclassified', recorded_counts_for_case: counted, ...(item?.account_plan?.accounts?.length ? { prepared_accounts: item.account_plan.accounts.map(({ account, confirmation }) => ({ account, confirmation })) } : {}),
         counts_for_case: Boolean(counted && binding.binding_status !== 'UNBOUND' && source.available), is_latest_for_case: false,
         started_at: run.started_at || null, finished_at: run.finished_at || null, created_at: task.created_at || null,
         environment_binding: publicEvidence(frozenEnvironmentBinding(projectId, task, run)),
@@ -245,6 +243,7 @@ export async function nativeDshConsole(manager, projectId, { caseId, caseVersion
     return { task_id: task.id, execution_mode:task.execution_mode || 'FOREGROUND', kind: task.kind || 'DSH_GENERATION_SELF_TEST', model_calls: task.kind === 'FROZEN_SCRIPT_RERUN' ? 0 : task.model_calls ?? null,
       project_id: projectId, stage: task.stage, manual_checks: publicEvidence(task.manual_checks || []),
       status, recorded_status: task.recorded_status || (status !== task.status ? task.status : null),
+      error: task.error || null, ...(task.disk_budget ? { disk_budget: task.disk_budget } : {}),
       created_at: task.created_at || null, finished_at: task.finished_at || null, revision_notes: task.revision_notes || '',
       run_ids: taskRecords.map(record => record.run_id), items, ...(diagnostics.length ? { diagnostics } : {}) };
   }).sort(newest);

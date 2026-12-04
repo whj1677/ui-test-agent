@@ -11,7 +11,7 @@ const origin='https://report-preview.test';
 const reportPath='/api/case-library/projects/project-preview/reports/report-preview';
 const app=await fs.readFile(new URL('../server/app.mjs',import.meta.url),'utf8');
 const csp=app.match(/'content-security-policy': "([^"]+)"/)?.[1];
-const modules=new Map(await Promise.all(['reports.js','api.js','workflow.js'].map(async name=>
+const modules=new Map(await Promise.all(['reports.js','api.js','error-messages.js','workflow.js'].map(async name=>
   [`/workspace/${name}`,await fs.readFile(new URL(`../web-v2/${name}`,import.meta.url),'utf8')])));
 const productCss=await fs.readFile(new URL('../web-v2/product.css',import.meta.url),'utf8');
 const actualCss=(await Promise.all(['styles.css','product.css','project-workflow.css','case-review.css','requirements.css','execution-list.css','workspace-v2.css','project-setup.css'].map(name=>fs.readFile(new URL(`../web-v2/${name}`,import.meta.url),'utf8')))).join('\n');

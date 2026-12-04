@@ -101,7 +101,9 @@ test('offline player switches window, webpage, replay and screenshots without ov
   await page.route('**/*', route => route.abort());
   const source = await fs.readFile(new URL('../web-v2/execution-media.js', import.meta.url), 'utf8');
   const styles = (await Promise.all(['styles.css','workspace-v2.css'].map(file=>fs.readFile(new URL('../web-v2/'+file,import.meta.url),'utf8')))).join('\n');
-  const moduleUrl = 'data:text/javascript;base64,' + Buffer.from(source).toString('base64');
+  const errorSource = await fs.readFile(new URL('../web-v2/error-messages.js', import.meta.url));
+  const errorUrl = 'data:text/javascript;base64,' + errorSource.toString('base64');
+  const moduleUrl = 'data:text/javascript;base64,' + Buffer.from(source.replace("'./error-messages.js'", JSON.stringify(errorUrl))).toString('base64');
   async function mount(run, { caption = false, replay = true, continuous = false } = {}) {
     await page.setContent(`<base href="http://media-fixture.invalid/"><main id="host">${windowRecordingNoticeHtml(run)}<div class="execution-media">${replay ? `<video data-testid="execution-video" src="/api/runs/${run.run_id}/media/${caption ? 'caption' : 'replay'}"></video>` : ''}${!caption && run.files.some(file => file.file_id === 'webpage') ? `<video data-testid="original-video" src="/api/runs/${run.run_id}/media/webpage"></video>` : ''}</div><p id="execution-playing-step"></p><ol><li class="execution-step" data-step-id="STEP_1"><button data-step-seek="STEP_1">第一步</button></li><li class="execution-step" data-step-id="STEP_2"><button data-step-seek="STEP_2">第二步</button></li></ol></main>`);
     if (continuous) await page.locator('.execution-media').evaluate(area => {

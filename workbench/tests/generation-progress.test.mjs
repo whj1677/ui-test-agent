@@ -76,11 +76,11 @@ test('terminal cancellation and interrupted jobs never remain labelled stopping 
 });
 
 test('backend drafts, retained scripts and failures remain distinct and labels are escaped',()=>{
-  const value=receipt('FINISHED',[{state:'DRAFT',external_id:'<img>'},{state:'EXISTS'},{state:'FAILED',reason:'<script>'}]);
+  const value=receipt('FINISHED',[{state:'DRAFT',external_id:'<img>'},{state:'EXISTS'},{state:'FAILED',reason:'NATIVE_DSH_CASE_CHANGED'}]);
   const progress=generationProgress(value,'backend');
   assert.deepEqual([progress.generated,progress.skipped,progress.failed],[1,1,1]);
   const html=generationProgressHtml(value,{kind:'backend'});
-  assert.match(html,/&lt;img&gt;/);assert.match(html,/&lt;script&gt;/);assert.match(html,/已产出，待审阅/);assert.doesNotMatch(html,/<img>|<script>/);
+  assert.match(html,/&lt;img&gt;/);assert.match(html,/用例版本/);assert.doesNotMatch(html,/NATIVE_DSH_CASE_CHANGED/);assert.match(html,/已产出，待审阅/);assert.doesNotMatch(html,/<img>|<script>/);
 });
 
 test('stage uses active evidence only and keeps frontend and backend wording appropriate',()=>{
@@ -142,7 +142,7 @@ test('bulk generation reads history once through preflight and retains blocking 
   const items=Array.from({length:72},(_,i)=>({case_id:`ui-${i}`,case_version:1}));
   const f=viewFixture(t,async path=>{
     if(path.includes('script-environments'))return {environments:[{id:'env'}]};
-    if(path.endsWith('/environment'))return {ui_environment_id:'env',ui:{id:'env'}};
+    if(path.split('?')[0].endsWith('/environment'))return {ui_environment_id:'env',ui:{id:'env'}};
     if(path.endsWith('/preflight'))return {items:items.map((item,i)=>({...item,reason:i===0?'SCRIPT_ALREADY_EXISTS':null,old_scripts:i===0?[{candidate_version:2,source_task_id:'old-task'}]:[]}))};
     throw Error(`unexpected ${path}`);
   });
@@ -157,7 +157,7 @@ test('bulk generation reads history once through preflight and retains blocking 
 test('single-case generation discloses model calls and unknown cost before advanced options or submission',async t=>{
   const f=viewFixture(t,async path=>{
     if(path.includes('script-environments'))return {environments:[{id:'env'}]};
-    if(path.endsWith('/environment'))return {ui_environment_id:'env',ui:{id:'env'}};
+    if(path.split('?')[0].endsWith('/environment'))return {ui_environment_id:'env',ui:{id:'env'}};
     if(path.endsWith('/demonstrations'))return {recordings:[]};
     return {items:[{reason:null}]};
   });
@@ -172,7 +172,7 @@ test('confirmed generation stays on the same route and passes the receipt into t
   const active=receipt('RUNNING',[{state:'QUEUED',case_id:'ui',case_version:1}]);
   const f=viewFixture(t,async(path,options)=>{
     if(path.startsWith('/api/script-environments'))return {environments:[{id:'env'}]};
-    if(path.endsWith('/environment'))return {ui_environment_id:'env',ui:{id:'env'}};
+    if(path.split('?')[0].endsWith('/environment'))return {ui_environment_id:'env',ui:{id:'env'}};
     if(path.includes('/automation?'))return {candidates:[]};
     if(path.endsWith('/demonstrations'))return {recordings:[]};
     if(path.endsWith('/preflight'))return {items:[{reason:null,requires_model_confirmation:true}]};
@@ -193,7 +193,7 @@ test('slow batch submission shows immediate feedback and repeated clicks cannot 
   const active=receipt('RUNNING',[{state:'QUEUED'}]);
   const f=viewFixture(t,async(path,options)=>{
     if(path.startsWith('/api/script-environments'))return {environments:[{id:'env'}]};
-    if(path.endsWith('/environment'))return {ui_environment_id:'env',ui:{id:'env'}};
+    if(path.split('?')[0].endsWith('/environment'))return {ui_environment_id:'env',ui:{id:'env'}};
     if(path.endsWith('/preflight'))return {items:[{reason:null}]};
     if(path.endsWith('/script-operations') && options.method==='POST'){await gate;return active;}
     throw Error(`unexpected ${path}`);
@@ -211,7 +211,7 @@ test('slow batch submission shows immediate feedback and repeated clicks cannot 
 test('project reload restores the active operation and ends in-place with a visible failure',async t=>{
   let current=receipt('RUNNING',[{state:'RUNNING',external_id:'UI-1'}]);
   const f=viewFixture(t,async path=>{
-    if(path.endsWith('/environment'))return {ui_environment_id:'env',ui:{id:'env',auth_required:false}};
+    if(path.split('?')[0].endsWith('/environment'))return {ui_environment_id:'env',ui:{id:'env',auth_required:false}};
     if(path.includes('/native-dsh/console'))return {project_id:'p',scripts:[],records:[],tasks:[]};
     if(path.endsWith('/preflight'))return {items:[{case_id:'ui',case_version:1}]};
     if(path.includes('/preparation'))return {items:[],protocols:[]};
@@ -232,7 +232,7 @@ test('generation from a case stays in a progress dialog, and closing it only sto
   const active=receipt('RUNNING',[{state:'QUEUED'}]);
   const f=viewFixture(t,async path=>{
     if(path.startsWith('/api/script-environments'))return {environments:[{id:'env'}]};
-    if(path.endsWith('/environment'))return {ui_environment_id:'env',ui:{id:'env'}};
+    if(path.split('?')[0].endsWith('/environment'))return {ui_environment_id:'env',ui:{id:'env'}};
     if(path.includes('/automation?'))return {candidates:[]};
     if(path.endsWith('/demonstrations'))return {recordings:[]};
     if(path.endsWith('/preflight'))return {items:[{reason:null}]};
@@ -250,7 +250,7 @@ test('generation from a case stays in a progress dialog, and closing it only sto
 test('failure to restore a job is visible and recheck recovers it without permitting duplicate generation',async t=>{
   let offline=true;const active=receipt('RUNNING',[{state:'QUEUED'}]);let page='';
   const f=viewFixture(t,async path=>{
-    if(path.endsWith('/environment'))return {ui_environment_id:'env',ui:{id:'env'}};
+    if(path.split('?')[0].endsWith('/environment'))return {ui_environment_id:'env',ui:{id:'env'}};
     if(path.endsWith('/preflight'))return {items:[{case_id:'ui',case_version:1}]};
     if(path.includes('/preparation'))return {items:[],protocols:[]};
     if(path.endsWith('/generation-batches'))return {batches:[]};
@@ -297,7 +297,7 @@ test('script loading hands focus to confirmation and returns to the original ope
   let release;const gate=new Promise(resolve=>release=resolve);
   const f=generationFocusFixture(t,async path=>{
     if(path.includes('script-environments')){await gate;return {environments:[{id:'env'}]};}
-    if(path.endsWith('/environment'))return {ui_environment_id:'env',ui:{id:'env'}};
+    if(path.split('?')[0].endsWith('/environment'))return {ui_environment_id:'env',ui:{id:'env'}};
     return {items:[]};
   });
   const opening=openScriptOperation({project:{project_id:'p'},items:[{case_id:'a',case_version:1},{case_id:'b',case_version:1}],mode:'generate',onError:assert.fail});
@@ -314,7 +314,7 @@ test('navigation during submission removes modal without aborting the write or s
   let release;const gate=new Promise(resolve=>release=resolve);let writeSignal;
   const f=generationFocusFixture(t,async(path,options)=>{
     if(path.includes('script-environments'))return {environments:[{id:'env'}]};
-    if(path.endsWith('/environment'))return {ui_environment_id:'env',ui:{id:'env'}};
+    if(path.split('?')[0].endsWith('/environment'))return {ui_environment_id:'env',ui:{id:'env'}};
     if(path.endsWith('/preflight'))return {items:[{reason:null}]};
     if(path.endsWith('/script-operations')){writeSignal=options.signal;await gate;return receipt('RUNNING',[{state:'QUEUED'}]);}
     throw Error('Unexpected '+path);
@@ -360,7 +360,7 @@ test('successful operation hands focus to progress, and closing returns to the o
   const active=receipt('RUNNING',[{state:'QUEUED'}]);
   const f=generationFocusFixture(t,async(path,options)=>{
     if(path.includes('script-environments'))return {environments:[{id:'env'}]};
-    if(path.endsWith('/environment'))return {ui_environment_id:'env',ui:{id:'env'}};
+    if(path.split('?')[0].endsWith('/environment'))return {ui_environment_id:'env',ui:{id:'env'}};
     if(path.endsWith('/preflight'))return {items:[{reason:null}]};
     if(path.endsWith('/script-operations')&&options.method==='POST')return active;
     if(path.endsWith('/operation'))return active;

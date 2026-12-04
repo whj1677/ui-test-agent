@@ -13,7 +13,7 @@ const cases = Array.from({ length: 73 }, (_, index) => {
 const project = { project_id: 'loading-project', name: '73 条用例加载测试', cases };
 
 function requestKind(url) {
-  if (url.endsWith('/environment')) return 'environment';
+  if (url.split('?')[0].endsWith('/environment')) return 'environment';
   if (url.includes('/native-dsh/console?')) return 'native-console';
   if (url.endsWith('/script-operations/preflight')) return 'ui-preflight';
   if (url.endsWith('/script-operations')) return 'ui-history';
@@ -214,6 +214,8 @@ test('failed initial script history cannot turn ready UI preflight into permissi
   assert.equal(f.node('#pw-generate-ui').disabled, true);
   assert.equal(f.node('#pw-recheck-ui').disabled, false, 'history failure permits an explicit retry');
   assert.match(f.node('#pw-ui-error').textContent, /进度|历史|重新检查|重查/);
+  assert.doesNotMatch(f.node('#pw-ui-error').textContent, /HISTORY_READ_FAILED/);
+  assert.match(f.node('#pw-ui-error').innerHTML, /<code>HISTORY_READ_FAILED<\/code>/);
   assert.deepEqual(f.launches, []);
 });
 

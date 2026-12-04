@@ -194,6 +194,8 @@ function dialogMarkup(view) {
           <p class="test-progress-dialog__count-hint">正式结果不含登记、阻塞及诊断用例。</p>
         </section>
 
+        <button type="button" class="button" data-field="stop" ${view.canStop?'':'hidden'} ${view.stopDisabled?'disabled':''}>停止本次测试</button>
+        <p role="alert" data-field="stop-error" ${view.stopError?'':'hidden'}>${esc(view.stopError)}</p>
         <aside class="test-progress-dialog__notes" data-field="notes-wrap" ${notes ? '' : 'hidden'}>
           <h3>附注</h3>
           <p data-field="notes">${esc(notes)}</p>
@@ -270,6 +272,10 @@ function updateContents(dialog, view) {
   setVisible(dialog, 'updated-row', Boolean(updated));
   setVisible(dialog, 'time-empty', !(started || ended || updated));
 
+  const stop = dialog.querySelector('[data-field="stop"]');
+  if (stop) {stop.hidden = !view.canStop; stop.disabled = Boolean(view.stopDisabled);}
+  setText(dialog, 'stop-error', view.stopError || '');
+  setVisible(dialog, 'stop-error', Boolean(view.stopError));
   const counts = dialog.querySelector('[data-field="counts"]');
   if (counts) {
     counts.innerHTML = countMarkup(view);
@@ -282,12 +288,14 @@ function updateContents(dialog, view) {
   }
 }
 
-export function openTestProgress(view, { onClose } = {}) {
+export function openTestProgress(view, { onClose, onStop } = {}) {
   const existing = document.getElementById('test-progress-dialog');
   if (existing?.open) {
     if (typeof onClose === 'function') {
       closeHandler = onClose;
     }
+    const stop = existing.querySelector('[data-field="stop"]');
+    if (stop) stop.onclick = onStop;
     updateContents(existing, dataOf(view));
     return existing;
   }
@@ -307,6 +315,8 @@ export function openTestProgress(view, { onClose } = {}) {
   document.body.appendChild(dialog);
 
   const closeButton = dialog.querySelector('[data-test-progress-close]');
+  const stop = dialog.querySelector('[data-field="stop"]');
+  if (stop) stop.onclick = onStop;
   closeButton.addEventListener('click', () => dialog.close());
 
   dialog.addEventListener('click', (event) => {

@@ -72,11 +72,11 @@ function batchFixture(t,items,context={}){
  const mutate=async(path,options)=>{
   requests.push({path,body:structuredClone(options)});
   if(path.endsWith('/preflight')){if(state.failPreflight)throw Error('temporary failure');return structuredClone(state.preview);}
-  if(path===endpoint){if(state.waitFreeze)await state.waitFreeze;return structuredClone(state.freeze||{...state.preview,batch_id:'batch-1'});}
-  if(path.endsWith('/start')){if(state.waitStart)await state.waitStart;if(state.startError)throw Error(state.startError);return {batch_id:'batch-1',state:'RUNNING'};}
+  if(path===endpoint){if(state.loseFreeze)throw TypeError('disconnect');if(state.waitFreeze)await state.waitFreeze;return structuredClone(state.freeze||{...state.preview,batch_id:'batch-1'});}
+  if(path.endsWith('/start')){if(state.waitStart)await state.waitStart;if(state.loseStart)throw TypeError('disconnect');if(state.startError)throw Object.assign(Error(state.startError),{status:409});return {batch_id:'batch-1',state:'RUNNING'};}
   throw Error('unexpected mutation '+path);
  };
- const api=async path=>{assert.match(path,/\/automation\?version=1$/);return {candidates:state.candidates};};
+ const api=async path=>{if(path.includes('/requests/')){(state.reads ||= []).push(path);return state.receipt;}assert.match(path,/\/automation\?version=1$/);return {candidates:state.candidates};};
  const closed=openBatch({...context,project:{project_id:'p',cases:items},scope:'project',ids:[],api,mutate,jsonOptions:value=>value,go:path=>navigations.push(path)});
  t.after(async()=>{node('#batch-cancel').onclick();await closed;Object.assign(globalThis,original);});
  return {node,requests,navigations,state,selectNodes,endpoint,closed,opener,keyEvents,
@@ -248,4 +248,27 @@ test('result navigation rejects a different project as its return destination',a
  const f=batchFixture(t,[batchItem('a')],{caseContext:{case_id:'a',case_version:1},caseReturn:'#/projects/other?test_type=backend'});
  await f.check();f.confirm();await f.node('#batch-start').onclick();
  assert.equal(new URLSearchParams(f.navigations[0].split('?')[1]).has('return'),false);
+});
+
+for(const phase of ['freeze','start'])test('lost '+phase+' receipt reconciles before retry or navigation',async t=>{
+  const f=batchFixture(t,[batchItem('a')]);await f.check();f.confirm();
+  f.state[phase==='freeze'?'loseFreeze':'loseStart']=true;
+  await f.node('#batch-start').onclick();
+  assert.equal(f.node('#batch-start').textContent,'核对启动结果');
+  assert.equal(f.node('#batch-cancel').disabled,false);
+  const writes=f.writes(), prior=writes.at(-1).body;
+  const id=phase==='freeze'?prior.preview_request_id:prior.request_id;
+  f.state.receipt={status:'STARTING',task:null};await f.node('#batch-start').onclick();
+  assert.ok(f.state.reads[0].endsWith('/requests/'+id));assert.equal(f.writes().length,writes.length);
+  if(phase==='freeze'){
+    f.state.receipt={status:'NOT_FOUND',task:null};await f.node('#batch-start').onclick();
+    assert.equal(f.writes().length,writes.length);f.state.loseFreeze=false;
+    await f.node('#batch-start').onclick();
+    assert.equal(f.writes()[1].body.preview_request_id,id);
+    assert.notEqual(f.writes()[2].body.request_id,id);
+  }else{
+    f.state.receipt={status:'FOUND',task:{batch_id:'batch-1'}};await f.node('#batch-start').onclick();
+    assert.equal(f.writes().length,writes.length);
+  }
+  assert.equal((await f.closed).state,'started');
 });

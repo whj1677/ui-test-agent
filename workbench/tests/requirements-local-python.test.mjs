@@ -9,8 +9,20 @@ import { requirementsRoute } from '../server/requirements-routes.mjs';
 import { candidateRootSource } from '../server/requirements/candidates.mjs';
 import { sha256 } from '../server/requirements/documents.mjs';
 import { docxFixture, PNG } from './fixtures/docx-image-fixture.mjs';
+import { localReaderProcess } from './fixtures/local-reader-process.mjs';
 
 const projectId = 'project-00000000-0000-4000-8000-000000000001';
+test('synchronous local upload keeps the reader occupied after a bounded stop', {skip:process.platform !== 'win32'}, async t => {
+  const host = localReaderProcess({selectionTimeoutMs:5}), manager = await managerFor(t, host.read);
+  const failed = assert.rejects(manager.uploadLocal(projectId), /REQUIREMENT_LOCAL_STOP_UNCONFIRMED/);
+  const {child} = await host.ready;
+  try {
+    await failed;
+    assert.equal(manager.documentReads, 1);
+    await assert.rejects(manager.uploadLocal(projectId), /READER_BUSY/);
+  } finally { child.emit('close', 1); await manager.shutdown(); }
+  assert.equal(manager.documentReads, 0);
+});
 const snapshot = body => ({ bytes: body.length, sha256: sha256(body) });
 async function managerFor(t, nativeDocumentReader) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'requirements-local-python-'));

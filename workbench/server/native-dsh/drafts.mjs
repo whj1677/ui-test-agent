@@ -88,9 +88,15 @@ export function registerNativeDraft(manager, projectId, taskId, input, authoriza
 
 // Registration never changes run verdicts. Only a confirmed registration affects
 // the otherwise empty task outcome; transport/model errors retain precedence.
+export const nativeTimeoutMessages = {
+  NATIVE_DSH_NO_PROGRESS_TIMEOUT: '原生 DSH 长时间没有执行进展，已停止本次任务。',
+  NATIVE_DSH_TASK_DEADLINE_EXCEEDED: '整个任务已达到总时限，已停止并保留已有结果。',
+};
+
 export function nativeTaskOutcome(task, result, active) {
   if (active.unconfirmed) return 'STOP_UNCONFIRMED';
   if (active.controller.signal.aborted) return active.controller.signal.reason === 'timeout' ? 'TIMED_OUT' : 'CANCELLED';
+  if (Object.hasOwn(nativeTimeoutMessages,result.error)) return 'TIMED_OUT';
   if (result.error) return 'FAILED';
   if (task.items.every(item => item.status === 'PASSED')) return task.items.some(item =>
     task.runs.filter(run => run.case_id === item.case_id && run.counts_for_case).at(-1)?.evidence_status === 'INCOMPLETE') ? 'PARTIAL' : 'COMPLETED';

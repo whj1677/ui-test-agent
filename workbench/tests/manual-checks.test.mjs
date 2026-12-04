@@ -60,6 +60,7 @@ test('service initialization persists interruption and never resumes a physical 
   const projectId='project-'+randomUUID(),dir=path.join(root,projectId);await fs.mkdir(dir);
   await fs.writeFile(path.join(dir,'session.json'),JSON.stringify({project_id:projectId,tasks:[{id:'native-'+randomUUID(),status:'RUNNING',items:[{status:'RUNNING'}],runs:[],manual_checks:[{id:'waiting',phase:'OBSERVE',status:'WAITING'}]}]}));
   const manager=new NativeDshManager({root,caseStore:{getProject:async()=>({project_id:projectId})},execute:()=>assert.fail('must not repeat operation')});
+  manager.confirmJobStopped = async () => true;
   await manager.init();const stored=JSON.parse(await fs.readFile(path.join(dir,'session.json'),'utf8'));
   assert.equal(stored.tasks[0].status,'INTERRUPTED');assert.equal(stored.tasks[0].manual_checks[0].status,'INTERRUPTED');assert.equal(manager.active,null);
 });
@@ -81,7 +82,7 @@ test('real runner gates physical action and preserves pass, fail, unknown, and a
   const root=await fs.mkdtemp(path.join(os.tmpdir(),'manual-assertions-'));
   t.after(()=>fs.rm(root,{recursive:true,force:true}));
   const workspace=path.join(root,'workspace');await fs.mkdir(workspace);
-  for(const scenario of ['PASSED','FAILED','UNABLE','NOT_READY','AUTO_FAILED']){
+  for(const scenario of ['PASSED','FAILED','UNABLE','NOT_READY','AUTO_FAILED','MISSING']){
     await t.test(scenario,async()=>{
       const marker=path.join(root,scenario+'.txt');
       const content={external_id:'MANUAL-1',steps:[{order:1,action:'点击启动',expected:'指示灯亮起',verification_mode:'MIXED'},{order:2,action:'后续操作',expected:'继续'}]};
@@ -89,15 +90,30 @@ test('real runner gates physical action and preserves pass, fail, unknown, and a
         await test.step('CASE_STEP_1',async()=>{await page.setContent('<button>启动</button>');await page.getByRole('button').click();await fs.appendFile(${JSON.stringify(marker)},'click\\n');expect(1).toBe(${scenario==='AUTO_FAILED'?2:1});});
         await test.step('CASE_STEP_2',async()=>{await fs.appendFile(${JSON.stringify(marker)},'next\\n');expect(1).toBe(1);});});`);
       const receipts=[];
+      const replayAbort = new AbortController();
+      let manualVerdictRead = false;
+
       const result=await executeNativeScript({workspace,runDirectory:path.join(root,scenario),entry:'case.spec.mjs',caseId:'MANUAL-1',executionMode:'BACKGROUND',browserExecutable:'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',timeoutMs:30000,
         recordingDisplay:{width:800,height:600,scale:1},identity:{run_id:'run-test',project_id:'project-test',source_task_id:'task-test',executed_case_id:'case-test',executed_case_version:1,executed_content_sha256:contentHash(content),executed_external_id:'MANUAL-1'},frozenCaseContent:content,
+        signal:replayAbort.signal,
+        onProgress:event=>{
+          if(event.stage==='GENERATING_EVIDENCE'){
+            assert.equal(manualVerdictRead,true);
+            if(scenario==='MISSING')replayAbort.abort();
+          }
+        },
         requestManualCheck:async(order,phase)=>{
           const text=await fs.readFile(marker,'utf8').catch(()=> '');assert.equal(text,phase==='READY'?'':'click\n');
-          const record={order,phase,status:phase==='READY'?(scenario==='NOT_READY'?'UNABLE':'READY'):scenario,actor:'测试人员',actual:'本地模拟观察',finished_at:new Date().toISOString()};receipts.push(record);return record;
-        },readManualChecks:async()=>receipts});
-      assert.equal(result.status,['UNABLE','NOT_READY'].includes(scenario)?'INCOMPLETE':scenario==='AUTO_FAILED'?'FAILED':scenario,JSON.stringify({error:result.error,evidence:result.evidence_errors}));
-      assert.equal(await fs.readFile(marker,'utf8').catch(()=>''),scenario==='NOT_READY'?'':scenario==='PASSED'?'click\nnext\n':'click\n');
-      if(scenario!=='PASSED')assert.equal(result.step_replay.steps[1].execution_status,'NOT_EXECUTED');
+          const record={order,phase,status:phase==='READY'?(scenario==='NOT_READY'?'UNABLE':'READY'):scenario==='MISSING'?'PASSED':scenario,actor:'测试人员',actual:'本地模拟观察',finished_at:new Date().toISOString()};receipts.push(record);return record;
+        },readManualChecks:async()=>{manualVerdictRead=true;return scenario==='MISSING'?[]:receipts;}});
+      if(scenario==='MISSING'){
+        assert.equal(result.evidence_status,'INCOMPLETE');
+        assert.ok(result.evidence_errors.includes('STEP_REPLAY_CANCELLED'));
+      }
+      assert.equal(result.status,['UNABLE','NOT_READY','MISSING'].includes(scenario)?'INCOMPLETE':scenario==='AUTO_FAILED'?'FAILED':scenario,JSON.stringify({error:result.error,evidence:result.evidence_errors}));
+      assert.equal(await fs.readFile(marker,'utf8').catch(()=>''),scenario==='NOT_READY'?'':['PASSED','MISSING'].includes(scenario)?'click\nnext\n':'click\n');
+      if(scenario==='MISSING')assert.equal(result.error,'MANUAL_ASSERTION_MISSING');
+      if(!['PASSED','MISSING'].includes(scenario))assert.equal(result.step_replay.steps[1].execution_status,'NOT_EXECUTED');
       if(scenario==='AUTO_FAILED')assert.equal(receipts.length,1,'automatic failure must not request a human pass');
       else assert.equal(result.step_replay.steps[0].assertions.at(-1).verification_source,'MANUAL');
     });

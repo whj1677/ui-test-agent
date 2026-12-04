@@ -1,20 +1,89 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import os from 'node:os';
+import { randomUUID } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import { runOwnedProcess } from '../../../harness-probe/src/process-control.mjs';
+import { ownedProcessPath, buildOwnedRunArgs, stopOwnedJob, waitOwnedMeta } from '../windows/owned-process.mjs';
+import { DEFAULT_REPLAY_MAX_BYTES, DEFAULT_REPLAY_MAX_DEADLINE_MS, estimateReplayDurationMs } from './evidence-budget.mjs';
 import { chromium } from '@playwright/test';
 import { addWebmDuration } from './caption-video.mjs';
 import { STEP_OBSERVER_VERSION } from './step-observer.mjs';
 
 const REPLAY_SCHEMA = 'workbench/step-evidence-replay-v1';
 
-export async function renderStepReplay({ runDirectory, runId, candidateSha256, executedExternalId,
-  executedCaseVersion, caseContent, coverage, browserExecutable }) {
-  const evidenceDir = path.join(runDirectory, 'artifacts', 'step-evidence');
-  const outputPath = path.join(runDirectory, 'artifacts', 'step-replay-v1.webm');
+async function renderInWorker(options, signal, deadlineMs) {
+  const directory = await fs.mkdtemp(path.join(options.tempDirectory || os.tmpdir(), 'replay-'));
+  const output = path.join(directory, 'result.json');
+  let command = process.execPath;
+  let args = [fileURLToPath(new URL('./step-replay-worker.mjs', import.meta.url)), output];
+  let owner, unconfirmed = false, outcomeError;
+  try {
+    if (process.platform === 'win32') {
+      owner = { stop_event: 'Local\\' + randomUUID(), meta_path: path.join(directory, 'owner.json') };
+      args = buildOwnedRunArgs({ stopEvent: owner.stop_event, metaPath: owner.meta_path, parentPid: process.pid }, command, args);
+      command = await ownedProcessPath();
+    }
+    const child = await runOwnedProcess(command, args, { signal, timeoutMs: deadlineMs,
+      stdin: JSON.stringify({ ...options, deadlineMs }), env: { ...process.env, TMPDIR: directory, TEMP: directory, TMP: directory },
+      ...(owner && { terminate: () => stopOwnedJob(owner) }) });
+    if (owner && child.pid && !await waitOwnedMeta(owner, meta => meta.job_cleared === true)) {
+      unconfirmed = true;
+      throw Object.assign(Error('REPLAY_STOP_UNCONFIRMED'), { owner });
+    }
+    if (child.termination) throw Error(child.termination === 'timeout' ? 'STEP_REPLAY_TIMEOUT' : 'STEP_REPLAY_CANCELLED');
+    if (child.error || child.exitCode !== 0) throw Error('STEP_REPLAY_WORKER_FAILED');
+    return JSON.parse(await fs.readFile(output, 'utf8'));
+  } catch (error) {
+    outcomeError = error;
+    throw error;
+  } finally {
+    if (!unconfirmed) {
+      try { await fs.rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
+      catch (error) {
+        if (!outcomeError) throw error;
+        outcomeError.cleanup_error = error.code;
+      }
+    }
+  }
+}
+
+export async function renderStepReplay({ signal, useWorker = true, browser: injectedBrowser, page: injectedPage,
+  deadlineMs, maxBytes = DEFAULT_REPLAY_MAX_BYTES, ...options }) {
+  const { runId, candidateSha256, executedExternalId, executedCaseVersion, coverage } = options;
   const base = { schema: REPLAY_SCHEMA, status: 'UNAVAILABLE', run_id: runId, candidate_sha256: candidateSha256,
     executed_external_id: executedExternalId, executed_case_version: executedCaseVersion,
     observer_version: STEP_OBSERVER_VERSION, source_kind: 'EXECUTION_TIME_STEP_SCREENSHOTS',
     original_video_precise_seek: false };
-  let browser;
+  const budget = estimateReplayDurationMs(coverage?.items || []);
+  const duration = Math.min(deadlineMs ?? budget.deadlineMs, DEFAULT_REPLAY_MAX_DEADLINE_MS);
+  try {
+    if (signal?.aborted) throw Error('STEP_REPLAY_CANCELLED');
+    if (budget.skip) throw Error('STEP_REPLAY_SKIPPED_BUDGET');
+    if (useWorker && !injectedBrowser && !injectedPage)
+      return await renderInWorker({ ...options, maxBytes }, signal, duration);
+    const timeout = AbortSignal.timeout(duration);
+    const interrupted = signal ? AbortSignal.any([signal, timeout]) : timeout;
+    const cancellation = Promise.withResolvers();
+    const abort = () => cancellation.reject(Error(timeout.aborted ? 'STEP_REPLAY_TIMEOUT' : 'STEP_REPLAY_CANCELLED'));
+    interrupted.addEventListener('abort', abort, { once: true });
+    try {
+      return await Promise.race([cancellation.promise,
+        renderInPage(options, { base, maxBytes, injectedBrowser, injectedPage, interrupted })]);
+    } finally { interrupted.removeEventListener('abort', abort); }
+  } catch (error) {
+    return { replay: { ...base, reason: error.message }, videoPath: null, ...(error.cleanup_error && { cleanup_error: error.cleanup_error }), ...(error.owner && { unconfirmedOwner: error.owner }) };
+  }
+}
+
+async function renderInPage(options, { base, maxBytes, injectedBrowser, injectedPage, interrupted }) {
+  const { runDirectory, runId, candidateSha256, executedExternalId, executedCaseVersion, caseContent, coverage, browserExecutable } = options;
+  const evidenceDir = path.join(runDirectory, 'artifacts', 'step-evidence');
+  const outputPath = path.join(runDirectory, 'artifacts', 'step-replay-v1.webm');
+  let browser, page;
+  let closing;
+  const close = () => closing ??= browser ? browser.close() : page && !injectedPage ? page.close() : undefined;
+  const onAbort = () => { void close(); };
   try {
     const raw = await fs.readFile(path.join(evidenceDir, 'step-observations.ndjson'), 'utf8');
     const observations = raw.trim().split(/\r?\n/).map((line) => JSON.parse(line));
@@ -100,10 +169,13 @@ export async function renderStepReplay({ runDirectory, runId, candidateSha256, e
         screenshot_error: screenshotError, capture_duration_ms: captures.reduce((sum, capture) => sum + (capture.capture_duration_ms || 0), 0),
         action_image_base64: actionImageBase64, result_image_base64: resultImageBase64 });
     }
-    browser = await chromium.launch({ headless: true, executablePath: browserExecutable });
-    const page = await browser.newPage({ viewport: { width: 1280, height: 900 }, locale: 'zh-CN' });
+    if (!injectedPage && !injectedBrowser) browser = await chromium.launch({ headless: true, executablePath: browserExecutable });
+    interrupted.throwIfAborted();
+    page = injectedPage || await (injectedBrowser || browser).newPage({ viewport: { width: 1280, height: 900 }, locale: 'zh-CN' });
+    interrupted.throwIfAborted();
+    interrupted.addEventListener('abort', onAbort, { once: true });
     await page.setContent('<!doctype html><html lang="zh-CN"><meta charset="utf-8"><body><canvas width="1280" height="900"></canvas></body></html>');
-    const rendered = await page.evaluate(async ({ steps, externalId, assertionFrames }) => {
+    const rendered = await page.evaluate(async ({ steps, externalId, assertionFrames, maxBytes }) => {
       const caseFailed = steps.some(step => step.execution_status === 'FAILED');
       const canvas = document.querySelector('canvas'); const ctx = canvas.getContext('2d');
       async function decode(base64) {
@@ -116,7 +188,19 @@ export async function renderStepReplay({ runDirectory, runId, candidateSha256, e
         Object.fromEntries(await Promise.all(Object.entries(frames).map(async ([index, value]) => [index, await decode(value)])))));
       const stream = canvas.captureStream(25);
       const recorder = new MediaRecorder(stream, { mimeType: 'video/webm;codecs=vp8', videoBitsPerSecond: 1_500_000 });
-      const chunks = []; recorder.ondataavailable = (event) => { if (event.data.size) chunks.push(event.data); };
+      const chunks = [];
+      let recordedBytes = 0, truncated = false;
+      const stopped = new Promise((resolve, reject) => {
+        recorder.addEventListener('stop', resolve, { once: true });
+        recorder.addEventListener('error', event => reject(event.error), { once: true });
+      });
+      recorder.ondataavailable = ({ data }) => {
+        recordedBytes += data.size;
+        if (recordedBytes > maxBytes) {
+          truncated = true;
+          if (recorder.state !== 'inactive') recorder.stop();
+        } else if (data.size) chunks.push(data);
+      };
       let current = null;
       function wrap(value, maxWidth, limit) {
         const display = typeof value === 'string' ? value || '空字符串' : JSON.stringify(value) ?? '未采集';
@@ -170,15 +254,16 @@ export async function renderStepReplay({ runDirectory, runId, candidateSha256, e
           '截图，未录得连续动作片段', 30, 891);
       }
       const timer = setInterval(draw, 25);
-      const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+      const wait = ms => Promise.race([stopped, new Promise(resolve => setTimeout(resolve, ms))]);
       const chapters = [];
       recorder.start(250); const zero = performance.now();
       try {
-        for (let index = 0; index < steps.length; index++) {
+        chaptersLoop: for (let index = 0; index < steps.length; index++) {
           const step = steps[index];
-          if (step.execution_status === 'NOT_EXECUTED') continue;
+          if (['NOT_EXECUTED', 'MISSING'].includes(step.execution_status)) continue;
           const start = (performance.now() - zero) / 1000;
           current = { step, image: actionImages[index], phase: 'action' }; draw(); await wait(1200);
+          if (truncated) break;
           const resultStart = (performance.now() - zero) / 1000;
           const assertion_cues = [];
           for (const [assertionIndex, assertion] of step.assertions.entries()) {
@@ -187,29 +272,40 @@ export async function renderStepReplay({ runDirectory, runId, candidateSha256, e
             const targetFrame=failedImages[index][assertionIndex];
             current = {step, image:targetFrame || resultImages[index], targetFrame:Boolean(targetFrame), phase:'result', assertion, assertionIndex};
             draw(); await wait(1800);
+            if (truncated) break chaptersLoop;
             assertion_cues.push({assertion_index:assertionIndex, start_seconds:cueStart, end_seconds:(performance.now()-zero)/1000});
           }
           if (!assertion_cues.length) {
             current = { step, image: resultImages[index], phase: 'result' }; draw(); await wait(1800);
+            if (truncated) break chaptersLoop;
           }
           chapters.push({ step_id: step.step_id, start_seconds: start, result_start_seconds: resultStart,
             end_seconds: (performance.now() - zero) / 1000, screenshot_phase: step.screenshot_phase, ...(assertion_cues.length ? {assertion_cues} : {}) });
         }
-      } finally { recorder.stop(); clearInterval(timer); }
-      await new Promise((resolve, reject) => { recorder.addEventListener('stop', resolve, { once: true }); recorder.addEventListener('error', reject, { once: true }); });
+      } finally {
+        clearInterval(timer);
+        if (recorder.state !== 'inactive') { recorder.stop(); await stopped; }
+        stream.getTracks().forEach(track => track.stop());
+      }
+      if (truncated) return { truncated: true };
       const blob = new Blob(chunks, { type: 'video/webm' }); if (blob.size < 1000) throw new Error('STEP_REPLAY_EMPTY');
       const base64 = await new Promise((resolve, reject) => { const reader = new FileReader(); reader.onload = () => resolve(String(reader.result).split(',')[1]); reader.onerror = reject; reader.readAsDataURL(blob); });
       return { base64, chapters };
-    }, { steps, externalId: executedExternalId, assertionFrames });
+    }, { steps, externalId: executedExternalId, assertionFrames, maxBytes });
+    interrupted.throwIfAborted();
+    const sizeLimit = () => ({ replay: { ...base, truncated: true, evidence_complete: false, reason: 'REPLAY_SIZE_LIMIT_EXCEEDED' }, videoPath: null });
+    if (rendered.truncated) return sizeLimit();
     const expectedDuration = rendered.chapters.at(-1).end_seconds + 0.12;
     const video = addWebmDuration(Buffer.from(rendered.base64, 'base64'), expectedDuration);
-    await fs.writeFile(outputPath, video);
+    if (video.length > maxBytes) return sizeLimit();
     const duration = await page.evaluate(async (base64) => {
       const element = document.createElement('video'); element.muted = true; element.src = `data:video/webm;base64,${base64}`;
       await new Promise((resolve, reject) => { element.onloadedmetadata = resolve; element.onerror = reject; });
       return element.duration;
     }, video.toString('base64'));
     if (!Number.isFinite(duration) || Math.abs(duration - expectedDuration) > 0.5) throw new Error('STEP_REPLAY_DURATION_MISMATCH');
+    interrupted.throwIfAborted();
+    await fs.writeFile(outputPath, video);
     const missingCaptures = steps.filter((step) => step.execution_status !== 'NOT_EXECUTED' &&
       (!step.action_image_base64 || !step.result_image_base64)).map((step) => step.step_id);
     return { replay: { ...base, status: 'READY', evidence_complete: missingCaptures.length === 0,
@@ -217,6 +313,8 @@ export async function renderStepReplay({ runDirectory, runId, candidateSha256, e
       steps: steps.map(({ action_image_base64, result_image_base64, ...step }) => step),
       chapters: rendered.chapters, duration_seconds: duration, output_file_name: path.basename(outputPath),
       reading_holds: '1200ms action / 1800ms per failed assertion or step result', original_video_precise_seek: false }, videoPath: outputPath };
-  } catch (error) { return { replay: { ...base, reason: String(error?.message || error) }, videoPath: null }; }
-  finally { if (browser) await browser.close(); }
+  } finally {
+    interrupted.removeEventListener('abort', onAbort);
+    await close();
+  }
 }

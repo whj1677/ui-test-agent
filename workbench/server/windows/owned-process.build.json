@@ -1,0 +1,9 @@
+{
+  "schema": "workbench/owned-process-build-v1",
+  "framework": ".NET Framework 4.8 (existing package prerequisite)",
+  "source_sha256": "edcf4fb0f36a5c38c4f9de256208572d854bec92c0737c7461daff0c8f673273",
+  "bytes": 10752,
+  "sha256": "40abcd617a9596669c7989ef7bb88505e5ad8613b0174b0d79d5b039dd70bae3",
+  "target": "exe",
+  "platform": "win32-x64"
+}

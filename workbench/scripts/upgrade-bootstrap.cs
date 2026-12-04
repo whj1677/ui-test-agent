@@ -18,6 +18,18 @@ internal static class UpgradeBootstrap {
     static Form Window;
     static Label Status;
     static List<Button> Buttons = new List<Button>();
+    static JavaScriptSerializer Json = new JavaScriptSerializer { MaxJsonLength = 16 * 1024 * 1024 };
+    static Dictionary<string, object> ReadManifest() {
+        return Json.Deserialize<Dictionary<string, object>>(File.ReadAllText(Path.Combine(Bundle, "upgrade.json"), Encoding.UTF8));
+    }
+    static string BundleTitle() {
+        const string fallback = "Word / WPS 本机读取功能升级";
+        try {
+            object title;
+            if (ReadManifest().TryGetValue("title", out title) && title is string && !String.IsNullOrWhiteSpace((string)title)) return (string)title;
+        } catch { /* The action dialog reports manifest errors. */ }
+        return fallback;
+    }
     static string PreviousInstallation() {
         string key = "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{ACB05159-C0F8-4B5B-8E57-6F734FA1A2AC}_is1";
         foreach (RegistryKey hive in new[] { Registry.CurrentUser, Registry.LocalMachine }) {
@@ -45,21 +57,20 @@ internal static class UpgradeBootstrap {
             if (!File.Exists(Path.Combine(root, "portable-manifest.json")) && File.Exists(Path.Combine(root, "program", "portable-manifest.json"))) root = Path.Combine(root, "program");
             string node = Path.Combine(root, "runtime", "node", "node.exe");
             if (!File.Exists(node) || !File.Exists(Path.Combine(root, "portable-manifest.json"))) throw new Exception("请选择旧版测试工作台安装目录，目录中应包含 program，或同时包含 runtime 与 workbench。");
-            var json = new JavaScriptSerializer { MaxJsonLength = 4 * 1024 * 1024 };
-            var manifest = json.Deserialize<Dictionary<string, object>>(File.ReadAllText(Path.Combine(Bundle, "upgrade.json"), Encoding.UTF8));
+            var manifest = ReadManifest();
             bool known = false;
             foreach (var value in (IEnumerable)manifest["node_sha256"]) if (String.Equals(Convert.ToString(value), Hash(node), StringComparison.OrdinalIgnoreCase)) known = true;
             if (!known) throw new Exception("旧版 Node 运行组件未通过兼容性校验，未执行更新。请核对是否选择了原安装目录。");
             string script = Path.Combine(Bundle, "upgrade.mjs");
             string arguments = Quote(script) + " --target " + Quote(root) + " --bundle " + Quote(Bundle);
             if (mode == "check") arguments += " --check-only";
-            if (mode == "rollback") arguments += " --rollback";
+            if (mode == "rollback") arguments += " --rollback --id " + Quote(Convert.ToString(manifest["id"]));
             var start = new ProcessStartInfo(node, arguments) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true, StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8, WorkingDirectory = Bundle };
             using (var process = Process.Start(start)) {
                 while (!process.WaitForExit(60)) Application.DoEvents();
                 string output = process.StandardOutput.ReadToEnd(), error = process.StandardError.ReadToEnd();
                 if (process.ExitCode != 0) throw new Exception(error.Length > 0 ? error : "更新未完成，请保留原目录和升级备份。");
-                var result = json.Deserialize<Dictionary<string, object>>(output);
+                var result = Json.Deserialize<Dictionary<string, object>>(output);
                 string state = Convert.ToString(result["status"]);
                 if (state == "READY_TO_UPGRADE") Status.Text = "检查通过，可以升级。升级期间请保持工作台关闭。";
                 else if (state == "ALREADY_CURRENT") Status.Text = "该目录已安装本次功能，无需重复升级。";
@@ -80,7 +91,7 @@ internal static class UpgradeBootstrap {
     public static void Main() {
         Application.EnableVisualStyles();
         Window = new Form { Text = "测试工作台 · 功能升级", Width = 630, Height = 285, FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, StartPosition = FormStartPosition.CenterScreen, Font = new Font("Microsoft YaHei UI", 9F) };
-        var heading = new Label { Left = 22, Top = 20, Width = 570, Height = 38, Text = "Word / WPS 本机读取功能升级\n请先保存输入，等待任务结束并正常退出测试工作台。" };
+        var heading = new Label { Left = 22, Top = 20, Width = 570, Height = 38, Text = BundleTitle() + "\n请先保存输入，等待任务结束并正常退出测试工作台。" };
         Installation = new TextBox { Left = 22, Top = 75, Width = 465, AccessibleName = "旧版安装目录" };
         Installation.Text = PreviousInstallation();
         var browse = new Button { Left = 496, Top = 73, Width = 94, Height = 27, Text = "选择旧目录" };

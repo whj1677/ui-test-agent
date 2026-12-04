@@ -6,9 +6,10 @@ import path from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
-import {acquireNativeHostLock,noOrphanHost,processIsDead,readProcessIdentity} from '../server/native-dsh/host-lock.mjs';
+import {acquireNativeHostLock as acquireHostLock,noOrphanHost,processIsDead,readProcessIdentity} from '../server/native-dsh/host-lock.mjs';
 
 const identity=(pid,created_at='2026-10-29T08:00:00.1234567Z')=>({source:'windows-cim-creation-v1',pid,created_at});
+const acquireNativeHostLock=(options,checks)=>acquireHostLock(options,{recoveryIdentity:p=>identity(p),...checks});
 const unknownIdentity=()=>null;
 const priorIdentity='2026-10-16T06:57:00.1234567Z';
 
@@ -200,3 +201,26 @@ test('Windows orphan scan excludes only demonstrably later unrelated opaque proc
     assert.equal(await scan([{ParentProcessId:31992}]),false);
     assert.equal(await scan([{...later,CommandLine:'node "C:\\Bundled DSH\\cli.js"'}]),false);
   });
+
+test('only a proven exited recovery owner is replaced under the named mutex',async t=>{
+  const f=await fixture(t),gate=path.join(f.home,'workbench-native-host.recovery.lock');
+  const metadata={owner_token:randomUUID(),pid:4242,created_at:'2026-10-28T15:00:00.000Z'};
+  let held=false,seen;
+  const checks={
+    acquireMutex:async name=>{assert.match(name,/^WorkbenchDshRecovery-/);assert.equal(held,false);held=true;return {release:()=>{held=false;}};},
+    recoveryIdentity:p=>{assert.ok(held);return identity(p);},
+    isDead:p=>p!==4242,orphanFree:async()=>{seen=JSON.parse(await fs.readFile(gate));return true;},
+  };
+  // Capture the current process generation from a real acquisition through the same gate.
+  const first=await acquireNativeHostLock(f.options,checks);await first.release();
+  assert.equal(seen.pid,process.pid);assert.equal(seen.owner_token,f.options.owner);
+  assert.match(seen.started_utc_ticks,/^\d+$/);assert.ok(Date.parse(seen.created_at));
+  for(const prior of [{owner:'legacy'}, {...metadata,started_utc_ticks:seen.started_utc_ticks}]) {
+    await fs.writeFile(gate,JSON.stringify(prior));
+    await assert.rejects(acquireNativeHostLock(f.options,checks),prior.owner_token?/HOME_BUSY/:/RECOVERY_LOCK_UNVERIFIED/);
+    assert.deepEqual(JSON.parse(await fs.readFile(gate)),prior);assert.equal(held,false);
+  }
+  await fs.writeFile(gate,JSON.stringify({...metadata,started_utc_ticks:String(BigInt(seen.started_utc_ticks)-864000000000n)}));
+  const recovered=await acquireNativeHostLock(f.options,checks);assert.equal(held,false);
+  await assert.rejects(fs.stat(gate),{code:'ENOENT'});await recovered.release();
+});

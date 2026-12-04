@@ -1,3 +1,4 @@
+import { describeError, errorCode, errorDetailsHtml } from '../web-v2/error-messages.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -21,8 +22,8 @@ function view() {
       addEventListener(name, listener) { this[name] = listener; } });
     return nodes.get(selector);
   };
-  const context = vm.createContext({ state:{importDrafts:new Map(),activeProjectId:'p'}, encodeURIComponent, AbortController, setTimeout, clearTimeout, confirm:()=>false, route:()=>({raw:'/projects/p/import'}),
-    setBreadcrumb(){}, projectTabs(){return '';}, showPage(html){pages.push(html);}, toast(){}, messageFor:error=>error.message,
+  const context = vm.createContext({ describeError, errorCode, errorDetailsHtml, state:{importDrafts:new Map(),activeProjectId:'p'}, encodeURIComponent, AbortController, setTimeout, clearTimeout, confirm:()=>false, route:()=>({raw:'/projects/p/import'}),
+    setBreadcrumb(){}, projectTabs(){return '';}, showPage(html){pages.push(html);}, toast(){}, messageFor:describeError,
     document:{querySelector:node,querySelectorAll:()=>[]},
     jsonOptions:body=>({method:'POST',body:JSON.stringify(body)}),
     mutate:async(path,options)=>{requests.push({path,body:JSON.parse(options.body)});return {preview_id:'preview-offline'};},
@@ -78,7 +79,8 @@ test('CSV decoding failure remains visible with actionable guidance until anothe
   assert.match(pages.at(-1), /无法按 UTF-8 或 GB18030 读取/);
   assert.match(pages.at(-1), /检查文件编码及文件保护状态/);
   assert.match(pages.at(-1), /重新导出为 UTF-8 CSV/);
-  assert.doesNotMatch(pages.at(-1), /CASE_CSV_ENCODING_UNSUPPORTED/);
+  assert.doesNotMatch(pages.at(-1).split('<details class="error-tech-details">')[0], /CASE_CSV_ENCODING_UNSUPPORTED/);
+  assert.match(pages.at(-1), /<code>CASE_CSV_ENCODING_UNSUPPORTED<\/code>/);
   let removed=false;node('[data-import-upload-error]').remove=()=>{removed=true;};
   node('#import-file').files=[{name:'reexported.csv',size:30}];
   node('#import-file').change();
@@ -138,7 +140,7 @@ test('malformed success response remains unknown and can retry the same preview'
 test('a known rejection is explained without claiming the import may have saved; an earlier unknown remains unknown',async()=>{
   const f=importConfirmFixture();f.context.mutate=async()=>{throw new ApiError('CASE_IMPORT_PREVIEW_STALE',409);};
   f.context.renderImport({project_id:'p',name:'合成项目'});await f.node('#confirm-import').click();
-  assert.equal(f.d.confirmUncertain,null);assert.equal(f.d.result,null);assert.match(f.notices.at(-1)[0],/CASE_IMPORT_PREVIEW_STALE/);
+  assert.equal(f.d.confirmUncertain,null);assert.equal(f.d.result,null);assert.match(f.notices.at(-1)[0],/重新生成预览/);assert.doesNotMatch(f.notices.at(-1)[0],/CASE_IMPORT_PREVIEW_STALE/);
   f.d.confirmUncertain={previewId:'preview-one',decisions:{'conflict-one':'IMPORT_COPY'}};f.context.renderImport({project_id:'p',name:'合成项目'});
   await f.node('#confirm-import').click();assert.equal(f.d.confirmUncertain.previewId,'preview-one');assert.match(f.notices.at(-1)[0],/重试被拒绝/);assert.match(f.notices.at(-1)[0],/此前导入结果仍未确认/);
 });

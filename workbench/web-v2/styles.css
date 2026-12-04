@@ -116,3 +116,8 @@ input,select,textarea{min-height:38px;padding:8px 10px;border:1px solid #d7ddd9;
 .native-test-toolbar { position: sticky; top: 58px; z-index: 15; background: #fff; box-shadow: 0 3px 12px #143c2910; }
 .native-test-toolbar .button.primary { min-width: 170px; font-size: 16px; padding: 12px 24px; }
 #native-current:empty { display: none; }
+
+.error-tech-details { margin-top: 4px; font-size: 12px; color: var(--muted); }
+.error-tech-details > summary { width: fit-content; max-width: 100%; cursor: pointer; text-decoration: underline; }
+.error-tech-body > p { margin: 4px 0 0; }
+.error-tech-body code { white-space: pre-wrap; overflow-wrap: anywhere; }

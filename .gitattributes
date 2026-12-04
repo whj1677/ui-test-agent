@@ -29,3 +29,8 @@ workbench/qa/20260925-kimi-workbench/** -text whitespace=cr-at-eol
 
 # Preserve byte-addressed fixtures and evidence captured during later QA rounds.
 workbench/qa/** -text whitespace=cr-at-eol
+# The local Python snapshot is hashed as raw bytes at runtime and must remain LF on Windows.
+workbench/server/requirements/python-local-snapshot.py text eol=lf
+# Preserve the original bytes of digest-pinned historical skill fixtures.
+workbench/tests/fixtures/backend-http-plan-v*.md text eol=lf
+workbench/tests/fixtures/ui-test-authoring-v*.md text eol=lf

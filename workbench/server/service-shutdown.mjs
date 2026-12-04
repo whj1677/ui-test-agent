@@ -1,10 +1,10 @@
-export function createServiceShutdown({workbenchWindow,nativeDshManager,caseAssistantManager,caseManager,demonstrations,backendManager,state,server,runManager,buildManager,batchManager,scriptOperations,authSessions,requirementsManager,requirementsModel,onError=()=>{},drainMs=10000}) {
+export function createServiceShutdown({codegate,workbenchWindow,nativeDshManager,caseAssistantManager,caseManager,demonstrations,backendManager,state,server,runManager,buildManager,batchManager,scriptOperations,authSessions,requirementsManager,requirementsModel,onError=()=>{},drainMs=10000}) {
   let pending;
   return function shutdown() {
     if (pending) return pending;
     state.accepting = false;
     state.shutting_down = true;
-    for (const manager of [runManager,buildManager,batchManager,scriptOperations,demonstrations]) if (manager) manager.shutdownRequested = true;
+    for (const manager of [runManager,buildManager,batchManager,scriptOperations,demonstrations,nativeDshManager]) if (manager) manager.shutdownRequested = true;
     pending = (async () => {
       const deadline = Date.now()+drainMs;
       state.shutdown_errors = [];
@@ -19,7 +19,10 @@ export function createServiceShutdown({workbenchWindow,nativeDshManager,caseAssi
       server.closeIdleConnections?.();
       const stop = async (operation, invoke) => { try { await bounded(operation,Promise.resolve().then(invoke)); } catch(error) { state.shutdown_errors.push({operation,code:error.code||error.message});onError(error,operation); } };
       await stop('backend_stop',()=>backendManager?.shutdown());
-      await stop('native_dsh_stop',()=>nativeDshManager?.shutdown());
+      await stop('native_dsh_stop',async()=>{
+        await nativeDshManager?.shutdown();
+        if (nativeDshManager?.active?.unconfirmed) throw Error('NATIVE_DSH_STOP_UNCONFIRMED');
+      });
       await stop('demonstrations_close',()=>demonstrations?.closeAll());
       await stop('requirements_stop',()=>requirementsManager?.shutdown());
       await stop('case_document_stop',()=>caseManager?.shutdown());
@@ -35,16 +38,17 @@ export function createServiceShutdown({workbenchWindow,nativeDshManager,caseAssi
       await stopExecutors();
       // Starting methods must check shutdownRequested again before launching an executor.
       await stop('preparation_drain',async()=>{
-        while ([runManager,buildManager,batchManager,scriptOperations].some(manager=>manager?.starting)) {
+        while ([runManager,buildManager,batchManager,scriptOperations,nativeDshManager].some(manager=>manager?.starting)) {
           if(Date.now()>=deadline)throw Error('SHUTDOWN_DRAIN_TIMEOUT');
           await new Promise(resolve=>setTimeout(resolve,Math.min(25,Math.max(1,deadline-Date.now()))));
         }
       });
       await stopExecutors();
-      await stop('execution_drain',()=>Promise.allSettled([scriptOperations?.completion,batchManager?.completion,buildManager?.settle(),runManager?.settle()]));
+      await stop('execution_drain',()=>Promise.all([nativeDshManager?.completion,Promise.allSettled([scriptOperations?.completion,batchManager?.completion,buildManager?.settle(),runManager?.settle()])]));
       await stop('auth_close',()=>authSessions?.close());
       await stop('requirements_model_close',()=>requirementsModel?.close());
       await stop('server_close',()=>serverClosed);
+      if (codegate) await stop('codegate_sync',()=>codegate.shutdown());
       state.closed = state.shutdown_errors.length === 0;
       state.shutdown_incomplete = !state.closed;
       return {closed:state.closed,errors:state.shutdown_errors};

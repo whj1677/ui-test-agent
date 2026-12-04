@@ -1,3 +1,4 @@
+import { catalogReadiness, invalidateCatalog } from '../project-target-access.mjs';
 import { DEVELOPMENT_LIMITS } from './development-session.mjs';
 import { resolveDemonstrationEnvironment } from '../demonstration-environment.mjs';
 
@@ -24,7 +25,8 @@ export function developmentAuthScope(manager, environment, projectId) {
   return scope;
 }
 
-export async function checkDevelopmentEnvironment(manager, environment, projectId = null, { checkBinding = true } = {}) {
+export async function checkDevelopmentEnvironment(manager, environment, projectId = null, { checkBinding = true, checks } = {}) {
+  const check = checks?.check ?? ((_key, probe) => probe());
   if (checkBinding && manager.projectEnvironments) await manager.projectEnvironments.assert(projectId, 'ui', environment?.id);
   if (!environment) throw Error('GENERATION_ENVIRONMENT_NOT_READY');
   if (environment.user_registered_target === true) {
@@ -33,10 +35,10 @@ export async function checkDevelopmentEnvironment(manager, environment, projectI
     if (!trial || trial.configurationIdentity?.kind !== (environment.auth_requirement ? 'registered-auth-target' : 'registered-user-target') ||
         trial.configurationIdentity.origin !== environment.target_scope.origin ||
         trial.configurationIdentity.path_prefix !== environment.target_scope.path_prefix) throw Error('PROJECT_TARGET_CONFIGURATION_CHANGED');
-    await trial.check();
+    await check('environment/' + environment.id, () => trial.check());
     if (environment.auth_requirement) {
       const scope = developmentAuthScope(manager, environment, projectId);
-      if (checkBinding && (await manager.authSessions.check(scope)).status !== 'VALID') throw Error('AUTH_SESSION_REQUIRED');
+      if (checkBinding && (await check('auth/' + environment.id + ':' + scope.role, () => manager.authSessions.check(scope))).status !== 'VALID') throw Error('AUTH_SESSION_REQUIRED');
       return { preparation: 'REGISTERED_AUTH_TARGET', entry: environment.normal_url, origin: environment.target_scope.origin,
         path_prefix: environment.target_scope.path_prefix, auth_required: true, auth_role: scope.role, auth_environment_id: scope.environment_id };
     }
@@ -48,14 +50,14 @@ export async function checkDevelopmentEnvironment(manager, environment, projectI
     // requires a currently verified in-memory session; no anonymous probe runs.
     const scope = developmentAuthScope(manager, environment, projectId || 'project-preflight');
     if (projectId) {
-      const status = await manager.authSessions.check(scope);
+      const status = await check('auth/' + environment.id + ':' + scope.role, () => manager.authSessions.check(scope));
       if (status.status !== 'VALID') throw Error('AUTH_SESSION_REQUIRED');
     }
     return { preparation: 'REGISTERED_AUTH_TARGET', entry: environment.normal_url,
       auth_required: true, auth_role: scope.role, auth_environment_id: scope.environment_id };
   }
   const managed = managedDevelopmentTarget(manager, environment);
-  if (managed) { await managed.check(); return { preparation: 'AUTO_START_ISOLATED_TARGET', entry: '运行时自动准备本机被测页面' }; }
+  if (managed) { await check('environment/' + environment.id, () => managed.check()); return { preparation: 'AUTO_START_ISOLATED_TARGET', entry: '运行时自动准备本机被测页面' }; }
   const urls = [environment.normal_url, environment.fault_url, environment.semantic_url].filter(Boolean);
   if (!urls.length) throw Error('GENERATION_ENVIRONMENT_NOT_READY');
   for (const value of urls) {
@@ -70,7 +72,8 @@ export async function checkDevelopmentEnvironment(manager, environment, projectI
   return { preparation: 'EXISTING_TARGET_READY', entry: environment.normal_url };
 }
 
-export async function scriptEnvironments(manager, projectId = null, { catalog = false } = {}) {
+export async function scriptEnvironments(manager, projectId = null, { catalog = false, probe = true, refresh = false } = {}) {
+  if (refresh) invalidateCatalog(manager);
   const binding = manager.projectEnvironments && projectId ? await manager.projectEnvironments.binding(projectId) : null;
   const eligible = manager.developmentEnvironments.filter(env => (!env.user_registered_target || env.project_id === projectId) &&
     (catalog || !manager.projectEnvironments || env.id === binding?.ui_environment_id));
@@ -78,7 +81,8 @@ export async function scriptEnvironments(manager, projectId = null, { catalog = 
     let readiness;
     try {
       if (!catalog && binding) await manager.projectEnvironments.assert(projectId, 'ui', env.id);
-      readiness = { ready: true, ...await checkDevelopmentEnvironment(manager, env, env.user_registered_target ? projectId : null, { checkBinding: false }) };
+      readiness = await catalogReadiness(manager, projectId, env, probe || refresh, () =>
+        checkDevelopmentEnvironment(manager, env, env.user_registered_target ? projectId : null, { checkBinding: false }));
     }
     catch (error) { readiness = { ready: false, reason: error.message }; }
     let demonstration = null;

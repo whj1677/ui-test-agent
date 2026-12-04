@@ -1,3 +1,5 @@
+import { describeError, errorCode, isErrorCode } from './error-messages.js';
+import { getProjectWorkspaceSync, workspacePanel, mountWorkspacePanel } from './workspace-sync.js';
 import { caseAssistantApi } from './case-assistant-api.js';
 import { requirementsApi as sourceApi } from './requirements-api.js';
 import { xlsxCoverageMessages, xlsxErrorMessage } from './xlsx-coverage.js';
@@ -8,10 +10,13 @@ const esc = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&a
 const rows = value => Array.isArray(value) ? value : [];
 const sourceId = source => source.snapshot_id || source.source_id;
 const sourceName = source => (source.file_name || source.fileName || sourceId(source)) + (source.reading_method === 'python-local-path' ? ' · 本机 Python 读取' : source.reading_method === 'local-office' ? ` · ${source.reading?.provider === 'wps' ? 'WPS' : 'Word'} 部分读取` : '');
-const drafts = new Map();
+
 const activeStatus = status => ['RUNNING', 'QUEUED', 'CANCEL_REQUESTED'].includes(status);
 const pathFor = projectId => `#/projects/${encodeURIComponent(projectId)}/requirements`;
-const issueText = issue => typeof issue === 'string' ? issue : issue?.message || issue?.question || issue?.text || issue?.code || '待补充';
+const issueText = issue => {
+  const text = typeof issue === 'string' ? issue : issue?.message || issue?.question || issue?.text || issue?.code || '待补充';
+  return isErrorCode(text) ? describeError(text) : text;
+};
 export function assistantLocalWordPath(text) {
   const value=String(text || '').trim().replace(/^"([^"\r\n]+)"$/,'$1');
   return /^[a-z]:[\\/][^\r\n\0]*\.(docx|xlsx)$/i.test(value) && value.length<=2000 ? value : null;
@@ -24,18 +29,20 @@ export function activeAssistantConversation(listing, projectId) {
 }
 
 export function assistantErrorText(error) {
-  const code = error?.code || error?.message || (typeof error === 'string' ? error : '');
-  return localDocumentErrorMessage(code) || xlsxErrorMessage(code) || ({
+  const code = errorCode(error);
+  return xlsxErrorMessage(code) || ({
     WORKBENCH_UNREACHABLE: '暂时无法连接工作台，输入和已上传资料已保留。请恢复连接后重试。',
     CASE_ASSISTANT_UNAVAILABLE: 'AI 用例助手尚未启用。请先配置模型密钥，等任务结束后正常停止工作台，再运行“启用模型工作台.cmd”。当前可先添加资料，启用后再发送。',
     CASE_ASSISTANT_MODEL_UNAVAILABLE: 'AI 用例助手尚未启用。请先配置模型密钥，再用“启用模型工作台.cmd”启动；已运行时请先正常停止。',
     CASE_ASSISTANT_DSH_UNAVAILABLE: 'AI 用例助手运行环境不完整，请重新运行安装与环境检查，并用“启用模型工作台.cmd”启动。',
     CASE_ASSISTANT_CREDENTIALS_UNAVAILABLE: '模型连接配置尚未完成，请联系工作台管理员。',
     CASE_ASSISTANT_DSH_CONFIG_INVALID: '模型连接配置不可用，请联系工作台管理员检查。',
+    CASE_ASSISTANT_DSH_FAILED: '用例助手未能完成本轮生成。请展开“查看原因”了解详情。',
     CASE_ASSISTANT_TIMED_OUT: '本轮处理超时，资料和对话已保留。请缩小测试范围后继续。',
     CASE_ASSISTANT_SOURCE_LIMIT: '所选资料超过本轮处理上限，请分成不同对话处理。',
-    CASE_ASSISTANT_INPUT_LIMIT_EXCEEDED: '对话或资料超过处理上限，请缩小范围，或新建对话。',
-    CASE_ASSISTANT_CONVERSATION_LIMIT: '这段对话已达到处理上限，请新建对话并选取所需资料。',
+    CASE_ASSISTANT_SOURCES_INVALID: '请核对所选来源，每次最多发送 20 个。',
+    CASE_ASSISTANT_INPUT_LIMIT_EXCEEDED: '对话或资料超过处理上限，请缩小范围，或使用“重置当前工作台”。',
+    CASE_ASSISTANT_CONVERSATION_LIMIT: '这段对话已达到处理上限，请使用“重置当前工作台”后重新选取资料。',
     CASE_ASSISTANT_SERVICE_STOPPING: '工作台正在重启或暂停接收任务，请稍后再发送。',
     CASE_ASSISTANT_INTERRUPTED: '工作台重启中断了本轮处理，资料和对话已保留，可以继续。',
     CASE_ASSISTANT_BUSY: '这段对话仍在处理中，请等本轮结束后再补充。',
@@ -70,7 +77,37 @@ export function assistantErrorText(error) {
     REQUIREMENT_OFFICE_LIMIT: '这份 Word 的可提取内容超过本轮读取上限，请拆分资料。',
     REQUIREMENT_FILE_TOO_LARGE: '资料文件过大，请拆分资料后重新上传。',
     HTTP_404: '当前服务尚未加载 AI 用例助手，请联系管理员更新工作台。',
-  })[code] || '本轮未完成，输入和已上传资料已保留。请查看原因后继续补充，或稍后重试。';
+  })[code] || localDocumentErrorMessage(error);
+}
+
+export function assistantFailureReason(turn) {
+  const process = turn.execution?.process || {};
+  const provider = process.provider_error;
+  const reasons = [
+    [/^(QUOTA|HTTP_402)$/, '模型账户余额或配额不足，请检查账户额度。'],
+    [/^(AUTH|AUTHENTICATION|MISSING_CREDENTIAL|PERMISSION|HTTP_40[13])$/, '模型密钥缺失、无效或权限不足，请检查密钥与授权。'],
+    [/^CONTEXT_WINDOW_EXCEEDED$/, '对话和资料超出模型上下文长度，请减少本轮资料。'],
+    [/^(RATE_LIMIT|HTTP_429)$/, '模型请求达到频率限制，请稍后重试。'],
+    [/^(TRANSPORT|TIMEOUT|HTTP_408|HTTP_504)$/, '模型连接失败或超时，请检查网络后重试。'],
+    [/^(SERVER|SERVER_ERROR|HTTP_5\d{2})$/, '模型服务端发生错误，请稍后重试。'],
+    [/^(INVALID_REQUEST|HTTP_4\d{2})$/, '模型服务拒绝了本轮请求。'],
+    [/^(EMPTY_RESPONSE|MALFORMED_RESPONSE)$/, '模型返回了空响应或格式无效的响应。'],
+    [/^ABORTED$/, '模型请求已中止。'],
+  ];
+  const reason = reasons.find(([pattern]) => pattern.test(provider))?.[1];
+  if (reason) return `${reason}（${provider}）`;
+  const spawn = process.spawn_error_code;
+  if (['ENOENT', 'EACCES', 'EPERM', 'ENAMETOOLONG', 'EPIPE', 'ENOMEM', 'EMFILE'].includes(spawn)) {
+    return `原生 DSH 进程启动或通信失败，请检查工作台运行环境。（${spawn}）`;
+  }
+  const error = turn.error?.code || turn.error?.message || turn.error;
+  const code = /^CASE_ASSISTANT_[A-Z0-9_]{1,100}$/.test(error) ? error : 'CASE_ASSISTANT_GENERATION_FAILED';
+  const details = [];
+  if (process.startup_error_seen === true) details.push('原生 DSH 启动失败');
+  if (Number.isInteger(process.exit_code)) details.push(`进程退出码 ${process.exit_code}`);
+  const endings = new Map([['completed', '已结束'], ['aborted', '已中止'], ['error', '发生错误'], ['cancelled', '已取消']]);
+  if (endings.has(process.turn_end_reason)) details.push(`本轮${endings.get(process.turn_end_reason)}`);
+  return [...details, code].join(' · ');
 }
 
 export function assistantProgressHtml(turn, now = Date.now()) {
@@ -140,9 +177,9 @@ function caseHtml(item, index, { editable, editing, selected, open, projectId })
 export function assistantSourceFilesHtml({ selectedIds = [], files = [], sources = [], conversationSourceIds = [], disabled = false }) {
   const existing = new Map(sources.map(source => [sourceId(source), source]));
   const retained = new Set(conversationSourceIds);
-  return [...new Set([...conversationSourceIds, ...selectedIds])].map(id => {
+  return selectedIds.map(id => {
     const source = existing.get(id) || { source_id: id }, name = sourceName(source), gaps = xlsxCoverageMessages(source);
-    return `<span class="ca-file"><span>${esc(name)}${retained.has(id) ? ' · 已在本对话' : ''}${gaps.length ? `<small>部分读取：${esc(gaps.join(' '))}</small>` : ''}</span>${retained.has(id) ? '' : `<button type="button" data-ca-remove-source="${esc(id)}" aria-label="移除资料 ${esc(name)}" ${disabled ? 'disabled' : ''}>×</button>`}</span>`;
+    return `<span class="ca-file"><span>${esc(name)}${retained.has(id) ? ' · 已在本对话' : ''}${gaps.length ? `<small>部分读取：${esc(gaps.join(' '))}</small>` : ''}</span><button type="button" data-ca-remove-source="${esc(id)}" aria-label="移除资料 ${esc(name)}" ${disabled ? 'disabled' : ''}>×</button></span>`;
   }).join('') + files.map((file, i) => `<span class="ca-file"><span>${esc(file.name)} · 待上传</span><button type="button" data-ca-remove-file="${i}" aria-label="移除文件 ${esc(file.name)}" ${disabled ? 'disabled' : ''}>×</button></span>`).join('');
 }
 
@@ -151,7 +188,7 @@ export function assistantSourcePickerHtml({ sources = [], selectedIds = [], conv
   return sources.length ? sources.map(source => {
     const id = sourceId(source), inConversation = retained.has(id);
     const gaps = xlsxCoverageMessages(source);
-    return `<label class="ca-source-option"><input type="checkbox" data-ca-source="${esc(id)}" ${selected.has(id) || inConversation ? 'checked' : ''} ${disabled || inConversation ? 'disabled' : ''}><span>${esc(sourceName(source))}${inConversation ? ' · 已在本对话' : ''}${gaps.length ? `<small>部分读取：${esc(gaps.join(' '))}</small>` : ''}</span></label>`;
+    return `<label class="ca-source-option"><input type="checkbox" data-ca-source="${esc(id)}" ${selected.has(id) ? 'checked' : ''} ${disabled ? 'disabled' : ''}><span>${esc(sourceName(source))}${inConversation ? ' · 已在本对话' : ''}${gaps.length ? `<small>部分读取：${esc(gaps.join(' '))}</small>` : ''}</span></label>`;
   }).join('') : '<p class="muted">还没有已上传资料。</p>';
 }
 
@@ -181,7 +218,7 @@ export function assistantResultHtml(turn, { heading = '本轮用例', notice = '
   const pending = cases.filter(item => item.checks?.ready !== true).length;
   const contentWarnings = cases.filter(item => contentWarningCount(item) > 0).length;
   const failed = ['FAILED', 'INTERRUPTED', 'CANCELLED'].includes(turn.status);
-  const terminalNotice = failed ? `<div class="notice warning"><strong>${turn.status === 'CANCELLED' ? '本轮已停止' : turn.status === 'INTERRUPTED' ? '本轮处理已中断' : '本轮未完成'}</strong><p>${esc(turn.status === 'CANCELLED' ? '已保存的对话和资料保留，可以继续补充。' : assistantErrorText(turn.error))}</p>${turn.error ? `<details><summary>查看原因</summary><p>${esc(issueText(turn.error))}</p></details>` : ''}</div>` : '';
+  const terminalNotice = failed ? `<div class="notice warning"><strong>${turn.status === 'CANCELLED' ? '本轮已停止' : turn.status === 'INTERRUPTED' ? '本轮处理已中断' : '本轮未完成'}</strong><p>${esc(turn.status === 'CANCELLED' ? '已保存的对话和资料保留，可以继续补充。' : assistantErrorText(turn.error))}</p>${turn.error ? `<details><summary>查看原因</summary><p>${esc(assistantFailureReason(turn))}</p></details>` : ''}</div>` : '';
   if (!cases.length && !issues.length) return terminalNotice;
   const canExport = turn.status === 'COMPLETED';
   const editable = allowEdit && canExport;
@@ -237,38 +274,41 @@ export function createAssistantPoller({ read, apply, onError, isCurrent = () => 
   return () => { stopped = true; clearTimer(timer); timer = null; };
 }
 
-function loadDraft(key) {
-  if (drafts.has(key)) return drafts.get(key);
-  let saved = {};
-  try { saved = JSON.parse(sessionStorage.getItem(key) || '{}'); } catch { /* Memory still preserves the draft if storage is unavailable. */ }
-  const draft = { text: saved.text || '', sourceIds: new Set(rows(saved.sourceIds)), files: [], localFiles: [], request: saved.request || null };
-  drafts.set(key, draft);
-  return draft;
-}
-function saveDraft(key, draft) {
-  try { sessionStorage.setItem(key, JSON.stringify({ text: draft.text, sourceIds: [...draft.sourceIds], request: draft.request })); } catch { /* A full/blocked storage must not discard the in-memory draft. */ }
-}
-
-export async function renderCaseAssistant({ project, query = new URLSearchParams(), showPage, go, isCurrent = () => true, assistantApi = caseAssistantApi, requirementsApi = sourceApi, root = globalThis.document, localDocuments, openWorkbench = openWorkbenchWindow }) {
+export async function renderCaseAssistant({ project, query = new URLSearchParams(), showPage, go, toast, isCurrent = () => true, assistantApi = caseAssistantApi, requirementsApi = sourceApi, root = globalThis.document, localDocuments, openWorkbench = openWorkbenchWindow }) {
   const projectId = project.project_id;
   const route = pathFor(projectId);
-  const activeKey = `case-assistant-active:${projectId}`;
-  let alive = true, generation = 0, conversation = null, index = [], sources = [], capability = true, busy = false, selectedTurnId = '', stopPolling = null;
-  let paintedTurnId = '', editingCase = null;
-  const selectedDrafts = new Set();
-  let storedId = '';
-  try { storedId = sessionStorage.getItem(activeKey) || ''; } catch { /* Optional restoration only. */ }
-  let conversationId = query.get('conversation') || (query.has('new') ? '' : storedId);
-  let draftKey = `case-assistant-draft:${projectId}:${conversationId || 'new'}`;
-  let draft = loadDraft(draftKey);
+  const sync = getProjectWorkspaceSync(projectId, { api: requirementsApi });
+  try { await sync.open(); }
+  catch (error) {
+    if (!isCurrent()) return;
+    showPage(`<section class="panel"><div class="panel-body"><h1>AI 用例助手</h1><p role="alert">${esc(describeError(error))}</p><button type="button" class="button" data-ca-reload>重新加载</button></div></section>`);
+    let childDispose, disposed = false;
+    root.querySelector('[data-ca-reload]').onclick = async event => {
+      event.currentTarget.disabled = true;
+      childDispose = await renderCaseAssistant({project, query, showPage, go, toast, isCurrent:() => !disposed && isCurrent(), assistantApi, requirementsApi, root, localDocuments, openWorkbench});
+      if (disposed) await childDispose?.();
+    };
+    return () => { disposed = true; return childDispose?.(); };
+  }
+  if (!isCurrent()) return;
+  let loading = true, alive = true, conversation = null, index = [], sources = [], capability = true, busy = false, stopPolling = null, panel;
+  const ws = sync.workspace;
+  let conversationId = query.get('conversation') || ws.conversation_id;
+  const historical = Boolean(query.get('conversation') && conversationId !== ws.conversation_id);
+  const readOnly = historical || sync.readonly;
+  let selectedTurnId = historical ? '' : ws.assistant.selected_turn_id;
+  let paintedTurnId = selectedTurnId, editingCase = null, confirmingDesign;
+  const selectedDrafts = new Set(historical ? [] : ws.assistant.selected_draft_indices);
+  const draft = { text: historical ? '' : ws.assistant.input_text, sourceIds: new Set(historical ? [] : ws.selected_source_ids),
+    files: [], localFiles: [], request: ws.assistant.pending_send };
   const current = () => alive && isCurrent();
   const find = selector => root.querySelector(selector);
   const all = selector => root.querySelectorAll(selector);
-  const remember = () => { try { if (conversationId) sessionStorage.setItem(activeKey, conversationId); else sessionStorage.removeItem(activeKey); } catch { /* Optional restoration only. */ } };
+  const saveSources = () => sync.change({ selected_source_ids: [...draft.sourceIds] }, true);
+  const saveSelection = () => sync.change({ assistant: { selected_turn_id: selectedTurnId, selected_draft_indices: [...selectedDrafts] } }, true);
   const setError = error => { if (!current()) return; const node = find('[data-ca-error]'); if (node) node.innerHTML = error ? `<div class="notice warning" role="alert"><p>${esc(assistantErrorText(error))}</p><details><summary>查看原因</summary><p>${esc(error.code || error.message || issueText(error))}</p></details></div>` : ''; };
   const activeTurn = () => rows(conversation?.turns).find(turn => turn.id === conversation?.active_turn_id) || rows(conversation?.turns).find(turn => activeStatus(turn.status));
-  const materialsDisabled = () => busy || Boolean(activeTurn());
-  const disabled = () => materialsDisabled() || !capability;
+  const materialsDisabled = () => loading || readOnly || busy || Boolean(activeTurn()) || panel?.active;
   let localNotice = '';
   const localBridge = () => localDocuments || root?.defaultView?.workbenchLocalDocuments || globalThis.workbenchLocalDocuments;
   const hasLocalBridge = () => typeof localBridge()?.importFile === 'function';
@@ -288,14 +328,6 @@ export async function renderCaseAssistant({ project, query = new URLSearchParams
     if (open) { open.hidden = hasLocalBridge() || !draft.localFiles.length; open.disabled = materialsDisabled(); }
   }
 
-  function attachLocalSource(saved, targetDraft = draft) {
-    const source = saved.source || saved.snapshot || saved, id = sourceId(source);
-    if (!id) throw new Error('REQUIREMENT_UPLOAD_RESPONSE_INVALID');
-    if (!sources.some(row => sourceId(row) === id)) sources.push(source);
-    targetDraft.sourceIds.add(id);
-    return source;
-  }
-
   async function readLocalFiles() {
     if (!current() || materialsDisabled()) {
       paintLocalFiles('当前正在处理，请完成后再拖入或重试资料。'); return;
@@ -303,7 +335,7 @@ export async function renderCaseAssistant({ project, query = new URLSearchParams
     if (!hasLocalBridge()) {
       paintLocalFiles('请使用程序工作台窗口直接拖入 Word/Excel；普通浏览器不能把原件路径交给 Python。待处理文件已保留。'); return;
     }
-    const targetDraft = draft, targetKey = draftKey, pending = [...draft.localFiles];
+    const pending = [...draft.localFiles];
     let completed = 0, failed = 0;
     busy = true; paintControls();
     try {
@@ -313,13 +345,13 @@ export async function renderCaseAssistant({ project, query = new URLSearchParams
         paintLocalFiles(`正在读取 ${index + 1}/${pending.length}：${item.file.name}。原件保留，读取不会发送给模型。`);
         try {
           if (!Number.isSafeInteger(item.file.size) || item.file.size < 1 || item.file.size > 10 * 1024 * 1024) throw new Error('REQUIREMENT_SOURCE_SIZE_INVALID');
-          const saved = await localBridge().importFile(item.file, {projectId, kind:'PRD'});
-          attachLocalSource(saved, targetDraft);
-          targetDraft.localFiles.splice(targetDraft.localFiles.indexOf(item), 1); completed++;
+          const read = await panel.start({ kind: 'PRD' }, payload => localBridge().importFile(item.file, { projectId, ...payload }));
+          if (!current()) return;
+          if (read?.phase !== 'COMPLETED') throw Error(read?.error || 'REQUIREMENT_PYTHON_READ_CANCELLED');
+          draft.localFiles.splice(draft.localFiles.indexOf(item), 1); completed++;
         } catch (error) {
-          item.state = 'FAILED'; item.error = error?.code || error?.message || 'REQUIREMENT_LOCAL_PYTHON_READ_FAILED'; failed++;
+          item.state = 'FAILED'; item.error = errorCode(error) || describeError(error); failed++;
         }
-        saveDraft(targetKey, targetDraft);
         if (current()) { paintFiles(); paintLocalFiles(); }
       }
     } finally {
@@ -337,24 +369,29 @@ export async function renderCaseAssistant({ project, query = new URLSearchParams
     if (!current()) return;
     if (draft.files.length || draft.sourceIds.size) find('[data-ca-compose-hint]').textContent = '';
     const conversationSourceIds = rows(conversation?.source_ids);
-    const retained = new Set(conversationSourceIds);
     const list = find('[data-ca-files]');
     if (list) list.innerHTML = assistantSourceFilesHtml({ selectedIds: [...draft.sourceIds], files: draft.files, sources, conversationSourceIds, disabled: materialsDisabled() });
     const picker = find('[data-ca-source-list]');
     if (picker) picker.innerHTML = assistantSourcePickerHtml({ sources, selectedIds: [...draft.sourceIds], conversationSourceIds, disabled: materialsDisabled() });
-    for (const node of all('[data-ca-remove-source]')) node.addEventListener('click', () => { if (retained.has(node.dataset.caRemoveSource)) return; draft.sourceIds.delete(node.dataset.caRemoveSource); saveDraft(draftKey, draft); paintFiles(); });
+    for (const node of all('[data-ca-remove-source]')) node.addEventListener('click', () => { draft.sourceIds.delete(node.dataset.caRemoveSource); saveSources(); paintFiles(); });
     for (const node of all('[data-ca-remove-file]')) node.addEventListener('click', () => { draft.files.splice(Number(node.dataset.caRemoveFile), 1); paintFiles(); });
-    for (const node of all('[data-ca-source]')) node.addEventListener('change', () => { if (retained.has(node.dataset.caSource)) return; if (node.checked) draft.sourceIds.add(node.dataset.caSource); else draft.sourceIds.delete(node.dataset.caSource); saveDraft(draftKey, draft); paintFiles(); });
+    for (const node of all('[data-ca-source]')) node.addEventListener('change', () => { if (node.checked) draft.sourceIds.add(node.dataset.caSource); else draft.sourceIds.delete(node.dataset.caSource); saveSources(); paintFiles(); });
     paintLocalFiles();
+    paintControls();
   }
 
   function paintControls() {
     if (!current()) return;
+    const atLimit = rows(conversation?.turns).length >= 40;
+    if (atLimit && !historical) find('[data-ca-compose-hint]').textContent = assistantErrorText('CASE_ASSISTANT_CONVERSATION_LIMIT');
+    const count = draft.sourceIds.size;
+    if (count > 20) find('[data-ca-compose-hint]').textContent = `已选 ${count}/20 个来源，请移除 ${count - 20} 个后发送`;
     const send = find('[data-ca-send]');
-    if (send) { send.disabled = materialsDisabled() || editingCase != null || draft.localFiles.length > 0 || (!capability && !assistantLocalWordPath(draft.text)); send.textContent = busy ? '正在提交…' : activeTurn() ? '正在处理…' : '发送'; }
+    if (send) { send.disabled = count > 20 || atLimit || materialsDisabled() || editingCase != null || draft.localFiles.length > 0 || (!capability && !assistantLocalWordPath(draft.text)); send.textContent = busy ? '正在提交…' : activeTurn() ? '正在处理…' : '发送'; }
     const upload = find('[data-ca-upload]'); if (upload) upload.disabled = materialsDisabled();
     const local = find('[data-ca-local]'); if (local) local.disabled = materialsDisabled();
-    const fresh = find('[data-ca-new]'); if (fresh) { fresh.disabled = busy || Boolean(activeTurn()); fresh.title = activeTurn() ? '本项目正在生成用例，请继续查看当前进度，完成后可新建对话。' : ''; }
+    find('[data-ca-text]').readOnly = readOnly || loading;
+    panel?.paint();
   }
 
   function paintConversation() {
@@ -363,7 +400,10 @@ export async function renderCaseAssistant({ project, query = new URLSearchParams
     find('[data-ca-progress]').innerHTML = assistantProgressHtml(activeTurn());
     const turns = rows(conversation?.turns).filter(turn => !activeStatus(turn.status));
     if (!turns.some(turn => turn.id === selectedTurnId)) selectedTurnId = turns.at(-1)?.id || '';
-    const selected = turns.find(turn => turn.id === selectedTurnId);
+    const savedEdits = sync.workspace.assistant.draft_edits;
+    const original = turns.find(turn => turn.id === selectedTurnId);
+    const selected = original && { ...original, cases: rows(original.cases).map((item, i) =>
+      ({ ...item, ...(!readOnly && savedEdits[selectedTurnId + ':' + i]) })) };
     const resultNode = find('[data-ca-results]');
     const opened = paintedTurnId === selectedTurnId
       ? new Set([...all('[data-ca-preview][open]')].map(node => Number(node.dataset.caPreview))) : new Set();
@@ -372,13 +412,17 @@ export async function renderCaseAssistant({ project, query = new URLSearchParams
       editingCase = null;
       paintedTurnId = selectedTurnId;
     }
+    if (!readOnly && editingCase == null && selected) {
+      const i = selected.cases.findIndex((item, i) => !item.transferred_case_id && savedEdits[selectedTurnId + ':' + i]);
+      if (i >= 0) editingCase = i;
+    }
     resultNode.hidden = !selected;
     resultNode.innerHTML = `${turns.length > 1 ? `<label class="ca-turn-select">查看结果<select data-ca-turn ${editingCase != null ? 'disabled' : ''}>${turns.map((turn, i) => `<option value="${esc(turn.id)}" ${turn.id === selectedTurnId ? 'selected' : ''}>第 ${rows(conversation.turns).indexOf(turn) + 1} 轮${i === turns.length - 1 ? '（最新记录）' : ''}</option>`).join('')}</select></label>` : ''}${assistantResultHtml(selected, {
-      ...assistantResultContext(conversation, selectedTurnId), allowEdit: !activeTurn(), editing: editingCase, selected: selectedDrafts, opened, projectId,
+      ...assistantResultContext(conversation, selectedTurnId), allowEdit: !readOnly && !activeTurn(), editing: editingCase, selected: selectedDrafts, opened, projectId,
     })}`;
-    find('[data-ca-turn]')?.addEventListener('change', event => { selectedTurnId = event.target.value; paintConversation(); });
-    if (selected?.status === 'COMPLETED' && !activeTurn()) bindDraftActions(selected, resultNode);
-    find('[data-ca-cancel]')?.addEventListener('click', async event => {
+    find('[data-ca-turn]')?.addEventListener('change', event => { selectedTurnId = event.target.value; selectedDrafts.clear(); if (!readOnly) saveSelection(); paintConversation(); });
+    if (selected?.status === 'COMPLETED' && !activeTurn() && !readOnly) bindDraftActions(selected, resultNode);
+    if (!readOnly) find('[data-ca-cancel]')?.addEventListener('click', async event => {
       event.target.disabled = true;
       try { const next = await assistantApi.cancel(projectId, conversationId); if (!current()) return; conversation = next; paintConversation(); }
       catch (error) { setError(error); if (current()) paintConversation(); }
@@ -409,14 +453,14 @@ export async function renderCaseAssistant({ project, query = new URLSearchParams
       const index = Number(checkbox.dataset.caSelect);
       if (checkbox.checked) selectedDrafts.add(index);
       else selectedDrafts.delete(index);
-      updateSelection();
+      updateSelection(); saveSelection();
     });
     find('[data-ca-select-ready]')?.addEventListener('click', () => {
       for (const checkbox of checks.filter(node => !node.disabled)) {
         checkbox.checked = true;
         selectedDrafts.add(Number(checkbox.dataset.caSelect));
       }
-      updateSelection();
+      updateSelection(); saveSelection();
     });
 
     async function submitDraft(node, pending, action) {
@@ -427,6 +471,7 @@ export async function renderCaseAssistant({ project, query = new URLSearchParams
       node.textContent = pending;
       paintControls();
       try {
+        await sync.beforeMutation();
         const data = await action();
         if (current()) return data;
       } catch (error) {
@@ -445,7 +490,12 @@ export async function renderCaseAssistant({ project, query = new URLSearchParams
       transfer.addEventListener('click', async () => {
         const receipt = await submitDraft(status, '正在转入用例，请稍候…', () =>
           assistantApi.transferDrafts(projectId, conversationId, turn.id, { revision: turn.draft_revision, indices: [...selectedDrafts] }));
-        if (receipt?.batch_id) go(`#/projects/${encodeURIComponent(projectId)}/cases?assistant_import=${encodeURIComponent(receipt.batch_id)}`);
+        if (!receipt?.batch_id) return;
+        const matched = receipt.matched_case_ids.length;
+        status.textContent = [receipt.added && `已转入 ${receipt.added} 条新增用例`,
+          matched && (turn.codegate?.mode === 'prd_diff_revision' ? `已原地修订 ${matched} 条` : `已有 ${matched} 条用例`)].filter(Boolean).join('，');
+        toast?.(status.textContent);
+        go(`#/projects/${encodeURIComponent(projectId)}/cases?assistant_import=${encodeURIComponent(receipt.batch_id)}`);
       });
     }
     for (const button of all('[data-ca-edit]')) button.addEventListener('click', () => {
@@ -462,20 +512,36 @@ export async function renderCaseAssistant({ project, query = new URLSearchParams
       steps.forEach((step, index) => { step.querySelector('legend').textContent = `步骤 ${index + 1}`; });
       addStep.disabled = steps.length >= 100;
     };
+    const key = turn.id + ':' + editingCase;
+    const baseRevision = sync.workspace.assistant.draft_edits[key]?.base_draft_revision ?? turn.draft_revision;
+    const collect = () => {
+      const data = new FormData(form);
+      const content = Object.fromEntries(['case_type', 'external_id', 'title', 'module', 'preconditions', 'test_data'].map(key => [key, data.get(key)]));
+      content.steps = [...list.querySelectorAll('[data-ca-edit-step]')].map(step => ({
+        action: step.querySelector('[name="action"]').value, expected: step.querySelector('[name="expected"]').value,
+      }));
+      return content;
+    };
+    const stash = immediate => sync.change({ assistant: { draft_edits: { ...sync.workspace.assistant.draft_edits,
+      [key]: { ...collect(), base_draft_revision: baseRevision } } } }, immediate);
+    form.addEventListener('input', () => stash(false));
     addStep.addEventListener('click', () => {
       list.insertAdjacentHTML('beforeend', caseStepEditor({}, list.children.length));
-      updateSteps();
+      updateSteps(); stash(true);
       list.lastElementChild.querySelector('[name="action"]').focus();
     });
     list.addEventListener('click', event => {
       const remove = event.target.closest('[data-ca-remove-step]');
       if (!remove) return;
       remove.closest('[data-ca-edit-step]').remove();
-      updateSteps();
+      updateSteps(); stash(true);
       addStep.focus();
     });
     updateSteps();
     const finish = () => {
+      const edits = { ...sync.workspace.assistant.draft_edits };
+      delete edits[key];
+      sync.change({ assistant: { draft_edits: edits } }, true);
       const index = editingCase;
       editingCase = null;
       paintConversation();
@@ -484,18 +550,16 @@ export async function renderCaseAssistant({ project, query = new URLSearchParams
     form.querySelector('[data-ca-cancel-edit]').addEventListener('click', finish);
     form.addEventListener('submit', async event => {
       event.preventDefault();
-      const data = new FormData(form);
-      const content = Object.fromEntries(['case_type', 'external_id', 'title', 'module', 'preconditions', 'test_data'].map(key => [key, data.get(key)]));
-      content.steps = [...list.querySelectorAll('[data-ca-edit-step]')].map(step => ({
-        action: step.querySelector('[name="action"]').value, expected: step.querySelector('[name="expected"]').value,
-      }));
+      const content = { ...collect(), base_draft_revision: baseRevision };
       const next = await submitDraft(form.querySelector('[data-ca-edit-status]'), '正在保存草稿…', () =>
-        assistantApi.saveDraft(projectId, conversationId, turn.id, { revision: turn.draft_revision, index: editingCase, content }));
+        assistantApi.saveDraft(projectId, conversationId, turn.id, { revision: baseRevision, index: editingCase, content }));
       if (!next) return;
       conversation = next;
+      await sync.refresh();
+      if (!current()) return;
       const saved = next.turns.find(item => item.id === turn.id).cases[editingCase];
-      if (!transferable(saved)) selectedDrafts.delete(editingCase);
-      finish();
+      if (!transferable(saved)) { selectedDrafts.delete(editingCase); saveSelection(); }
+      editingCase = null; paintConversation();
       find('[data-ca-result-status]').textContent = '草稿已保存。';
     });
   }
@@ -503,10 +567,10 @@ export async function renderCaseAssistant({ project, query = new URLSearchParams
   function poll() {
     stopPolling?.(); stopPolling = null;
     if (!activeTurn() || !conversationId) return;
-    const expectedId = conversationId, epoch = generation;
+    const expectedId = conversationId;
     stopPolling = createAssistantPoller({
       read: () => assistantApi.get(projectId, expectedId),
-      isCurrent: () => current() && generation === epoch && conversationId === expectedId,
+      isCurrent: () => current() && conversationId === expectedId,
       apply: next => { const wasActive = activeTurn(); conversation = next; if (wasActive && !activeTurn()) selectedTurnId = ''; setError(null); paintConversation(); if (!activeTurn()) paintFiles(); },
       onError: setError,
     });
@@ -514,7 +578,8 @@ export async function renderCaseAssistant({ project, query = new URLSearchParams
 
   async function send(event) {
     event.preventDefault();
-    if (!current() || materialsDisabled() || editingCase != null) return;
+    if (!current() || materialsDisabled() || draft.sourceIds.size > 20 || editingCase != null || rows(conversation?.turns).length >= 40) return;
+    if (draft.files.length) { paintLocalFiles('尚有未上传资料，请移除并重新选择。'); return; }
     if (draft.localFiles.length) { paintLocalFiles('还有未读取的 Word/Excel，请先重试或移除后再发送；已输入的测试范围和已读取资料保留。'); return; }
     draft.text = find('[data-ca-text]').value;
     const originalPath=assistantLocalWordPath(draft.text);
@@ -522,50 +587,30 @@ export async function renderCaseAssistant({ project, query = new URLSearchParams
     if (!capability) { setError(new Error('CASE_ASSISTANT_UNAVAILABLE')); return; }
     if (!draft.text.trim() && !draft.files.length && !draft.sourceIds.size) { find('[data-ca-compose-hint]').textContent = '请先输入测试范围或添加资料，再发送。'; find('[data-ca-text]').focus(); return; }
     find('[data-ca-compose-hint]').textContent = '';
+    const text = draft.text;
+    const source_ids = [...draft.sourceIds].sort();
     busy = true; setError(null); paintControls(); paintFiles();
     try {
-      while (draft.files.length) {
-        const file = draft.files[0];
-        const saved = await requirementsApi.upload(projectId, { kind: /\.(png|jpe?g)$/i.test(file.name) ? 'IMAGE' : 'PRD', fileName: file.name, body: file });
-        const source = saved.source || saved.snapshot || saved;
-        const id = sourceId(source);
-        if (!id) throw new Error('REQUIREMENT_UPLOAD_RESPONSE_INVALID');
-        if (!sources.some(row => sourceId(row) === id)) sources.push(source);
-        draft.sourceIds.add(id); draft.files.shift(); saveDraft(draftKey, draft);
-        if (!current()) return;
-        paintFiles();
-      }
+      await sync.beforeMutation();
       if (!conversationId) {
         conversation = await assistantApi.create(projectId, {});
-        if (conversation.active_turn_id) {
-          saveDraft(draftKey, draft);
-          if (go) go(`${route}?conversation=${encodeURIComponent(conversation.id)}`);
-          else {
-            conversationId = conversation.id; draftKey = `case-assistant-draft:${projectId}:${conversationId}`; draft = loadDraft(draftKey);
-            find('[data-ca-text]').value = draft.text; remember(); paintConversation(); paintFiles(); poll();
-          }
-          return;
-        }
         conversationId = conversation.id;
-        if (!conversationId) throw new Error('CASE_ASSISTANT_CONVERSATION_INVALID');
-        const previousKey = draftKey;
-        draftKey = `case-assistant-draft:${projectId}:${conversationId}`;
-        drafts.set(draftKey, draft); saveDraft(draftKey, draft); drafts.delete(previousKey);
-        try { sessionStorage.removeItem(previousKey); } catch { /* Optional storage cleanup. */ }
-        remember();
         if (!current()) return;
+        if (conversation.active_turn_id) {
+          go?.(`${route}?conversation=${encodeURIComponent(conversationId)}`);
+          paintConversation(); poll(); return;
+        }
+        await sync.refresh();
       }
-      const text = draft.text.trim() || '请根据这些资料整理可导入的 Excel 用例草稿，信息不足处标为待补充，业务内容由测试工程师核对。';
-      const source_ids = [...draft.sourceIds].sort();
       const fingerprint = JSON.stringify({ text, source_ids });
       if (draft.request?.fingerprint !== fingerprint) draft.request = { fingerprint, request_id: crypto.randomUUID() };
-      saveDraft(draftKey, draft);
-      const submittedText = draft.text;
-      const next = await assistantApi.send(projectId, conversationId, { request_id: draft.request.request_id, text, source_ids });
-      conversation = next;
-      // Keep edits typed while submitting; clear only text the server accepted.
-      if (draft.text === submittedText) draft.text = '';
-      draft.request = null; saveDraft(draftKey, draft);
+      const requestId = draft.request.request_id;
+      sync.change({ assistant: { pending_send: draft.request } });
+      if (!current()) return;
+      conversation = await sync.sendMessage(text, requestId, () => assistantApi.send(projectId, conversationId,
+        { request_id: requestId, text, source_ids }));
+      draft.text = sync.workspace.assistant.input_text;
+      draft.request = null;
       selectedTurnId = '';
       if (!current()) return;
       if (go && query.get('conversation') !== conversationId) { go(`${route}?conversation=${encodeURIComponent(conversationId)}`); return; }
@@ -587,37 +632,15 @@ export async function renderCaseAssistant({ project, query = new URLSearchParams
 
   async function addLocalDocument() {
     if (!current() || materialsDisabled()) return;
-    busy = true; setError(null); paintControls(); paintFiles();
-    const progress = find('[data-ca-progress]');
-    if (progress) progress.innerHTML = '请在本机文件选择器中选择 Word/Excel 原件，随后由 Python 读取并校验快照…<progress aria-label="正在选择或读取本机文档"></progress>';
-    let loaded=false;
-    try {
-      const saved = await requirementsApi.uploadLocal(projectId, { kind: 'PRD' });
-      if (!current()) return;
-      const source = saved.source || saved.snapshot || saved, id = sourceId(source);
-      if (!id) throw new Error('REQUIREMENT_UPLOAD_RESPONSE_INVALID');
-      if (!sources.some(row => sourceId(row) === id)) sources.push(source);
-      draft.sourceIds.add(id);
-      // Replace only a pending upload proven to be this same original file.
-      const remaining=[];
-      for (const file of draft.files) {
-        const originalSnapshot = source.reading?.original_snapshot || source;
-        if (file.name===source.file_name && file.size===originalSnapshot.bytes) {
-          const digest=await crypto.subtle.digest('SHA-256',await file.arrayBuffer());
-          const hash=[...new Uint8Array(digest)].map(byte=>byte.toString(16).padStart(2,'0')).join('');
-          if (hash===originalSnapshot.sha256) continue;
-        }
-        remaining.push(file);
-      }
-      draft.files=remaining;
-      loaded=true; saveDraft(draftKey,draft);
-    } catch (error) { setError(error); }
-    finally { busy = false; if (current()) { paintConversation(); paintFiles(); if(loaded && progress) progress.textContent='已通过本机 Python 读取并保存原件及可读快照。读取范围见资料详情；请继续输入测试范围，再发送给助手。'; } }
+    try { await panel.start({ kind: 'PRD' }); }
+    catch (err) { setError(err); }
+    paintControls();
   }
 
-  showPage(`<div class="case-assistant"><div class="page-heading"><div><h1>AI 用例助手</h1><p>辅助测试工程师编写用例，整理为可导入的 Excel 草稿；业务内容由你核对。</p></div><div class="actions"><a class="button" data-nav href="#/projects/${encodeURIComponent(projectId)}/cases">返回用例库</a></div></div><div data-ca-error class="ca-inline-error"></div><details class="ca-history"><summary>历史对话与旧版资料</summary><div data-ca-history class="ca-history-list"></div><p class="ca-history-link"><a data-nav href="${route}?view=legacy">查看旧版资料与用例设计记录</a></p></details><div class="ca-layout"><section class="panel"><div class="panel-header"><h2>和助手一起设计用例</h2><button class="button small" type="button" data-ca-new>新对话</button></div><div class="panel-body"><div data-ca-messages></div><div data-ca-progress class="ca-progress" role="status" aria-live="polite"></div><section data-ca-results hidden></section><form class="ca-composer" data-ca-form><label class="field"><span>告诉助手测试范围，或回答问题、提出修改意见</span><textarea data-ca-text placeholder="例如：根据这份 PRD 和页面截图，设计电价管理的前后端测试用例。重点覆盖新增、修改、权限和边界情况。" maxlength="12000"></textarea></label><p data-ca-compose-hint role="alert" class="ca-compose-hint"></p><section class="ca-local-drop" aria-label="本机文档读取"><p data-ca-local-status role="status" aria-live="polite"></p><div data-ca-local-files class="ca-local-files"></div><div class="actions"><button class="button" type="button" data-ca-open-workbench hidden>打开程序工作台窗口</button><button class="button" type="button" data-ca-retry-local hidden>重试未读取资料</button><button class="button" type="button" data-ca-remove-local hidden>移除未读取资料</button></div></section><div data-ca-files class="ca-file-list"></div><details class="ca-materials"><summary>选择项目里已上传的资料</summary><div data-ca-source-list class="ca-source-list"></div></details><div class="ca-compose-actions"><button class="button" type="button" data-ca-local>添加本机 Word/Excel</button><label class="button ca-upload-button">添加 Markdown/截图<input data-ca-upload type="file" multiple accept=".md,.markdown,.png,.jpg,.jpeg" aria-label="添加 Markdown 或截图资料"></label><div class="actions"><button class="button primary" data-ca-send type="submit" disabled>读取对话中…</button></div></div><p class="ca-upload-help">将 Word（.docx）、Excel（.xlsx）原件直接拖到对话输入区即可读取，适用于企业加密文档；每次最多 10 份，单份不超过 10 MiB。普通浏览器请先打开程序工作台窗口。Markdown、PNG/JPEG 可粘贴或拖入。旧版 .xls 请另存为 .xlsx。</p></form></div></section></div></div>`);
+  showPage(`<div class="case-assistant"><div class="page-heading"><div><h1>AI 用例助手</h1><p>辅助测试工程师编写用例，整理为可导入的 Excel 草稿；业务内容由你核对。</p></div><div class="actions"><a class="button" data-nav href="#/projects/${encodeURIComponent(projectId)}/cases">返回用例库</a></div></div>${historical ? `<p>历史对话 · 只读 <a class="button" data-nav href="${route}">返回当前工作台</a></p>` : ''}${workspacePanel}<div data-ca-error class="ca-inline-error"></div><details class="ca-history"><summary>历史对话与旧版资料</summary><div data-ca-history class="ca-history-list"></div><p class="ca-history-link"><a data-nav href="${route}?view=legacy">查看旧版资料与用例设计记录</a></p></details><div class="ca-layout"><section class="panel"><div class="panel-header"><h2>和助手一起设计用例</h2></div><div class="panel-body"><div data-ca-messages></div><div data-ca-progress class="ca-progress" role="status" aria-live="polite"></div><section data-ca-results hidden></section><form class="ca-composer" data-ca-form><label class="field"><span>告诉助手测试范围，或回答问题、提出修改意见</span><textarea data-ca-text placeholder="例如：根据这份 PRD 和页面截图，设计电价管理的前后端测试用例。重点覆盖新增、修改、权限和边界情况。" maxlength="12000"></textarea></label><p data-ca-compose-hint role="alert" class="ca-compose-hint"></p><section class="ca-local-drop" aria-label="本机文档读取"><p data-ca-local-status role="status" aria-live="polite"></p><div data-ca-local-files class="ca-local-files"></div><div class="actions"><button class="button" type="button" data-ca-open-workbench hidden>打开程序工作台窗口</button><button class="button" type="button" data-ca-retry-local hidden>重试未读取资料</button><button class="button" type="button" data-ca-remove-local hidden>移除未读取资料</button></div></section><div data-ca-files class="ca-file-list"></div><details class="ca-materials"><summary>选择项目里已上传的资料</summary><div data-ca-source-list class="ca-source-list"></div></details><div class="ca-compose-actions"><button class="button" type="button" data-ca-local>添加本机 Word/Excel</button><label class="button ca-upload-button">添加 Markdown/截图<input data-ca-upload type="file" multiple accept=".md,.markdown,.png,.jpg,.jpeg" aria-label="添加 Markdown 或截图资料"></label><div class="actions"><button class="button primary" data-ca-send type="submit" disabled>读取对话中…</button></div></div><p class="ca-upload-help">将 Word（.docx）、Excel（.xlsx）原件直接拖到对话输入区即可读取，适用于企业加密文档；每次最多 10 份，单份不超过 10 MiB。普通浏览器请先打开程序工作台窗口。Markdown、PNG/JPEG 可粘贴或拖入。旧版 .xls 请另存为 .xlsx。</p></form></div></section></div></div>`);
+  paintControls();
   find('[data-ca-text]').value = draft.text;
-  find('[data-ca-text]').addEventListener('input', event => { draft.text = event.target.value; find('[data-ca-compose-hint]').textContent = ''; saveDraft(draftKey, draft); paintControls(); });
+  find('[data-ca-text]').addEventListener('input', event => { draft.text = event.target.value; find('[data-ca-compose-hint]').textContent = ''; sync.change({ assistant: { input_text: draft.text } }); paintControls(); });
   find('[data-ca-form]').addEventListener('submit', send);
   find('[data-ca-local]').addEventListener('click', addLocalDocument);
   async function addFiles(chosen) {
@@ -629,8 +652,21 @@ export async function renderCaseAssistant({ project, query = new URLSearchParams
     draft.files.push(...chosen.filter(file => !/\.(docx|xlsx)$/i.test(file.name)));
     draft.localFiles.push(...documents.map(file => ({file, state:'PENDING', error:hasLocalBridge() ? null : 'WORKBENCH_WINDOW_REQUIRED'})));
     setError(capability ? null : new Error('CASE_ASSISTANT_UNAVAILABLE')); paintFiles(); paintControls();
+    if (draft.files.length) {
+      busy = true; paintControls();
+      try {
+        await sync.beforeMutation();
+        while (draft.files.length && current()) {
+          const file = draft.files[0];
+          await requirementsApi.upload(projectId, { kind: /\.(png|jpe?g)$/i.test(file.name) ? 'IMAGE' : 'PRD',
+            fileName: file.name, body: file, attach_to_workspace: true, epoch: sync.workspace.epoch, request_id: crypto.randomUUID() });
+          draft.files.shift();
+          await sync.refresh(); await reloadSources();
+        }
+      } catch (error) { setError(error); }
+      finally { busy = false; paintFiles(); paintControls(); }
+    }
     if (documents.length) await readLocalFiles();
-    else paintLocalFiles('资料已添加到当前输入区，发送时上传；测试范围保留。');
   }
   find('[data-ca-upload]').addEventListener('change', async event => {
     const reading = addFiles([...event.target.files]);
@@ -643,7 +679,7 @@ export async function renderCaseAssistant({ project, query = new URLSearchParams
   find('[data-ca-retry-local]').addEventListener('click', readLocalFiles);
   find('[data-ca-remove-local]').addEventListener('click', () => {
     if (materialsDisabled()) return;
-    draft.localFiles = []; saveDraft(draftKey, draft); paintFiles(); paintControls();
+    draft.localFiles = []; saveSources(); paintFiles(); paintControls();
     paintLocalFiles('未读取的资料已移除；已输入的测试范围和已读取资料保留。');
   });
   find('[data-ca-open-workbench]').addEventListener('click', async () => {
@@ -655,46 +691,85 @@ export async function renderCaseAssistant({ project, query = new URLSearchParams
     } catch (error) { paintLocalFiles(assistantErrorText(error)); }
     finally { busy = false; if (current()) {paintControls(); paintLocalFiles();} }
   });
-  find('[data-ca-new]').addEventListener('click', async () => {
-    if (busy || activeTurn()) return;
-    // Another tab may have started generation since this page was read.
-    busy = true; paintControls();
-    try {
-      const running = activeAssistantConversation(await assistantApi.list(projectId), projectId);
-      if (!current()) return;
-      if (running) { if (go) go(`${route}?conversation=${encodeURIComponent(running)}`); return; }
-    } catch (error) { setError(error); return; }
-    finally { busy = false; paintControls(); }
-    if (go) { go(`${route}?new=${encodeURIComponent(crypto.randomUUID())}`); return; }
-    stopPolling?.(); generation += 1; conversation = null; conversationId = ''; selectedTurnId = ''; remember();
-    draftKey = `case-assistant-draft:${projectId}:new`; draft = loadDraft(draftKey);
-    find('[data-ca-text]').value = draft.text; setError(null); paintConversation(); paintFiles();
-  });
-  const dispose = () => { alive = false; generation += 1; stopPolling?.(); saveDraft(draftKey, draft); };
-  try {
-    const [listing, material] = await Promise.all([assistantApi.list(projectId), requirementsApi.listSources(projectId)]);
-    if (!current()) return dispose;
-    index = rows(listing.conversations); capability = listing.capabilities?.available !== false;
-    sources = rows(Array.isArray(material) ? material : material.sources);
-    const running = activeAssistantConversation(listing, projectId);
-    if (running && (!query.get('conversation') || query.has('new'))) {
-      // Preserve a fresh/stale-tab draft under its own key; never send it into
-      // the running conversation just because the entry was clicked again.
-      saveDraft(draftKey, draft);
-      if (go) { go(`${route}?conversation=${encodeURIComponent(running)}`); return dispose; }
-      conversationId = running; draftKey = `case-assistant-draft:${projectId}:${running}`; draft = loadDraft(draftKey);
-      find('[data-ca-text]').value = draft.text;
-    }
-    if (conversationId) conversation = await assistantApi.get(projectId, conversationId);
-    if (!current()) return dispose;
-    if (conversation) {
-      for (const source of rows(conversation.sources)) if (!sources.some(row => sourceId(row) === sourceId(source))) sources.push(source);
-      for (const id of rows(conversation.source_ids)) draft.sourceIds.add(id);
-      remember(); saveDraft(draftKey, draft);
-    }
-    find('[data-ca-history]').innerHTML = index.length ? index.map(item => `<a class="button small" data-nav href="${route}?conversation=${encodeURIComponent(item.id)}">${esc(item.title || '未命名对话')}</a>`).join('') : '<span>还没有历史对话。</span>';
-    if (!capability) setError(new Error('CASE_ASSISTANT_UNAVAILABLE'));
+  async function reloadSources() {
+    const result = await requirementsApi.listSources(projectId);
+    if (current()) { sources = rows(result.sources); paintFiles(); paintControls(); }
+  }
+  async function refreshActivity() {
+    const id = conversationId;
+    const [designs, material, next] = await Promise.all([requirementsApi.listDesigns(projectId),
+      requirementsApi.listSources(projectId), id && assistantApi.get(projectId, id)]);
+    if (!current() || id !== conversationId) return;
+    confirmingDesign = designs.designs.find(d => ['CONFIRMING','RUNNING'].includes(d.status))?.design_id;
+    sources = material.sources;
+    if (next && !busy) conversation = next;
     paintConversation(); paintFiles(); poll();
-  } catch (error) { setError(error); }
+  }
+  let displayedEdits = ws.assistant.draft_edits;
+  const dispose = () => { alive = false; stopPolling?.(); panel?.dispose(); return sync.flush(); };
+  panel = mountWorkspacePanel(sync, root, { historical, onRetry: addLocalDocument, onRead: paintControls, onCompleted: reloadSources, onFocus: refreshActivity,
+    blocker: () => activeTurn()?.id || confirmingDesign,
+    taskAction: () => {
+      if (activeTurn()) return { label: '停止本轮生成', run: async () => {
+        conversation = await assistantApi.cancel(projectId, conversationId); paintConversation(); poll();
+      } };
+      const task = sync.view.generation;
+      if (task) return { label: '停止旧版生成', run: async () => {
+        await requirementsApi.cancelGeneration(projectId, task.task_id); await sync.refresh(); await refreshActivity();
+      } };
+      if (confirmingDesign) return { label: '查看设计', run: () => go(route + '?view=legacy&design=' + encodeURIComponent(confirmingDesign)) };
+    },
+    onReset: () => go?.(route, true),
+    onWorkspace: () => {
+      if (!current() || historical || loading) return;
+      const next = sync.workspace;
+      if (next.conversation_id !== conversationId && !busy) { go?.(route, true); return; }
+      draft.sourceIds = new Set(next.selected_source_ids); draft.text = next.assistant.input_text;
+      const input = find('[data-ca-text]');
+      if (input.value !== draft.text) input.value = draft.text;
+      draft.request = next.assistant.pending_send;
+      if (!busy) {
+        selectedTurnId = next.assistant.selected_turn_id || selectedTurnId;
+        paintedTurnId = selectedTurnId;
+        selectedDrafts.clear();
+        for (const index of next.assistant.selected_draft_indices) selectedDrafts.add(index);
+        if (JSON.stringify(displayedEdits) !== JSON.stringify(next.assistant.draft_edits)) editingCase = null;
+        displayedEdits = next.assistant.draft_edits;
+        paintConversation();
+      }
+      paintFiles(); paintControls();
+    },
+  });
+  let readingInitial = false;
+  async function loadInitial() {
+    if (!current() || readingInitial) return;
+    readingInitial = true;
+    setError(null);
+    try {
+      const [listing, material, designs] = await Promise.all([assistantApi.list(projectId), requirementsApi.listSources(projectId), requirementsApi.listDesigns(projectId)]);
+      if (!current()) return dispose;
+      index = rows(listing.conversations); capability = listing.capabilities?.available !== false;
+      sources = rows(material.sources);
+      confirmingDesign = designs.designs.find(d => ['CONFIRMING','RUNNING'].includes(d.status))?.design_id;
+      if (conversationId) conversation = await assistantApi.get(projectId, conversationId);
+      if (!current()) return dispose;
+      if (conversation) {
+        for (const source of rows(conversation.sources)) if (!sources.some(row => sourceId(row) === sourceId(source))) sources.push(source);
+        if (historical) draft.sourceIds = new Set(conversation.source_ids);
+      }
+      loading = false;
+      find('[data-ca-history]').innerHTML = index.length ? index.map(item => `<a class="button small" data-nav href="${route}?conversation=${encodeURIComponent(item.id)}">${esc(item.title || '未命名对话')}</a>`).join('') : '<span>还没有历史对话。</span>';
+      if (!capability) setError(new Error('CASE_ASSISTANT_UNAVAILABLE'));
+      paintConversation(); paintFiles(); poll();
+    } catch (error) {
+      if (current()) {
+        loading = true;
+        paintControls();
+        find('[data-ca-error]').innerHTML = `<p class="notice warning" role="alert">${esc(describeError(error))}</p><button type="button" class="button" data-ca-reload>重新加载</button>`;
+        find('[data-ca-reload]').addEventListener('click', loadInitial);
+      }
+    } finally { readingInitial = false; }
+  }
+  await loadInitial();
   return dispose;
 }

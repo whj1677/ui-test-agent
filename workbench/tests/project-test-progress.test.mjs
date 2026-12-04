@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {chooseTestRecord, testProgressView, workbenchProgressView} from '../web-v2/project-test-progress.js';
+import {trackProjectTests,chooseTestRecord, testProgressView, workbenchProgressView} from '../web-v2/project-test-progress.js';
 
 test('active project batch outranks newer terminal tasks and previews',()=>{
   const running={batch_id:'b',state:'RUNNING',items:[{state:'RUNNING',external_id:'Q-2'},{state:'FINISHED',result:'PASSED'},{state:'BLOCKED'}]};
@@ -16,4 +16,25 @@ test('blocked drafts and diagnostic passes never fill the formal result meter',(
   assert.equal(testProgressView(task,true).tone,'unknown');
   assert.equal(testProgressView(null,true).executed,null);
   assert.equal(workbenchProgressView({status:'ready',native_dsh:{state_unconfirmed:true}}).tone,'unknown');
+});
+
+test('global active native polling uses task progress and renders its current case',async t=>{
+  const previous={window:globalThis.window,document:globalThis.document};t.after(()=>Object.assign(globalThis,previous));
+  globalThis.window={addEventListener(){}};
+  globalThis.document={getElementById:()=>null,querySelector:()=>null};
+  const host={contains:()=>false,replaceChildren(){}}, urls=[];
+  const tracker=trackProjectTests(host,async url=>{
+    urls.push(url);
+    return {project_id:'p',id:'n',status:'RUNNING',items:[{case_id:'a',external_id:'TC-1',status:'RUNNING'}]};
+  });
+  tracker.enter('@workbench');
+  await tracker.health({status:'ready',native_dsh:{project_id:'p',active_task_id:'n'}});
+  tracker.enter(null);
+  assert.deepEqual(urls,['/api/case-library/projects/p/native-dsh/tasks/n?view=progress']);
+});
+
+test('disk failure stages explain the available and required space', () => {
+  const task = { id: 't', status: 'PARTIAL', stage: 'LOW_DISK', disk_budget: { free_bytes: 0, required_bytes: 1024 ** 3 } };
+  assert.match(testProgressView(task).stage, /剩余 0 MB，至少需要 1 GB/);
+  assert.doesNotMatch(testProgressView({ ...task, stage: 'NATIVE_DSH_UNAVAILABLE' }).stage, /NATIVE_DSH/);
 });

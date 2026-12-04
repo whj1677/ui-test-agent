@@ -111,3 +111,6 @@
 .req-page button:focus-visible,.req-page a:focus-visible,.req-page input:focus-visible{outline:2px solid #16816d;outline-offset:3px}
 @media(max-width:1100px){.req-entry-grid,.req-review-layout{grid-template-columns:1fr}.req-entry-grid .panel-body,.req-review-layout>.req-candidate-detail{padding:22px}.req-candidate-list{max-height:none}}
 @media(max-width:600px){.req-entry-grid{gap:16px}.req-entry-grid .panel-body,.req-review-layout>.req-candidate-detail{padding:16px}.req-current-confirm{align-items:flex-start;flex-direction:column}.req-review-layout .req-candidate-row{padding:16px 12px}.req-source-row{flex-wrap:wrap}.req-source-body{min-width:130px}.req-entry-grid h2{font-size:20px}}
+
+.workspace-panel { margin: .6rem 0; color: var(--muted); font-size: .875rem; }
+.workspace-panel button { margin: .2rem; }

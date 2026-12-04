@@ -4,6 +4,11 @@ import fs from 'node:fs/promises';
 import { chromium } from 'playwright';
 import {setupValues,setupRequests,projectSetupHtml,renderProjectSetup} from '../web-v2/project-setup.js';
 
+const dataUrl = source => `data:text/javascript;base64,${Buffer.from(source).toString('base64')}`;
+const errorMessagesUrl = dataUrl(await fs.readFile(new URL('../web-v2/error-messages.js', import.meta.url)));
+const apiSource = await fs.readFile(new URL('../web-v2/api.js', import.meta.url), 'utf8');
+const apiUrl = dataUrl(apiSource.replace("'./error-messages.js'", JSON.stringify(errorMessagesUrl)));
+
 const project={name:'练习项目',cases:[{current_version:1,versions:[{version:1,content:{case_type:'UI'}}]}]};
 const environment={revision:4,ui_environment_id:'ui-old',backend_environment_id:'api-old',ui:{name:'旧环境',entry:'http://127.0.0.1:4401/ledger/',auth_required:false},backend:{base_url:'http://127.0.0.1:4401',mode:'synthetic-namespace',reviewer:'tester'}};
 
@@ -113,11 +118,9 @@ test('saved environment displays its real login check without claiming account o
   t.after(()=>browser.close());
   const page=await browser.newPage();
   await page.route('**/*',route=>route.abort());
-  const apiSource=await fs.readFile(new URL('../web-v2/api.js',import.meta.url),'utf8');
-  const apiUrl='data:text/javascript;base64,'+Buffer.from(apiSource).toString('base64');
-  const handoffSource=(await fs.readFile(new URL('../web-v2/frontend-handoffs.js',import.meta.url),'utf8')).replace("'./api.js'",JSON.stringify(apiUrl));
+  const handoffSource=(await fs.readFile(new URL('../web-v2/frontend-handoffs.js',import.meta.url),'utf8')).replace("'./api.js'",JSON.stringify(apiUrl)).replace("'./error-messages.js'",JSON.stringify(errorMessagesUrl));
   const handoffUrl='data:text/javascript;base64,'+Buffer.from(handoffSource).toString('base64');
-  const source=(await fs.readFile(new URL('../web-v2/project-setup.js',import.meta.url),'utf8')).replace("'./api.js'",JSON.stringify(apiUrl)).replace("'./frontend-handoffs.js'",JSON.stringify(handoffUrl));
+  const source=(await fs.readFile(new URL('../web-v2/project-setup.js',import.meta.url),'utf8')).replace("'./api.js'",JSON.stringify(apiUrl)).replace("'./error-messages.js'",JSON.stringify(errorMessagesUrl)).replace("'./frontend-handoffs.js'",JSON.stringify(handoffUrl));
   const moduleUrl='data:text/javascript;base64,'+Buffer.from(source).toString('base64');
   const saved={...environment,ui:{...environment.ui,auth_required:true,auth_role:'tester'}};
   await page.setContent('<main id="host"></main>');
@@ -127,7 +130,7 @@ test('saved environment displays its real login check without claiming account o
       window.calls.push(url);
       const data=url.includes('/frontend-handoffs') ? {handoffs:[]} : url.includes('/auth?')
         ? {session:{project_id:'project-a',environment_id:'ui-old',role:'tester',status:'VALID',verification_mode:'browser-page',account_verified:false,role_verified:false,checked_at:'2026-10-31T02:30:00Z'}}
-        : url.endsWith('/environment')?saved:{targets:[]};
+        : url.endsWith('/environment?probe=0')?saved:{targets:[]};
       return {ok:true,status:200,json:async()=>data};
     };
     const module=await import(moduleUrl);
@@ -156,7 +159,7 @@ test('saved environment displays its real login check without claiming account o
     {project_id:'project-a',environment_id:'ui-old',role:'tester',status:'VALID',expires_at:'2099-02-31T00:00:00Z'},
   ]) {
     await page.evaluate(async({moduleUrl,saved,project,candidate})=>{
-      window.fetch=async url=>({ok:true,status:200,json:async()=>url.includes('/auth?')?{session:candidate}:url.endsWith('/environment')?saved:{targets:[]}});
+      window.fetch=async url=>({ok:true,status:200,json:async()=>url.includes('/auth?')?{session:candidate}:url.endsWith('/environment?probe=0')?saved:{targets:[]}});
       const module=await import(moduleUrl);
       await module.renderProjectSetup({project:{...project,project_id:'project-a'},showPage:html=>document.querySelector('#host').innerHTML=html,go() {}});
     },{moduleUrl,saved,project,candidate});
@@ -164,7 +167,7 @@ test('saved environment displays its real login check without claiming account o
     assert.doesNotMatch(await page.locator('#setup-auth-status').innerText(),/页面可访问|会话有效/);
   }
   await page.evaluate(async({moduleUrl,saved,project})=>{
-    window.fetch=async url=>{if(url.includes('/auth?'))throw Error('offline');return {ok:true,status:200,json:async()=>url.endsWith('/environment')?saved:{targets:[]}};};
+    window.fetch=async url=>{if(url.includes('/auth?'))throw Error('offline');return {ok:true,status:200,json:async()=>url.endsWith('/environment?probe=0')?saved:{targets:[]}};};
     const module=await import(moduleUrl);
     await module.renderProjectSetup({project:{...project,project_id:'project-a'},showPage:html=>document.querySelector('#host').innerHTML=html,go() {}});
   },{moduleUrl,saved,project});
@@ -187,7 +190,7 @@ test('save conflict preserves dirty draft and retries registered target without 
   let bindingAttempts=0;
   globalThis.fetch=async(path,options={})=>{
     calls.push({path,options});
-    if(!options.method)return {ok:true,status:200,json:async()=>path.endsWith('/environment')?empty:{targets:[]}};
+    if(!options.method)return {ok:true,status:200,json:async()=>path.endsWith('/environment?probe=0')?empty:{targets:[]}};
     if(path.endsWith('/targets'))return {ok:true,status:200,json:async()=>({environment_id:'saved-once'})};
     bindingAttempts++;return bindingAttempts===1?{ok:false,status:409,json:async()=>({error:'PROJECT_ENVIRONMENT_REVISION_CONFLICT'})}:{ok:true,status:200,json:async()=>({})};
   };
@@ -195,7 +198,7 @@ test('save conflict preserves dirty draft and retries registered target without 
     await renderProjectSetup({project:{...project,project_id:'p'},showPage:()=>{},go:value=>navigations.push(value),onDirty:value=>dirty.push(value)});
     listeners.get('input')();assert.equal(bindingStatus.textContent,'有未保存修改');
     await listeners.get('submit')({preventDefault(){}});
-    assert.ok(status.textContent.includes('当前输入保留'));assert.equal(controls.get('base_url').value,'https://test.example.com');
+    assert.match(status.textContent,/其他页面更新/);assert.match(status.innerHTML,/<code>PROJECT_ENVIRONMENT_REVISION_CONFLICT<\/code>/);assert.equal(controls.get('base_url').value,'https://test.example.com');
     assert.equal(controls.get('operator').disabled,false);assert.equal(dirty.at(-1),true);assert.deepEqual(navigations,[]);
     await listeners.get('submit')({preventDefault(){}});
     assert.equal(calls.filter(call=>call.options.method&&call.path.endsWith('/targets')).length,1);
@@ -212,11 +215,9 @@ test('native FormData preserves disabled synthetic scope on no-change save and s
   const page=await browser.newPage();
   page.setDefaultTimeout(7000);
   await page.route('**/*',route=>route.abort());
-  const apiSource=await fs.readFile(new URL('../web-v2/api.js',import.meta.url),'utf8');
-  const apiUrl='data:text/javascript;base64,'+Buffer.from(apiSource).toString('base64');
-  const handoffSource=(await fs.readFile(new URL('../web-v2/frontend-handoffs.js',import.meta.url),'utf8')).replace("'./api.js'",JSON.stringify(apiUrl));
+  const handoffSource=(await fs.readFile(new URL('../web-v2/frontend-handoffs.js',import.meta.url),'utf8')).replace("'./api.js'",JSON.stringify(apiUrl)).replace("'./error-messages.js'",JSON.stringify(errorMessagesUrl));
   const handoffUrl='data:text/javascript;base64,'+Buffer.from(handoffSource).toString('base64');
-  const source=(await fs.readFile(new URL('../web-v2/project-setup.js',import.meta.url),'utf8')).replace("'./api.js'",JSON.stringify(apiUrl)).replace("'./frontend-handoffs.js'",JSON.stringify(handoffUrl));
+  const source=(await fs.readFile(new URL('../web-v2/project-setup.js',import.meta.url),'utf8')).replace("'./api.js'",JSON.stringify(apiUrl)).replace("'./error-messages.js'",JSON.stringify(errorMessagesUrl)).replace("'./frontend-handoffs.js'",JSON.stringify(handoffUrl));
   const moduleUrl='data:text/javascript;base64,'+Buffer.from(source).toString('base64');
   const saved={...environment,backend:{...environment.backend,allowed_path_prefixes:['/api/','/__control/'],namespace:{run_id_prefix:'release-qa'}}};
   const snapshot=structuredClone(saved);
@@ -226,7 +227,7 @@ test('native FormData preserves disabled synthetic scope on no-change save and s
       window.calls=[];window.destinations=[];
       window.fetch=async(path,options={})=>{
         window.calls.push({path,method:options.method||'GET',body:options.body&&JSON.parse(options.body)});
-        const value=options.method?(path.endsWith('/backend/environments')?{environment_id:'api-new'}:{}):path.endsWith('/environment')?env:{targets:[]};
+        const value=options.method?(path.endsWith('/backend/environments')?{environment_id:'api-new'}:{}):path.endsWith('/environment?probe=0')?env:{targets:[]};
         return {ok:true,status:200,json:async()=>value};
       };
       const {renderProjectSetup}=await import(moduleUrl);

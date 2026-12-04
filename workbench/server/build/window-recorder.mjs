@@ -1,3 +1,4 @@
+import { DEFAULT_RECORDER_MAX_BYTES, watchRecordingSize } from './evidence-budget.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
@@ -195,7 +196,7 @@ function normalizeIdentity(identity) {
 export async function startWindowRecording({ page, directory, identity, prepared,
   spawnProcess = spawn, prepare = prepareWindowRecorder, fps = 10, maximumDurationMs = 120000,
   readyTimeoutMs = 10000, watchdogMs = 5000, stopTimeoutMs = 5000, encoderTimeoutMs = 10000,
-  now = () => new Date() } = {}) {
+  maxBytes = DEFAULT_RECORDER_MAX_BYTES, sizeIntervalMs = 1000, now = () => new Date() } = {}) {
   const recordingIdentity = normalizeIdentity(identity);
   if (!directory || !path.isAbsolute(directory) || !Number.isInteger(fps) || fps < 1 || fps > 30 ||
       !Number.isInteger(maximumDurationMs) || maximumDurationMs < 1000 || maximumDurationMs > 3600000)
@@ -206,6 +207,7 @@ export async function startWindowRecording({ page, directory, identity, prepared
   // A dedicated directory belongs to a single run and must never overwrite evidence.
   const reservation = await fs.open(metadataPath, 'wx').catch(() => { throw Error('WINDOW_RECORDING_OUTPUT_EXISTS'); });
   await reservation.close();
+  let stopSizeWatch, truncated = false;
   let helper, encoder, stopPromise, readyTimer, watchdog, lifetimeTimer;
   let lastProgress = Date.now(), native = {}, terminal = false, ready = false, stopping = false;
   let failure = null, nativeReason = null, eventBuffer = '', startedAt = null, windowLayout = null;
@@ -226,6 +228,7 @@ export async function startWindowRecording({ page, directory, identity, prepared
   const stop = () => {
     if (stopPromise) return stopPromise;
     stopping = true;
+    stopSizeWatch?.();
     stopRequestedAt = now().toISOString();
     stopPromise = (async () => {
       clearTimeout(readyTimer); clearInterval(watchdog); clearTimeout(lifetimeTimer);
@@ -249,12 +252,14 @@ export async function startWindowRecording({ page, directory, identity, prepared
       const frameCount = Number.isSafeInteger(native.frame_count) ? native.frame_count : 0;
       let videoStat = null;
       try { videoStat = await fs.stat(videoPath); } catch {}
+      truncated ||= videoStat?.size >= maxBytes;
       if (!frameCount || !videoStat?.isFile() || videoStat.size === 0) failure ||= 'WINDOW_RECORDING_EMPTY';
       const endedAt = native.ended_at || now().toISOString();
       const metadata = {
         schema: 'workbench/browser-window-recording-v1', identity: recordingIdentity,
-        status: failure ? (frameCount ? 'INCOMPLETE' : 'UNAVAILABLE') : 'COMPLETE',
-        reason: failure, capture_method: 'PrintWindow', capture_scope: 'owned_browser_window',
+        status: failure || truncated ? (frameCount ? 'INCOMPLETE' : 'UNAVAILABLE') : 'COMPLETE',
+        ...(truncated && { truncated: true, truncate_reason: 'RECORDING_SIZE_LIMIT' }),
+        reason: failure || (truncated ? 'RECORDING_SIZE_LIMIT' : null), capture_method: 'PrintWindow', capture_scope: 'owned_browser_window',
         includes_browser_chrome: true, captures_desktop: false, audio: false,
         requested_at: requestedAt, started_at: native.started_at || startedAt,
         ended_at: endedAt, fps, frame_count: frameCount,
@@ -350,6 +355,9 @@ export async function startWindowRecording({ page, directory, identity, prepared
       fail('WINDOW_RECORDING_LIMIT'); void stop().catch(() => {});
     }, maximumDurationMs + readyTimeoutMs);
     await readiness;
+    const stopEarly = () => { stop().catch(error => { failure ||= error.code || 'WINDOW_STOP_FAILED'; }); };
+    stopSizeWatch = watchRecordingSize(videoPath, maxBytes, () => { truncated = true; stopEarly(); },
+      () => { fail('WINDOW_RECORDING_STAT_FAILED'); stopEarly(); }, sizeIntervalMs);
     return { stop };
   } catch (error) {
     fail(error.message);

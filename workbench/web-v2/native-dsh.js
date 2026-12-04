@@ -1,3 +1,4 @@
+import { describeError, errorCode, isErrorCode, renderErrorBox } from './error-messages.js';
 import { testBlockersHtml } from './test-blockers.js';
 import { caseAccountPlan, selectedAccountPlan } from './test-accounts.js';
 import { projectCaseSelection } from './case-selection.js';
@@ -7,6 +8,8 @@ import { esc } from './workflow.js';
 const activeStates = new Set(['QUEUED', 'PREPARING', 'RUNNING', 'STOPPING', 'STOP_UNCONFIRMED']);
 const labels = { INCOMPLETE: '未完成 · 人工未确认', QUEUED: '待开始', PREPARING: '准备中', RUNNING: '执行中', STOPPING: '正在停止', STOP_UNCONFIRMED: '停止尚未确认', COMPLETED: '任务结束', PARTIAL: '部分完成', FINISHED: '任务结束', PASSED: '通过', FAILED: '失败', BLOCKED: '阻塞', CANCELLED: '已取消', INTERRUPTED: '服务中断', NOT_RUN: '未运行', ERROR: '执行异常', TIMED_OUT: '达到时间上限' };
 const errors = {
+  NATIVE_DSH_NO_PROGRESS_TIMEOUT: '原生 DSH 长时间没有执行进展，已停止本次任务。',
+  NATIVE_DSH_TASK_DEADLINE_EXCEEDED: '整个任务已达到总时限，已停止并保留已有结果。',
   NATIVE_DSH_UNAVAILABLE: '原生 dsh 运行环境尚未就绪，请检查工作台运行配置。',
   NATIVE_DSH_RUNTIME_UNAVAILABLE: '原生 dsh 运行环境尚未就绪，请检查工作台运行配置。',
   NATIVE_DSH_ACCOUNT_IDENTITIES_OVERLAP: '同一用例要求两种身份，请分别核对各自账号。',
@@ -32,9 +35,11 @@ const errors = {
   WORKBENCH_UNREACHABLE: '暂时无法连接工作台。已提交的任务不会因本页重试而重复创建。',
 };
 const post = value => ({ method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(value) });
-const errorMessage = error => errors[error?.code || error?.message] || error?.message || String(error || '未知错误');
+const errorMessage = error => errors[errorCode(error)] || describeError(error);
 const duration = value => { const seconds = Math.max(0, Math.floor(Number(value || 0) / 1000)); return `${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒`; };
 const statusLabel = value => labels[value] || value || '未运行';
+const taskStage = (task, fallback) => isErrorCode(task.stage)
+  ? describeError(task.stage, { disk_budget: task.disk_budget }) : task.stage || fallback;
 const countsForCase = run => run.purpose === 'case' && run.counts_for_case === true;
 const elapsed = task => task?.elapsed_ms ?? (activeStates.has(task?.status) && Number.isFinite(Date.parse(task.created_at)) ? Date.now() - Date.parse(task.created_at) : 0);
 const eventLabels = { 'turn/start': '开始处理', 'turn/end': '本轮处理结束', 'tool/call': '工具动作', 'tool/result': '工具结果', progress: '过程说明', 'approval/asked': '等待权限', 'approval/decided': '权限已处理' };
@@ -102,15 +107,15 @@ export function nativeDshRevisionCount(task) {
 }
 
 export function nativeDshProcessHtml(task, { historyOpen = false } = {}) {
-  if(task.kind==='FROZEN_SCRIPT_RERUN')return `<h3>执行过程</h3><p role="status"><strong>当前阶段：</strong>${esc(task.stage || statusLabel(task.status))}</p><p>本次仅执行冻结脚本，模型调用 ${task.model_calls===0?'0':'未登记'}；不生成、修订脚本，也不产生 DSH 工具过程。</p>`;
+  if(task.kind==='FROZEN_SCRIPT_RERUN')return `<h3>执行过程</h3><p role="status"><strong>当前阶段：</strong>${esc(taskStage(task, statusLabel(task.status)))}</p><p>本次仅执行冻结脚本，模型调用 ${task.model_calls===0?'0':'未登记'}；不生成、修订脚本，也不产生 DSH 工具过程。</p>`;
   const events = nativeDshPublicEvents(task), recent = events.slice(-20), earlier = events.slice(0, -20);
   const toolErrors = task.runtime?.tool_exit_code_tracking !== true || events.some(event => event.type === 'tool/result' && typeof event.is_error !== 'boolean')
     ? '工具错误：旧记录未完整采集' : `工具错误 ${events.filter(event => event.type === 'tool/result' && event.is_error).length} 次`;
   const approvals = (Array.isArray(task.pending_approvals) ? task.pending_approvals : []).map(item => ({
     id: publicText(item.id || item.approval_id), tool_name: publicText(item.tool_name), purpose: publicText(item.purpose),
   }));
-  const rows = values => values.map(event => `<li class="${event.is_error ? 'notice danger' : event.type === 'approval/asked' ? 'notice warning' : ''}"><p><time datetime="${esc(event.at)}">${esc(eventTime(event.at))}</time> · <strong>${esc(event.is_error ? '工具错误' : eventLabels[event.type])}</strong>${event.tool_name ? ` · ${esc(event.tool_name)}` : ''}</p>${event.summary ? `<p class="preserve-text">${esc(event.summary)}</p>` : ''}</li>`).join('');
-  return `<h3>执行过程</h3><p role="status"><strong>当前阶段：</strong>${esc(task.stage || (activeStates.has(task.status) ? '等待运行进度' : statusLabel(task.status)))}</p>
+  const rows = values => values.map(event => `<li class="${event.is_error ? 'notice danger' : event.type === 'approval/asked' ? 'notice warning' : ''}"><p><time datetime="${esc(event.at)}">${esc(eventTime(event.at))}</time> · <strong>${esc(event.is_error ? '工具错误' : eventLabels[event.type])}</strong>${event.tool_name ? ` · ${esc(event.tool_name)}` : ''}</p>${event.summary ? `<p class="preserve-text">${esc(event.is_error || isErrorCode(event.summary) ? describeError(event.summary) : event.summary)}</p>` : ''}</li>`).join('');
+  return `<h3>执行过程</h3><p role="status"><strong>当前阶段：</strong>${esc(taskStage(task, activeStates.has(task.status) ? '等待运行进度' : statusLabel(task.status)))}</p>
     ${approvals.length ? `<aside class="notice warning" role="status"><strong>等待权限操作（${approvals.length} 项）</strong>${approvals.map(item => `<p>${esc(item.tool_name || '工具操作')} · ${esc(item.purpose || '需要你确认后继续')}</p>`).join('')}<p>请在原生 dsh 窗口处理权限请求。已有记录会继续保留。</p></aside>` : ''}
     <p class="muted">工具动作 ${events.filter(event => event.type === 'tool/call').length} 次 · ${toolErrors} · 脚本修订后自测 ${nativeDshRevisionCount(task)} 次</p>
     ${recent.length ? `<ol aria-label="最近执行过程">${rows(recent)}</ol>` : '<p class="muted">尚未收到过程记录。</p>'}
@@ -193,7 +198,7 @@ export function nativeDshPreflightHtml(preflight) {
   const head = `<p class="muted">前置预检：<strong>${esc(PREFLIGHT_LABEL[preflight.status] || preflight.status)}</strong> · 此处检查环境和页面，测试数据是否满足用例前置条件须另行核对。</p>`;
   const blocks = [];
   if (rows.length) blocks.push(`<ul>${rows.join('')}</ul>`);
-  if (issues.length) blocks.push(`<p class="notice danger">需处理：${esc(issues.map(i => i.detail || i.code).join('；'))}</p>`);
+  if (issues.length) blocks.push(`<p class="notice danger">需处理：${esc(issues.map(i => describeError(i.detail || i.code)).join('；'))}</p>`);
   if (warnings.length) blocks.push(`<details data-native-preflight-warnings><summary>提示项（${warnings.length}）</summary><ul>${warnings.map(w => `<li><code>${esc(w.code)}</code> ${esc(w.detail ?? '')}</li>`).join('')}</ul></details>`);
   return `${head}${blocks.join('')}`;
 }
@@ -282,7 +287,7 @@ export function nativeDshTranscriptHtml(transcript) {
   const integrity = transcript.integrity || {};
   const truncated = integrity.truncated === true;
   const head = `<p class="muted">会话 <code>${esc(transcript.session_id || '未知')}</code> · 共 ${turns.length} 条可展示记录 · 读取 ${esc(integrity.framesDecoded ?? 0)}/${esc(integrity.frames ?? 0)} 帧` +
-    `${truncated ? ` · <strong>日志未完整解出（${esc(integrity.reason || '未知原因')}），以下内容可能不完整</strong>` : ''}</p>`;
+    `${truncated ? ` · <strong>日志未完整解出（${esc(integrity.reason ? describeError(integrity.reason) : '未知原因')}），以下内容可能不完整</strong>` : ''}</p>`;
   if (!turns.length) return `${head}<p class="muted">该会话没有可展示的对话记录。</p>`;
   const rows = turns.map(turn => {
     const label = TRANSCRIPT_LABEL[turn.role] || turn.type;
@@ -313,12 +318,13 @@ export function nativeDshTranscriptHtml(transcript) {
     `<p class="muted">dsh 回复默认展开；编排输入、工具调用与回合事件按原顺序收在技术记录中。</p><div class="native-transcript-history-body" tabindex="0" role="region" aria-label="DSH 会话记录">${historyRows.join('')}</div></details>`;
 }
 
-function errorHtml(error) {
+function errorHtml(error, context) {
   if (!error) return '';
   const text = String(typeof error === 'string' ? error : error.message || error.code || JSON.stringify(error))
     .replace(/\u001b\][\s\S]*?(?:\u0007|\u001b\\)/g, '').replace(/(?:\u001b\[|\u009b)[0-?]*[ -/]*[@-~]/g, '').replace(/\u001b[@-_]/g, '').trim();
+  const code = errorCode(error);
   const summary = text.split(/\r?\n/).find(line => line.trim())?.trim() || '未知错误';
-  return `<p class="notice danger">${esc(errors[summary] || summary)}</p><details data-native-error-detail><summary>完整错误</summary><pre class="preserve-text">${esc(text)}</pre></details>`;
+  return `<p class="notice danger">${esc(errors[summary] || describeError(code || summary, context))}</p><details data-native-error-detail><summary>完整错误</summary><pre class="preserve-text">${esc(code && !text.includes(code) ? code + '\n' + text : text)}</pre></details>`;
 }
 
 export function nativeDshDiagnosticsHtml(task, projectId, { compact = false } = {}) {
@@ -332,11 +338,14 @@ export function nativeDshDiagnosticsHtml(task, projectId, { compact = false } = 
       update_phase: ['LOAD', 'CHANGE', 'SAVE', 'CLONE'].includes(item.update_phase) ? item.update_phase : null,
       code: token(item.code) || token(item.summary), summary: item.summary.slice(0, 1200),
     }));
-  if (!entries.length) return '';
   const latest = entries.at(-1);
-  if (compact) return `<span data-native-diagnostic-summary>故障阶段：${esc(latest.phase)} · ${esc(latest.code || '错误码未登记')} · ${esc(latest.summary)}</span>`;
+  if (compact && (task.error || latest)) {
+    const cause = task.error || latest.code || latest.phase;
+    return `<span data-native-diagnostic-summary>${esc(describeError(cause, { disk_budget: task.disk_budget }))}</span>`;
+  }
+  if (!latest) return '';
   const detail = item => `<p>阶段：<code>${esc(item.phase)}</code>${item.update_phase ? ` · 更新环节：<code>${esc(item.update_phase)}</code>` : ''} · 错误码：<code>${esc(item.code || '未登记')}</code></p><p class="preserve-text">${esc(item.summary)}</p>${item.at ? `<p class="muted"><time datetime="${esc(item.at)}">${esc(formatTimestamp(item.at))}</time></p>` : ''}`;
-  return `<aside class="notice danger" data-native-task-diagnostics><strong>任务故障诊断</strong>${detail(latest)}${entries.length > 1 ? `<details><summary>更早诊断（${entries.length - 1} 条）</summary>${entries.slice(0, -1).reverse().map(detail).join('')}</details>` : ''}</aside>`;
+  return `<aside class="notice danger" data-native-task-diagnostics><strong>任务故障诊断</strong>${detail(latest)}${entries.length > 1 ? `<h4>更早诊断（${entries.length - 1} 条）</h4>${entries.slice(0, -1).reverse().map(detail).join('')}` : ''}</aside>`;
 }
 
 function artifactsHtml(projectId, taskId, artifacts = [], scriptSha256) {
@@ -402,16 +411,16 @@ export function nativeDshTaskHtml(task, projectId, { open = false } = {}) {
     ${registrationOnly ? '<p class="notice">仅登记已有脚本，未运行不计通过。独立登记会话只使用现有源包副本；登记仍会调用外部模型核对稿件。本次没有执行证据，已有运行结果保留。</p>' : ''}
     ${!registrationOnly ? `<p>执行方式：${task.execution_mode === 'BACKGROUND' ? '后台 · 页面录像' : '前台 · 整窗录像'}</p>` : ''}
     ${task.batch_progress ? `<p role="status"><strong>自动分批进度：第 ${esc(task.batch_progress.current)} / ${esc(task.batch_progress.total)} 批</strong> · 总计 ${esc(task.batch_progress.submitted_cases)} 条 · 完成后自动结束</p>` : ''}
-    ${!registrationOnly ? `<p role="status">用例处理进度：${handled}/${(task.items || []).length} 条 · ${esc(task.stage || statusLabel(task.status))}</p>` : ''}
+    ${!registrationOnly ? `<p role="status">用例处理进度：${handled}/${(task.items || []).length} 条 · ${esc(taskStage(task, statusLabel(task.status)))}</p>` : ''}
     <p><strong>结果摘要：</strong>${esc(nativeDshResultSummary(task))}</p><p class="muted">按本任务所选用例的最新非诊断执行记录汇总；未归类或不能确认计入结果的较新记录标为“未核验/结果待核实”，不回退采用较早结果。记录状态与证据状态分别展示。</p>
-    ${errorHtml(task.error)}${nativeDshDiagnosticsHtml(task, projectId)}
+    ${errorHtml(task.error, { disk_budget: task.disk_budget })}${nativeDshDiagnosticsHtml(task, projectId)}
     ${typeof task.revision_notes === 'string' && task.revision_notes ? `<details data-native-revision-notes><summary>本批修订说明（提交时记录）</summary><pre class="preserve-text">${esc(task.revision_notes)}</pre></details>` : ''}
     ${task.preflight ? `<details data-native-preflight><summary>前置预检（不阻塞执行）</summary>${nativeDshPreflightHtml(task.preflight)}</details>` : ''}
     ${task.status === 'STOP_UNCONFIRMED' ? '<p class="notice warning">尚未确认运行进程已停止，暂不能启动新任务或重启工作台。已有结果与证据仍可查看。</p>' : ''}
     ${active ? `<button type="button" class="button" data-native-stop="${id}" ${['STOPPING', 'STOP_UNCONFIRMED'].includes(task.status) ? 'disabled' : ''}>${task.status === 'STOP_UNCONFIRMED' ? '等待停止确认' : task.status === 'STOPPING' ? '正在停止…' : '停止本批'}</button>` : ''}
     <section data-native-process="${id}">${nativeDshProcessHtml(task)}</section>
     <p class="muted">${(task.items || []).map(item => `${esc(item.external_id || item.case_id)}：${esc(statusLabel(item.status))}`).join(' · ')}</p>
-    ${(task.drafts || []).filter(draft => draft.schema === 'workbench/native-dsh-draft-v1' && draft.project_id === projectId && draft.task_id === task.id).map(draft => `<details data-native-draft="${esc(draft.id)}"><summary>${esc(draft.external_id)} · ${draft.draft_status === 'BLOCKED_PRECONDITION' ? '前置阻塞 · 未执行' : '稿件已登记 · 未执行'}</summary><p>仅保存稿件；未执行、不计通过，没有执行证据，人工首审未登记。</p>${draft.blocker ? `<p class="notice warning">DSH 报告（未独立核验）：${esc(draft.blocker.code)} · ${esc(draft.blocker.summary)}</p>` : ''}<p>脚本 SHA-256：<code>${esc(draft.script_sha256)}</code></p><p>文件包 SHA-256：<code>${esc(draft.bundle_sha256)}</code></p>${artifactsHtml(projectId, task.id, draft.artifacts, draft.script_sha256)}</details>`).join('')}
+    ${(task.drafts || []).filter(draft => draft.schema === 'workbench/native-dsh-draft-v1' && draft.project_id === projectId && draft.task_id === task.id).map(draft => `<details data-native-draft="${esc(draft.id)}"><summary>${esc(draft.external_id)} · ${draft.draft_status === 'BLOCKED_PRECONDITION' ? '前置阻塞 · 未执行' : '稿件已登记 · 未执行'}</summary><p>仅保存稿件；未执行、不计通过，没有执行证据，人工首审未登记。</p>${draft.blocker ? `<p class="notice warning">DSH 报告（未独立核验）：${esc(describeError(draft.blocker.summary || draft.blocker.code))}</p>` : ''}<p>脚本 SHA-256：<code>${esc(draft.script_sha256)}</code></p><p>文件包 SHA-256：<code>${esc(draft.bundle_sha256)}</code></p>${artifactsHtml(projectId, task.id, draft.artifacts, draft.script_sha256)}</details>`).join('')}
     ${runs.length ? runs.map(run => runHtml(run, task, projectId)).join('') : '<p class="muted">尚未收到程序执行记录。</p>'}
     ${task.artifacts?.length ? `<div>任务文件：${artifactsHtml(projectId, task.id, task.artifacts)}</div>` : ''}
     ${(task.completion_receipts || []).length ? `<details><summary>收尾与证据保存记录</summary>${task.completion_receipts.map(receipt=>`<p>第 ${esc(receipt.batch_number)} 批 · 已保存 ${esc(formatTimestamp(receipt.finished_at))}${receipt.artifact ? ` · <a href="${nativeDshArtifactUrl(projectId,task.id,receipt.artifact.id)}" target="_blank" rel="noreferrer">本批定位经验</a>` : ''}</p>`).join('')}</details>` : ''}
@@ -420,20 +429,21 @@ export function nativeDshTaskHtml(task, projectId, { open = false } = {}) {
   </div></details>`;
 }
 
-export async function renderNativeDsh({ project, query = new URLSearchParams(), showPage, isCurrent = () => true }) {
+export async function renderNativeDsh({ project, signal, query = new URLSearchParams(), showPage, isCurrent = () => true }) {
   const projectId = project.project_id, base = `#/projects/${encodeURIComponent(projectId)}`, endpoint = `/api/case-library/projects/${encodeURIComponent(projectId)}`;
   const items = nativeDshCaseItems(project), selected = projectCaseSelection(project.project_id, project.cases, query);
   let disposed = false, timer, refreshing = false, refreshAgain = false, sending = false, data = null, environment = null, authSession = null, preparationState = 'loading', requestIdentity = null, ambiguousIdentity = null, confirmedIdentity = null, historyFingerprint = '', stateRevision = 0;
-  const controllers = new Set(), live = () => !disposed && isCurrent();
+  const controllers = new Set(), live = () => !disposed && !signal?.aborted && isCurrent();
   const dispose = () => { disposed = true; clearTimeout(timer); for (const controller of controllers) controller.abort(); controllers.clear(); };
   const request = async (url, options = {}) => {
+    if (!['GET','HEAD'].includes((options.method || 'GET').toUpperCase())) return api(url, { ...options, signal: AbortSignal.timeout(20000) });
     const controller = new AbortController(); controllers.add(controller);
-    try { return await api(url, { ...options, signal: AbortSignal.any([controller.signal, AbortSignal.timeout(20000)]) }); }
+    try { return await api(url, { ...options, signal: AbortSignal.any([controller.signal, signal, AbortSignal.timeout(20000)].filter(Boolean)) }); }
     finally { controllers.delete(controller); }
   };
   showPage(`<div class="page-heading native-launch-heading"><div><h1>开始前端测试</h1><p>选择用例并确认执行方式，再开始生成脚本和自测。本入口与普通脚本生成分别检查服务条件；下方准备状态仅反映本入口的当前检查，实际启动时仍需校验。</p></div><div class="actions"><a class="button" data-nav href="${base}">返回工作台</a><a class="button" data-nav href="${base}/batches">测试记录</a></div></div>
     <section id="native-current" aria-label="当前测试进度" aria-live="polite"></section>
-    <section class="panel native-test-toolbar" aria-label="测试准备状态"><div class="panel-body"><div class="native-readiness"><div><span>准备状态</span><p id="native-ready" role="status">正在检查测试准备…</p></div><div class="actions"><button class="button small" id="native-refresh" type="button">重新检查</button><a class="button small" data-nav href="${base}/auth">环境与登录</a></div></div><div class="actions native-login-actions"><button class="button" id="native-login-open" hidden>打开登录窗口</button><button class="button" id="native-login-check" hidden>我已登录，检查状态</button></div><p id="native-auth-detail" class="muted" role="status" aria-live="polite" hidden></p><p id="native-error" role="alert"></p></div></section>
+    <section class="panel native-test-toolbar" aria-label="测试准备状态"><div class="panel-body"><div class="native-readiness"><div><span>准备状态</span><p id="native-ready" role="status">正在检查测试准备…</p></div><div class="actions"><button class="button small" id="native-refresh" type="button">重新检查</button><a class="button small" data-nav href="${base}/auth">环境与登录</a></div></div><div class="actions native-login-actions"><button class="button" id="native-login-open" hidden>打开登录窗口</button><button class="button" id="native-login-check" hidden>我已登录，检查状态</button></div><p id="native-auth-detail" class="muted" role="status" aria-live="polite" hidden></p><div id="native-error" role="alert"></div></div></section>
     <p id="native-fresh-notice" class="notice warning" hidden></p>
     <section class="panel" id="native-account-panel" hidden aria-label="用例需要的账号"><div class="panel-header"><h2>用例需要的账号</h2></div><div class="panel-body"><p>根据所选用例中的登录和切换步骤准备。请在各账号的专用窗口登录，核对账号和租户后确认。</p><div id="native-account-list"></div><p id="native-account-notice" role="status"></p></div></section>
     <section class="panel native-launch-panel"><div class="panel-body">
@@ -541,7 +551,9 @@ export async function renderNativeDsh({ project, query = new URLSearchParams(), 
     const namedReady = !pendingAccounts.length;
     const loginReady = !needsLogin || (namedReady && (!fallbackLogin || authSessionValid(authSession)) && (selected.size > 0 || authSessionValid(authSession)));
     paintAccounts(slots, slots.length > 0);
-    const ready = preparationState === 'ready' && data?.available === true && loginReady && (registrationOnly || Boolean(environment?.ui_environment_id || environment?.ui?.id));
+    const targetAvailable = (environment?.ui_environment_id || environment?.ui?.id) &&
+      (environment?.ui?.ready !== false || environment.ui.readiness_deferred);
+    const ready = preparationState === 'ready' && data?.available === true && loginReady && (registrationOnly || targetAvailable);
     const identity=reviewIdentity(),confirmation=node('#native-submit-confirm');
     if(confirmedIdentity!==null&&confirmedIdentity!==identity){
       confirmedIdentity=null;
@@ -579,7 +591,7 @@ export async function renderNativeDsh({ project, query = new URLSearchParams(), 
     node('#native-selection-count').textContent = `符合条件 ${items.length} 条 · 本次所选 ${selected.size} 条`;
     node('#native-start-summary').textContent = busy() ? '已有任务正在执行' : selected.size ? `本次所选 ${selected.size} 条用例` : '请先选择要测试的用例';
     node('#native-start-note').textContent = registrationOnly ? `仅登记现有稿件；不登录、不访问测试目标，不执行、不计通过。登记仍${modelCostNotice}` : `开始后${modelCostNotice}随后生成或修订脚本，并访问已配置的测试环境执行自测。`;
-    node('#native-ready').textContent = preparationState === 'loading' ? '正在读取环境并检查执行器，请稍候。' : preparationState === 'failed' ? '环境或执行器状态读取失败，请重新检查。' : needsLogin && !loginReady ? (slots.length && !namedReady ? '所选用例有账号待准备，请在下方逐个登录并确认。' : '需要先完成本项目登录，登录后再检查状态。') : !ready ? '环境或执行器尚未就绪，请重新检查。' : busy() ? '测试正在执行，进度显示在下方。' : registrationScopeInvalid ? `仅登记模式需选择 1 条用例，当前已选 ${selected.size} 条；请调整选择。` : unavailable ? `${registrationOnly?'执行器':'环境和执行器'}已就绪，但所选 ${selected.size} 条中有 ${unavailable} 条不符合条件，暂不能提交。请返回用例库核对，或重新选择。` : !selected.size ? `环境和执行器已就绪：候选 ${items.length} 条用例，当前勾选 0 条；请先选择本次测试范围。` : `准备就绪：候选 ${items.length} 条用例，当前勾选 ${selected.size} 条，本次仅处理勾选用例。`;
+    node('#native-ready').textContent = preparationState === 'loading' ? '正在读取环境并检查执行器，请稍候。' : preparationState === 'failed' ? '环境或执行器状态读取失败，请重新检查。' : needsLogin && !loginReady ? (slots.length && !namedReady ? '所选用例有账号待准备，请在下方逐个登录并确认。' : '需要先完成本项目登录，登录后再检查状态。') : !ready ? '环境或执行器尚未就绪，请重新检查。' : busy() ? '测试正在执行，进度显示在下方。' : !registrationOnly && environment?.ui?.readiness_deferred ? '配置已保存 · 未探测（点击重新检查或运行时自动核验）' : registrationScopeInvalid ? `仅登记模式需选择 1 条用例，当前已选 ${selected.size} 条；请调整选择。` : unavailable ? `${registrationOnly?'执行器':'环境和执行器'}已就绪，但所选 ${selected.size} 条中有 ${unavailable} 条不符合条件，暂不能提交。请返回用例库核对，或重新选择。` : !selected.size ? `环境和执行器已就绪：候选 ${items.length} 条用例，当前勾选 0 条；请先选择本次测试范围。` : `准备就绪：候选 ${items.length} 条用例，当前勾选 ${selected.size} 条，本次仅处理勾选用例。`;
     const accountBlocked = preparationState==='ready' && !busy() && pendingAccounts.length>0;
     const blocker = node('#native-start-blocker');
     blocker.hidden = sending || !node('#native-start').disabled;
@@ -629,7 +641,7 @@ export async function renderNativeDsh({ project, query = new URLSearchParams(), 
     document.querySelectorAll('[data-native-stop]').forEach(button => { button.onclick = async () => {
       if (button.disabled || !live()) return; button.disabled = true; button.textContent = '正在停止…'; stateRevision++;
       try { const task = await request(`${endpoint}/native-dsh/tasks/${encodeURIComponent(button.dataset.nativeStop)}/stop`, post({})); if (!live()) return; data.tasks = data.tasks.map(item => item.id === task.id ? task : item); if (!activeStates.has(task.status) && data.active_task_id === task.id) data.active_task_id = null; renderHistory(); update(); await refresh(); }
-      catch (error) { if (live()) { node('#native-error').textContent = errorMessage(error); button.disabled = false; button.textContent = '停止本批'; } }
+      catch (error) { if (live()) { renderErrorBox(node('#native-error'), error, { message: errorMessage(error) }); button.disabled = false; button.textContent = '停止本批'; } }
     }; });
     updateProcess();
   };
@@ -637,9 +649,9 @@ export async function renderNativeDsh({ project, query = new URLSearchParams(), 
     if (!live()) return;
     if (refreshing) { if(withEnvironment){refreshAgain=true;stateRevision++;preparationState='loading';authSession=null;data=null;update();} return; }
     refreshing = true; clearTimeout(timer); const revision = stateRevision;
-    if(withEnvironment){preparationState='loading';authSession=null;data=null;update();}
+    if(withEnvironment || !environment){preparationState='loading';authSession=null;data=null;update();}
     try {
-      const [next, env] = await Promise.all([request(`${endpoint}/native-dsh`), withEnvironment || !environment ? request(`${endpoint}/environment`) : Promise.resolve(environment)]);
+      const [next, env] = await Promise.all([request(`${endpoint}/native-dsh`), withEnvironment || !environment ? request(`${endpoint}/environment?${withEnvironment ? 'refresh=1' : 'probe=0'}`) : Promise.resolve(environment)]);
       let session=null, sessions=[], authError=null;
       if(env?.ui?.auth_required&&env.ui_environment_id){
         try { const auth=await request(`${endpoint}/auth?environment_id=${encodeURIComponent(env.ui_environment_id)}&role=${encodeURIComponent(env.ui.auth_role || '')}`); session=auth.session || null; sessions=auth.accounts || []; }
@@ -648,8 +660,8 @@ export async function renderNativeDsh({ project, query = new URLSearchParams(), 
       if (!live() || revision !== stateRevision) return;
       if (environment && environment.ui_environment_id !== env?.ui_environment_id) bindings.clear();
       accountSessions = sessions; data = next; environment = env; authSession = sessionForEnvironment(session,env); preparationState='ready';update(); renderHistory();
-      if(authError)node('#native-error').textContent=`登录状态未取得：${errorMessage(authError)}；旧状态不再作为有效结论。`;
-    } catch (error) { if (live() && revision === stateRevision) { preparationState='failed';data=null;authSession=null;update();node('#native-error').textContent = errorMessage(error); } }
+      if(authError)renderErrorBox(node('#native-error'), authError, { prefix: '登录状态未取得：' });
+    } catch (error) { if (live() && revision === stateRevision) { preparationState='failed';data=null;authSession=null;update();renderErrorBox(node('#native-error'), error, { message: errorMessage(error) }); } }
     finally { refreshing = false; if(live()&&refreshAgain){refreshAgain=false;void refresh({withEnvironment:true});}else if (live() && busy()) timer = setTimeout(() => void refresh(), 2500); }
   };
   document.querySelectorAll('[data-native-case]').forEach(input => { input.onchange = () => { input.checked ? selected.add(input.dataset.nativeCase) : selected.delete(input.dataset.nativeCase); update(); }; });
@@ -688,7 +700,7 @@ export async function renderNativeDsh({ project, query = new URLSearchParams(), 
     const button = node(selector); if (button.disabled || sending || busy()) return;
     const captured=JSON.stringify(environment);button.disabled = true;
     try { const result=await request(`${endpoint}/auth/${operation}`, post({ environment_id: environment.ui_environment_id, role: environment.ui.auth_role, ...(operation === 'check' ? { confirm_login: true } : {}) }));if(!live()||captured!==JSON.stringify(environment))return;authSession=sessionForEnvironment(result?.session || result,environment);await refresh({withEnvironment:true}); }
-    catch (error) { if(live())node('#native-error').textContent = errorMessage(error); }
+    catch (error) { if(live())renderErrorBox(node('#native-error'), error, { message: errorMessage(error) }); }
     finally { if (live()) button.disabled = false; }
   };
   /**
@@ -720,10 +732,10 @@ export async function renderNativeDsh({ project, query = new URLSearchParams(), 
       target.location.replace(url);
     } catch (error) {
       if (target) { try { target.close(); } catch { /* 关闭失败无需处理 */ } }
-      const code = error?.code || error?.message || 'OPEN_FAILED';
-      node('#native-error').textContent = code === 'POPUP_BLOCKED'
+      const code = errorCode(error);
+      renderErrorBox(node('#native-error'), error, { message: code === 'POPUP_BLOCKED'
         ? '浏览器拦截了新窗口。请允许本站弹出窗口后重试。'
-        : `打开会话失败（${code}）。若持续失败，请重新读取状态后再试。`;
+        : describeError(error) });
     } finally {
       if (live()) { button.disabled = false; button.textContent = previous; }
     }
@@ -768,7 +780,7 @@ export async function renderNativeDsh({ project, query = new URLSearchParams(), 
       }
       if (requestIdentity?.identity !== identity) requestIdentity = { identity, requestId: `native-${crypto.randomUUID()}` };
       input.request_id = requestIdentity.requestId;
-    } catch (error) { node('#native-error').textContent = errorMessage(error); return; }
+    } catch (error) { renderErrorBox(node('#native-error'), error, { message: errorMessage(error) }); return; }
     sending = true; stateRevision++; node('#native-error').textContent = ''; update();
     try {
       const task = await request(`${endpoint}/native-dsh/tasks`, post(input));
@@ -778,11 +790,11 @@ export async function renderNativeDsh({ project, query = new URLSearchParams(), 
       confirmedIdentity=null;node('#native-submit-confirm').checked=false;node('#native-revision-notes').value = ''; renderHistory(); await refresh();
     } catch (error) { if (live()) {
       if(!ambiguousIdentity&&(!Number.isInteger(error?.status)||error.status===0||error.status>=500))ambiguousIdentity=requestIdentity?.identity || null;
-      node('#native-error').textContent = ambiguousIdentity?'提交结果尚未确认，可能已创建任务。请保留当前范围与设置并重试，系统会使用原请求编号。':errorMessage(error);
+      renderErrorBox(node('#native-error'), error, { message: ambiguousIdentity?'提交结果尚未确认，可能已创建任务。请保留当前范围与设置并重试，系统会使用原请求编号。':errorMessage(error) });
     } }
     finally { sending = false; update(); }
   };
   node('#native-start-all').onclick = async () => { if (node('#native-start-all').disabled) return; selected.clear(); for (const item of items) selected.add(item.case_id); update(); await node('#native-start').onclick(); };
-  await refresh({ withEnvironment: true });
+  await refresh();
   return dispose;
 }

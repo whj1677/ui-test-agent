@@ -1,3 +1,4 @@
+import { describeError, errorCode, renderErrorBox } from './error-messages.js';
 import { esc, bindModalFocus } from './workflow.js';
 
 const post = body => ({ method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
@@ -17,7 +18,7 @@ const authorizationErrors = {
 
 export function targetCatalogMarkup(environments = []) {
   const source = { PROJECT_UI_REGISTRATION: '项目内登记', STARTUP_CONFIGURATION: '启动配置接入', LOCAL_AUTO_PREPARATION: '本机自动准备' };
-  const status = env => env.status_label || (env.ready ? env.auth_required ? '目标配置就绪，登录状态另查' : '准备就绪' : ({ GENERATION_TARGET_UNREACHABLE: '目标暂时无法访问，请检查被测系统是否已启动', AUTH_SESSION_REQUIRED: '请先完成人工登录', PROJECT_TARGET_CONFIGURATION_CHANGED: '配置已变化，请重新核对登记信息' })[env.reason] || '当前不可用，请查看配置诊断');
+  const status = env => env.status_label || (env.readiness_deferred ? '配置已保存 · 未探测（点击重新检查或运行时自动核验）' : env.ready ? env.auth_required ? '目标配置就绪，登录状态另查' : '准备就绪' : ({ GENERATION_TARGET_UNREACHABLE: '目标暂时无法访问，请检查被测系统是否已启动', AUTH_SESSION_REQUIRED: '请先完成人工登录', PROJECT_TARGET_CONFIGURATION_CHANGED: '配置已变化，请重新核对登记信息' })[env.reason] || '当前不可用，请查看配置诊断');
   return `<section class="panel settings-card"><div class="panel-header"><h2>本项目可见的被测系统配置</h2></div><div class="panel-body">
     <p>这里保存测试脚本访问的网站或接口地址、允许范围与登录要求；登记配置不会部署服务器。项目管理资料、用例和报告；被测系统配置决定向哪里测试。重新登录或重跑已有脚本无需新建配置；首次接入新目标、换地址或更改允许范围时再登记。</p>
     ${environments.map(env => `<article class="preview-item"><h3>${esc(env.name || env.id)}</h3>
@@ -41,9 +42,10 @@ export function projectTargetsMarkup(targets = []) {
       <label class="field"><span>允许路径前缀</span><input name="path_prefix" required value="/" placeholder="/ 或 /books"></label>
       <label class="field"><span>核对人（本机操作者）</span><input name="operator" maxlength="120" required></label>
       <label class="notice wide"><input type="checkbox" name="confirm_non_production" required>我确认已获准测试此非生产目标，目标无需登录，且我核对了入口与允许路径范围。</label>
-      <div class="actions wide"><button class="button primary" type="submit">创建并设为项目 UI 环境</button><span id="project-target-form-status" role="status"></span></div>
+      <div class="actions wide"><button class="button primary" type="submit">创建并设为项目 UI 环境</button></div>
+      <div id="project-target-form-status" class="wide" role="status"></div>
     </form>
-    <div class="target-registration-list">${targets.map(target => `<article class="preview-item"><h3>${esc(target.name)}</h3><p>${esc(target.entry_url)}</p><p>范围：${esc(target.origin)}${esc(target.path_prefix)} · 状态：${target.ready ? '可用' : esc(target.reason || '待处理')}</p><p>核对人：${esc(target.operator)} · 配置修订：r${target.revision}</p><details><summary>配置哈希与登记时间</summary><code>${esc(target.configuration_sha256)}</code><p>${esc(target.registered_at)}</p></details></article>`).join('') || '<p>当前项目尚未登记自助被测系统。</p>'}</div>
+    <div class="target-registration-list">${targets.map(target => `<article class="preview-item"><h3>${esc(target.name)}</h3><p>${esc(target.entry_url)}</p><p>范围：${esc(target.origin)}${esc(target.path_prefix)} · 状态：${target.readiness_deferred ? '配置已保存 · 未探测（点击重新检查或运行时自动核验）' : target.ready ? '可用' : esc(target.reason ? describeError(target.reason) : '待处理')}</p><p>核对人：${esc(target.operator)} · 配置修订：r${target.revision}</p><details><summary>配置哈希与登记时间</summary><code>${esc(target.configuration_sha256)}</code><p>${esc(target.registered_at)}</p></details></article>`).join('') || '<p>当前项目尚未登记自助被测系统。</p>'}</div>
     <p class="muted">改变入口或路径范围需要重新登记；新登记会形成独立环境身份，旧候选和授权不会转移。该登记只表示本机操作者已确认，不代表多人审批或业务批准。</p>
   </div></section>`;
 }
@@ -77,10 +79,10 @@ export function bindProjectTargets(project, onChanged) {
         bound = true;
         status.textContent = `${value.name} 已登记并设为项目当前 UI 环境。`;
       } catch (error) {
-        status.textContent = `${value.name} 已登记，但尚未设为项目当前环境（${authorizationErrors[error.message] || error.message}）；刷新后在上方选择并保存。`;
+        renderErrorBox(status, error, { prefix: `${value.name} 已登记，但尚未设为项目当前环境。刷新后可在上方选择并保存。` });
       }
       if (bound) await onChanged();
-    } catch (error) { status.textContent = error.message; }
+    } catch (error) { renderErrorBox(status, error); }
     finally { button.disabled = false; }
   });
 }
@@ -100,7 +102,7 @@ export async function requestCandidateTrialAuthorization({ project, selection, c
     <p>这只授权下面列出的冻结候选在登记的非生产环境中运行。它不会批准业务结果或脚本，也不会调用模型。运行仍需从当前候选明确发起。</p>
     <dl class="target-scope-summary"><dt>项目</dt><dd>${esc(project.name)}</dd><dt>用例</dt><dd>${esc(candidate.external_id || selection.case_id)} · v${selection.case_version}</dd><dt>候选</dt><dd>v${selection.candidate_version} · ${esc(selection.source_task_id)}</dd><dt>候选包哈希</dt><dd><code>${esc(selection.bundle_sha256)}</code></dd><dt>环境</dt><dd>${esc(selection.environment_id)}</dd><dt>预算</dt><dd>模型调用 0；每批次 1 个精确候选、正常车道；同一冻结候选可再次明确选择运行。</dd></dl>
     <label class="field"><span>本机操作者</span><input id="trial-operator" maxlength="120" required value="${esc(operatorDefault)}"></label>
-    <label class="notice"><input id="trial-confirm" type="checkbox">我确认授权此精确候选仅作非生产技术试跑。</label><p id="trial-auth-error" role="alert"></p>
+    <label class="notice"><input id="trial-confirm" type="checkbox">我确认授权此精确候选仅作非生产技术试跑。</label><div id="trial-auth-error" role="alert"></div>
   </div><footer><button class="button" data-close>取消</button><button class="button primary" id="trial-authorize" disabled>明确授权</button></footer></section></div>`;
   const dialog = root.firstElementChild;
   let closed=false,pending=false,ownershipObserver=null;
@@ -141,7 +143,7 @@ export async function requestCandidateTrialAuthorization({ project, selection, c
       authorized = value;
     } catch (error) {
       if(!live()){close();return;}
-      pending=false;dialog.querySelector('#trial-auth-error').textContent = authorizationErrors[error.message] || error.message;update();return;
+      pending=false;renderErrorBox(dialog.querySelector('#trial-auth-error'), error, { message: authorizationErrors[errorCode(error)] });update();return;
     }
     // The follow-up may asynchronously open a different modal. Release this
     // dialog's trap before it starts so it cannot capture that modal's keys.

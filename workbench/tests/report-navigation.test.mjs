@@ -65,8 +65,7 @@ function fixture(t,{holdInitial=false,holdPreview=false,detail=false,nativeRun=f
  let current=true,selectedNodes=nodes,initialPhase=holdInitial,holdPathsActive=true;
  globalThis.document={querySelector:selector=>selectedNodes.get(selector)};
  const data=url=>{
-  if(url.includes('latest-preview'))return preview;
-  if(url.includes('/native-dsh/console'))return {project_id:'project-one',records:nativeRecords??(nativeRun?[{project_id:'project-one',run_id:'run-native',task_id:'native-task',case_id:'case-native',external_id:'UI-N',case_version:3,purpose:'case',recorded_counts_for_case:true,counts_for_case:false,binding_status:'HISTORICAL',status:'PASSED',evidence_status:'INCOMPLETE',started_at:'2026-10-27T01:00:00Z'}]:[]),tasks:nativeTask?[{project_id:'project-one',task_id:'native-task-one',kind:'FROZEN_SCRIPT_RERUN',status:'RUNNING',created_at:'2026-10-27T01:00:00Z',items:[{case_id:'one'}]}]:[]};
+  if(url.includes('latest-preview'))return {...preview,project_id:'project-one',native_records:nativeRecords??(nativeRun?[{project_id:'project-one',run_id:'run-native',task_id:'native-task',case_id:'case-native',external_id:'UI-N',case_version:3,purpose:'case',recorded_counts_for_case:true,counts_for_case:false,binding_status:'HISTORICAL',status:'PASSED',evidence_status:'INCOMPLETE',started_at:'2026-10-27T01:00:00Z'}]:[]),native_tasks:nativeTask?[{project_id:'project-one',task_id:'native-task-one',kind:'FROZEN_SCRIPT_RERUN',status:'RUNNING',created_at:'2026-10-27T01:00:00Z',items:[{case_id:'one'}]}]:[]};
   if(url.endsWith('/execution-records'))return {records:ordinaryRecords??[{schema:'workbench/backend-run-v1',project_id:'project-one',run_id:'run-one',status:'FAILED',executed_external_id:'C1',executed_case_version:1}]};
   if(url.endsWith('/batches'))return {batches:[]};
   return detail?{scope:'run',run_id:'run-one',report_id:'report-one',counts:{requested:1},entry_count:1}:{reports:savedReports};
@@ -121,7 +120,7 @@ test('a hung latest preview still shows existing reports and offers bounded retr
 });
 
 test('a hung native source still permits selecting and reporting an already read ordinary run',async t=>{
- const f=fixture(t,{holdPaths:['/native-dsh/console'],readTimeoutMs:15});await f.render();
+ const f=fixture(t,{holdPaths:['latest-preview'],readTimeoutMs:15});await f.render();
  assert.match(f.paints.at(-1),/前端 DSH 运行暂未读取/);assert.equal(f.nodes.get('#report-create').disabled,false);
  const creating=f.nodes.get('#report-create').onclick();assert.equal(f.posts.length,1);
  assert.equal(JSON.parse(f.requests.find(request=>request.method==='POST').body).run_id,'run-one');
@@ -131,6 +130,8 @@ test('a hung native source still permits selecting and reporting an already read
 
 test('switching preview has a bounded wait, shows retry, and recovers without a late overwrite',async t=>{
  const f=fixture(t,{holdPreview:true,readTimeoutMs:15});await f.render();
+ assert.equal(f.requests.filter(r=>r.url.includes('latest-preview')).length,1);
+ f.nodes.get('#report-group').handlers.get('change')({target:{value:'all'}});
  assert.match(f.nodes.get('#report-latest-preview').innerHTML,/正在加载最新结果/);
  await new Promise(resolve=>setTimeout(resolve,35));
  assert.match(f.nodes.get('#report-latest-preview').innerHTML,/读取报告资料超时/);
@@ -173,7 +174,7 @@ for(const fail of [false,true]){
   assert.deepEqual(f.navigations,[]);assert.equal(f.nodes.get('#report-message').textContent,message);assert.equal(f.replacement.get('#report-message').textContent,'');assert.equal(f.replacement.get('#report-create').disabled,false);
  });
  test(`latest preview ${fail?'failure':'success'} after leaving cannot touch a replacement control`,async t=>{
-  const f=fixture(t,{holdPreview:true});await f.render();const old=f.nodes.get('#report-latest-preview').innerHTML;f.leave();
+  const f=fixture(t,{holdPreview:true});await f.render();f.nodes.get('#report-group').handlers.get('change')({target:{value:'all'}});const old=f.nodes.get('#report-latest-preview').innerHTML;f.leave();
   f.previews[0].resolve(fail?response({error:'PREVIEW_FAILED'},false):response(preview));await new Promise(resolve=>setImmediate(resolve));
   assert.equal(f.nodes.get('#report-latest-preview').innerHTML,old);assert.equal(f.replacement.get('#report-latest-preview').innerHTML,'');
  });
@@ -202,7 +203,7 @@ test('dispose or disconnected page blocks current-looking old handlers',async t=
 test('current page preserves retry identity, retries failed cancellation, and navigates only on successful creation',async t=>{
  const f=fixture(t);await f.render();
  const first=f.nodes.get('#report-create').onclick();f.posts[0].resolve(response({error:'CREATE_FAILED'},false));await first;
- assert.match(f.nodes.get('#report-message').textContent,/CREATE_FAILED/);assert.equal(f.nodes.get('#report-create').disabled,false);
+ assert.match(f.nodes.get('#report-message').textContent,/生成结果暂未确认/);assert.doesNotMatch(f.nodes.get('#report-message').textContent,/CREATE_FAILED/);assert.match(f.nodes.get('#report-message').innerHTML,/<code>CREATE_FAILED<\/code>/);assert.equal(f.nodes.get('#report-create').disabled,false);
  const retry=f.nodes.get('#report-create').onclick();assert.equal(JSON.parse(f.requests.filter(r=>r.method==='POST')[0].body).request_id,JSON.parse(f.requests.filter(r=>r.method==='POST')[1].body).request_id);
  const cancellation=f.nodes.get('#report-cancel').onclick();await f.nodes.get('#report-cancel').onclick();assert.equal(f.posts.length,3);
  f.posts[2].resolve(response({error:'CANCEL_FAILED'},false));await cancellation;assert.equal(f.nodes.get('#report-cancel').disabled,false);
@@ -402,4 +403,12 @@ for (const [code, explanation, next] of [
  f.posts[0].resolve(response({error:code},false));await submitting;
  const text=f.nodes.get('#report-message').textContent;
  assert.match(text,explanation);assert.match(text,next);assert.doesNotMatch(text,new RegExp(code));assert.deepEqual(f.navigations,[]);
+});
+
+test('saved report preview offers adjacent offline HTML and structured JSON downloads', async t => {
+ const f=fixture(t,{detail:true});
+ const dispose=await f.render();
+ try {
+  assert.match(f.paints.at(-1), /下载离线 HTML 报告<\/a>\s*<a class="button" href="\/api\/case-library\/projects\/project-one\/reports\/report-one\/json" download>下载结构化 JSON 报告（供 AIcode 导入）<\/a>/);
+ } finally { dispose(); }
 });

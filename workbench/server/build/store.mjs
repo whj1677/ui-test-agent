@@ -200,6 +200,7 @@ export class BuildTaskStore {
       const current = await readJson(file);
       const next = await updater(structuredClone(current));
       if (!next || next.task_id !== taskId) throw new Error('BUILD_TASK_UPDATE_INVALID');
+      await this.codegate?.freezeBuildRecords(current, next);
       await writeJsonAtomic(file, next, this.io);
       return structuredClone(next);
     });

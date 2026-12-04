@@ -1,3 +1,4 @@
+import { describeError } from './error-messages.js';
 // Presentation only: preserve recorded outcomes and never infer a missing value.
 const timingFailureReasons = {
   TIMING_EVIDENCE_MISSING_OR_INVALID: '来源身份或记录完整性未通过核验',
@@ -40,7 +41,7 @@ export function executionSteps(run) {
     const actual = timing.map(item => {
       const target = `“${item.target || '加载提示'}”`;
       if (item.status !== 'PASSED' || !Number.isFinite(item.observed_duration_ms))
-        return `${target}：计时证据未通过核验；原因：${timingFailureReasons[item.reason] || item.reason || '缺少有效观测值'}`;
+        return `${target}：计时证据未通过核验；原因：${item.reason ? timingFailureReasons[item.reason] || describeError(item.reason) : '缺少有效观测值'}`;
       return `${target}：实测 ${item.observed_duration_ms.toFixed(1)} ms；原要求 ${item.min_ms}–${item.max_ms} ms；时间要求满足`;
     }).join('\n');
     const previousActual = step.actual === undefined ? [] : [

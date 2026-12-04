@@ -311,3 +311,19 @@ test('unexpected CDP errors are sanitized and owned page session always detaches
   assert.equal(f.calls.length, 0);
   assert.equal(f.windowDetached(), 1);
 });
+
+test('a delayed encoder file reaching the cap stops both producers and retains the truncation reason', async t => {
+  const f = await fixture(t);
+  const recording = await startWindowRecording({ ...f.args, maxBytes: 128, sizeIntervalMs: 5, watchdogMs: 2000 });
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.equal(f.helper().exitCode, null);
+  const closed = new Promise(resolve => f.encoder().once('close', resolve));
+  await fs.writeFile(path.join(f.root, 'browser-window.webm'), Buffer.alloc(128));
+  await closed;
+  const meta = await recording.stop();
+  assert.equal(meta.truncated, true);
+  assert.equal(meta.truncate_reason, 'RECORDING_SIZE_LIMIT');
+  assert.equal(meta.status, 'INCOMPLETE');
+  assert.equal(meta.helper_exit_code, 0);
+  assert.equal(meta.encoder_exit_code, 0);
+});

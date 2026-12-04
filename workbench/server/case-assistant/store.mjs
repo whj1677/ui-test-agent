@@ -19,20 +19,24 @@ export class CaseAssistantStore {
   }
   directory(projectId) { return path.join(this.root, assertId(projectId, PROJECT)); }
   file(projectId, id) { return path.join(this.directory(projectId), `${assertId(id, CONVERSATION)}.json`); }
-  async init() {
+  async init(workspaceQueue) {
     await fs.mkdir(this.root, { recursive: true });
     // Recovery records interruption; starting the service never resends a model request.
     for (const item of await fs.readdir(this.root, { withFileTypes: true })) {
       if (!item.isDirectory() || !PROJECT.test(item.name)) continue;
-      for (const conversation of await this.list(item.name)) {
-        if (!conversation.turns.some(turn => turn.status === 'RUNNING')) continue;
-        for (const turn of conversation.turns) if (turn.status === 'RUNNING') {
-          Object.assign(turn, { status: 'INTERRUPTED', stage: '服务已重启，本轮未完成',
-            error: 'CASE_ASSISTANT_INTERRUPTED', finished_at: new Date().toISOString() });
-        }
-        conversation.active_turn_id = null;
-        await this.write(conversation);
+      if (workspaceQueue) await workspaceQueue(item.name, () => this.#recoverProject(item.name));
+      else await this.#recoverProject(item.name);
+    }
+  }
+  async #recoverProject(projectId) {
+    for (const conversation of await this.list(projectId)) {
+      if (!conversation.turns.some(turn => turn.status === 'RUNNING')) continue;
+      for (const turn of conversation.turns) if (turn.status === 'RUNNING') {
+        Object.assign(turn, { status: 'INTERRUPTED', stage: '服务已重启，本轮未完成',
+          error: 'CASE_ASSISTANT_INTERRUPTED', finished_at: new Date().toISOString() });
       }
+      conversation.active_turn_id = null;
+      await this.write(conversation);
     }
   }
   async get(projectId, id) {

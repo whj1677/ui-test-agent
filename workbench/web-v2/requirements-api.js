@@ -1,9 +1,18 @@
 import { api, downloadFile } from './api.js';
-const base = id => `/api/case-library/projects/${encodeURIComponent(id)}/requirements`;
+const project = id => `/api/case-library/projects/${encodeURIComponent(id)}`;
+const base = id => project(id) + '/requirements';
+export const workspaceDraftPath = id => project(id) + '/workspace/draft';
 const json = (body, method = 'POST') => ({ method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
 export const requirementsApi = {
   // Image capability comes from the current server/provider in listSources.
   capabilities: { backendRunner: true },
+  getWorkspace: id => api(project(id) + '/workspace'),
+  openWorkspace: id => api(project(id) + '/workspace/open', json({})),
+  patchWorkspaceDraft: (id, payload) => api(workspaceDraftPath(id), json(payload, 'PATCH')),
+  resetWorkspace: (id, payload) => api(project(id) + '/workspace/reset', json(payload)),
+  startLocalRead: (id, payload) => api(base(id) + '/local-reads', json(payload)),
+  getCurrentLocalRead: id => api(base(id) + '/local-reads/current'),
+  cancelLocalRead: (id, readId, payload) => api(base(id) + '/local-reads/' + encodeURIComponent(readId) + '/cancel', json(payload)),
   listSources: id => api(base(id) + '/sources'),
   uploadLocal: (id, metadata = {}) => api(base(id) + '/sources/local', json(metadata)),
   listDesigns: id => api(base(id) + '/designs'),
@@ -19,8 +28,9 @@ export const requirementsApi = {
   createBinding: (id, body) => api(base(id) + '/bindings', json(body)),
   createBindingRevision: (id, body) => api(base(id) + '/binding-revisions', json(body)),
   createCaseRevision: (id, body) => api(base(id) + '/case-revisions', json(body)),
-  upload: (id, { kind, fileName, body, documentVersion, documentStatus, replacesSourceId }) => api(base(id) + '/sources', {
+  upload: (id, { kind, fileName, body, documentVersion, documentStatus, replacesSourceId, attach_to_workspace, epoch, request_id }) => api(base(id) + '/sources', {
     method: 'POST', headers: { 'content-type': 'application/octet-stream', 'x-file-name': encodeURIComponent(fileName),
+      ...(attach_to_workspace ? { 'x-workspace-attach': '1', 'x-workspace-epoch': String(epoch), 'x-workspace-request-id': request_id } : {}),
       'x-source-kind': kind, 'x-document-version': encodeURIComponent(documentVersion || ''), 'x-document-status': documentStatus || 'UNKNOWN',
       'x-replaces-source-id': encodeURIComponent(replacesSourceId || '') }, body,
   }),

@@ -175,7 +175,14 @@ test('real standard Playwright produces readable screenshots, video and trace fo
     const url = pathToFileURL(pageFile).href;
     for (const expected of ['Ready', 'Deliberate failure']) {
       await fs.writeFile(path.join(f.workspace, 'case.spec.mjs'), `import {test,expect} from '@playwright/test';test('CASE-1 local engineering',async({page})=>{await page.goto(${JSON.stringify(url)});await expect(page.getByRole('heading')).toHaveText(${JSON.stringify(expected)},{timeout:100});});`);
-      const result = await executeNativeScript(f.options({ browserExecutable, timeoutMs: 30_000 }));
+      const owners=[];
+      const result = await executeNativeScript(f.options({ browserExecutable, timeoutMs: 30_000, onOwnedProcess:owner=>owners.push({...owner}) }));
+      if(process.platform==='win32'){
+        const owner=owners.at(-1), meta=JSON.parse(await fs.readFile(owner.meta_path,'utf8'));
+        assert.ok(owner.wrapper_pid>0);assert.equal(meta.wrapper_pid,owner.wrapper_pid);
+        assert.equal(meta.wrapper_started_utc_ticks,owner.wrapper_started_utc_ticks);
+        assert.equal(meta.stop_event,owner.stop_event);assert.equal(meta.job_cleared,true);
+      }
       assert.equal(result.status, expected === 'Ready' ? 'PASSED' : 'FAILED', result.error);
       for (const kind of ['screenshot', 'video', 'trace']) {
         const artifact = result.artifacts.find(item => item.kind === kind);
@@ -196,4 +203,26 @@ test('explicit background config is headless with page video, trace and screensh
     const invalid=await executeNativeScript(f.options({executionMode:'HIDDEN_WINDOW'}),{execute:()=>assert.fail('Invalid mode must not execute')});
     assert.match(invalid.error,/EXECUTION_MODE_INVALID/);
   }finally{await f.close();}
+});
+
+test('native case budget aborts business execution and removes its private TEMP', async t => {
+  const f = await fixture();
+  t.after(() => f.close());
+  let exceed, temp;
+  const result = await executeNativeScript(f.options(), {
+    startMonitor: async ({ dirs, onBudgetExceeded }) => {
+      temp = dirs[1];
+      exceed = onBudgetExceeded;
+      return { stop() {} };
+    },
+    execute: fakeProcess({ mutate: async ({ options }) => {
+      assert.equal(options.env.TEMP, temp);
+      exceed({ code: 'LOW_DISK', reason: 'LOW_DISK', bytes: 123, free_bytes: 456 });
+      assert.equal(options.signal.aborted, true);
+    } }),
+  });
+  assert.equal(result.status, 'ERROR');
+  assert.equal(result.error, 'LOW_DISK');
+  assert.equal(result.evidence_status, 'INCOMPLETE');
+  await assert.rejects(fs.stat(temp), { code: 'ENOENT' });
 });

@@ -1,3 +1,4 @@
+import { describeError, errorDetailsHtml } from '../web-v2/error-messages.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -47,7 +48,7 @@ const appSource=await fs.readFile(new URL('../web-v2/app.js',import.meta.url),'u
 const start=appSource.indexOf('async function render(force = false)'),end=appSource.indexOf("window.addEventListener('hashchange'",start);
 function routing(){
   const shown=[],loads=[],pending=new Map(),rejects=new Map();const context=vm.createContext({
-    stageNav:{dataset:{}},renderProjectStages(){},projectProgress:{enter(){}},
+    projectPageLeaving:null,stageNav:{dataset:{}},renderProjectStages(){},projectProgress:{enter(){}},
     renderEpoch:0,navigationReadController:null,AbortController,encodeURIComponent,activeProjectDispose:null,activeRequirementsRoute:null,loadedRequirementsUi:null,visiblePageRoute:'#/projects/old/cases',
     state:{projects:[],projectsLoaded:false,activeProjectId:'one',selected:new Map()},loading:{hidden:true},app:{hidden:false},location:{hash:'#/projects/one/cases'},
     route:()=>{const parts=context.location.hash.slice(2).split('/');return {parts,query:new URLSearchParams(),projectId:parts[1]};},
@@ -59,12 +60,12 @@ function routing(){
   return {context,shown,loads,pending,rejects};
 }
 test('navigation shows feedback and paints deep routes without waiting for health or downloading every project',async()=>{
-  const f=routing(),loading=f.context.render();
+  const f=routing(),loading=f.context.render();await Promise.resolve();
   assert.equal(f.context.loading.hidden,false);assert.equal(f.context.app.hidden,true);assert.deepEqual(f.loads,['one']);
   f.pending.get('one')(project);await loading;assert.deepEqual(f.shown,['one']);
 });
 test('late project responses do not replace a newer navigation',async()=>{
-  const f=routing(),first=f.context.render();f.context.location.hash='#/projects/two/cases';const second=f.context.render();
+  const f=routing(),first=f.context.render();await Promise.resolve();f.context.location.hash='#/projects/two/cases';const second=f.context.render();await Promise.resolve();
   f.pending.get('two')({project_id:'two'});await second;f.pending.get('one')(project);await first;assert.deepEqual(f.shown,['two']);
 });
 
@@ -90,9 +91,9 @@ test('navigation and force reload abort their actual read signal without paintin
     Object.assign(f.context,{ApiError,setTimeout,clearTimeout,setService(){},showFatal:error=>errors.push(error),
       requestApi:(_url,options)=>{const pending=deferredRead();requests.push({...pending,signal:options.signal});return pending.promise;}});
     vm.runInContext(appSource.slice(apiStart,apiEnd)+'\n'+appSource.slice(readStart,readEnd),f.context);
-    const first=f.context.render();
+    const first=f.context.render();await Promise.resolve();
     if(!force)f.context.location.hash='#/projects/two/cases';
-    const second=f.context.render(force);
+    const second=f.context.render(force);await Promise.resolve();
     assert.equal(requests[0].signal.aborted,true);assert.equal(requests[1].signal.aborted,false);
     const id=force?'one':'two';requests[1].resolve({project_id:id,revision:2,cases:[]});await second;await first;
     requests[0].resolve({project_id:'one',revision:1,cases:[]});await new Promise(resolve=>setImmediate(resolve));
@@ -205,7 +206,7 @@ test('project read timeout produces an actionable error and retries through the 
   const labelsStart=appSource.indexOf('const errorLabels ='),labelsEnd=appSource.indexOf('\n};',labelsStart)+3;
   const messageStart=appSource.indexOf('function messageFor(error)'),messageEnd=appSource.indexOf('\n',messageStart);
   const fatalStart=appSource.indexOf('function showFatal(error)'),fatalEnd=appSource.indexOf('function openModal(',fatalStart);
-  let html='',retry,forced;const context=vm.createContext({state:{},loading:{},app:{},esc:value=>value,
+  let html='',retry,forced;const context=vm.createContext({describeError,errorDetailsHtml,state:{},loading:{},app:{},esc:value=>value,
     setSidebarNavigation(){},showPage:value=>{html=value;},document:{querySelector:()=>({addEventListener:(_event,handler)=>{retry=handler;}})},render:force=>{forced=force;},setService(){},
   });
   vm.runInContext(appSource.slice(labelsStart,labelsEnd)+'\n'+appSource.slice(messageStart,messageEnd)+'\n'+appSource.slice(fatalStart,fatalEnd),context);
@@ -214,14 +215,14 @@ test('project read timeout produces an actionable error and retries through the 
 
 
 test('a response cannot render the old page when the hash changes before its navigation handler runs',async()=>{
-  const f=routing(),first=f.context.render();f.context.location.hash='#/projects/one/reports';
+  const f=routing(),first=f.context.render();await Promise.resolve();f.context.location.hash='#/projects/one/reports';
   f.pending.get('one')(project);await first;assert.deepEqual(f.shown,[]);
 });
 
 
 test('an old project read error cannot replace the page after a hash change before its handler runs',async()=>{
   const f=routing(),errors=[];f.context.showFatal=error=>errors.push(error);
-  const first=f.context.render();f.context.location.hash='#/projects/one/reports';
+  const first=f.context.render();await Promise.resolve();f.context.location.hash='#/projects/one/reports';
   f.rejects.get('one')(new ApiError('CASE_PROJECT_READ_TIMEOUT',0));await first;
   assert.deepEqual(errors,[]);assert.deepEqual(f.shown,[]);
 });
@@ -240,7 +241,7 @@ test('an environment read timeout reaches the existing retry page',async()=>{
   const f=routing(),errors=[];f.context.showFatal=error=>errors.push(error.code);
   f.context.location.hash='#/projects/one/automation';
   f.context.readProjectWithTimeout=async()=>{throw new ApiError('CASE_ENVIRONMENT_READ_TIMEOUT',0);};
-  const loading=f.context.render();f.pending.get('one')({...project,cases:[]});await loading;
+  const loading=f.context.render();await Promise.resolve();f.pending.get('one')({...project,cases:[]});await loading;
   assert.deepEqual(errors,['CASE_ENVIRONMENT_READ_TIMEOUT']);assert.match(f.context.loading.innerHTML,/正在读取项目环境/);
 });
 
@@ -251,7 +252,7 @@ test('a superseded same-project read cannot drive the real router with stale pro
   f.context.api=()=>{const pending=deferredRead();requests.push(pending);return pending.promise;};
   f.context.setService=()=>{};f.context.renderCases=p=>f.shown.push(p.revision);
   vm.runInContext(appSource.slice(readStart,readEnd),f.context);
-  const oldRender=f.context.render(),newRead=f.context.loadProject('one');
+  const oldRender=f.context.render();await Promise.resolve();const newRead=f.context.loadProject('one');
   requests[1].resolve({project_id:'one',revision:2});await newRead;
   requests[0].resolve({project_id:'one',revision:1});await oldRender;
   assert.equal(f.context.state.project.revision,2);assert.equal(f.context.state.projects[0].revision,2);

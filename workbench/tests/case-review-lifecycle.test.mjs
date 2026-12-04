@@ -283,6 +283,7 @@ test('a documented conflict is a definite rejection and does not lock retry', as
   const submitting = f.submit(dialog);
   f.settle(0, false); await submitting;
   assert.match(dialog.controls.get('[data-review-error]').textContent, /用例版本已变化/);
+  assert.match(dialog.controls.get('[data-review-error]').innerHTML, /<code>CASE_CONTENT_REVIEW_CONFLICT<\/code>/);
   assert.equal(dialog.controls.get('[data-review-submit]').disabled, false);
   dialog.closers[1].onclick();
   assert.ok(await f.open());

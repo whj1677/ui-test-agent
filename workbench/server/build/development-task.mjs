@@ -1,3 +1,4 @@
+import {trackCompletion} from '../track-completion.mjs';
 import { managedDevelopmentTarget, checkDevelopmentEnvironment, developmentAuthScope } from './user-workflow.mjs';
 import { verifyBundle } from './development-bundle.mjs';
 import fs from 'node:fs/promises';
@@ -180,7 +181,7 @@ export async function submitDevelopment(manager, request) {
     const completion = executeDevelopment(manager, task, authorization, environment, controller, request.seedBundle, environmentLease)
       .catch(error => { manager.reportStorageFault?.(error, 'development_completion'); throw error; })
       .finally(() => { if (manager.active?.taskId === taskId) manager.active = null; });
-    manager.completions.set(taskId, completion);
+    trackCompletion(manager.completions, taskId, completion);
     // The completion remains observable in the manager map; mark the rejection handled.
     completion.catch(() => {});
     return task;

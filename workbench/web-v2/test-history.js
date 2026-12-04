@@ -34,8 +34,12 @@ export function nativeHistoryEntries(project, data) {
       const run=formal.find(row=>row.run_id===item.run_id)||formal[0];
       const recorded=matching.find(row=>row.run_id===item.run_id);
       const version=project.cases?.find(c=>c.case_id===item.case_id)?.versions?.find(v=>Number(v.version)===Number(item.case_version));
-      const outcome=run ? run.status==='PASSED'?'passed':failures.has(run.status)?'failed':run.status==='RUNNING'?'running':'unverified'
-        : active && item.status==='RUNNING'?'running':recorded?'unverified':'notRun';
+      const status=active && task.counts ? item.status : run?.status;
+      let outcome='notRun';
+      if (status==='PASSED') outcome='passed';
+      else if (failures.has(status)) outcome='failed';
+      else if (status==='RUNNING' || !run && active && item.status==='RUNNING') outcome='running';
+      else if (run || recorded) outcome='unverified';
       return {...item,run,outcome,title:run?.title||version?.content?.title||item.external_id,
         attempts:formal.length,elapsed:run?historyDuration(run.started_at,run.finished_at,run.status==='RUNNING'):'—',
         note:run?.failure_category==='MISSING_TEST_DATA'?'缺少必需测试数据':outcome==='unverified'?'运行记录尚未核验':outcome==='notRun'?(active?'等待执行':item.status==='BLOCKED'?'前置条件未满足':'本次没有正式执行结果'):'',
@@ -73,5 +77,5 @@ export function nativeHistoryDetailHtml(project,entry,{filter='all'}={}) {
   return `<div class="test-history"><a class="history-back" data-nav href="${base(project)}/batches">返回全部测试记录</a><header class="page-heading"><div><h1>本次测试</h1><p>${esc(historyDate(entry.created_at))} · ${esc(entry.kind)}</p></div><a class="button" data-nav href="${base(project)}/reports?native_task=${encodeURIComponent(entry.id)}">生成本次报告</a></header>
     <section class="history-surface"><dl class="history-facts"><div><dt>任务状态</dt><dd>${esc(entry.label)}</dd></div><div><dt>本次范围</dt><dd>${entry.total} 条用例</dd></div><div><dt>总耗时${entry.active?' · 计时中':''}</dt><dd>${esc(entry.elapsed)}</dd></div><div><dt>结束时间</dt><dd>${entry.active?'尚未结束':esc(historyDate(entry.finished_at))}</dd></div></dl><div class="history-result-line">${resultCounts(entry)}</div></section>
     <section class="history-surface"><header class="history-toolbar"><h2>本次用例</h2><label><span class="sr-only">筛选本次用例结果</span><select id="history-case-filter">${[['all','全部结果'],['failed','失败'],['passed','通过'],['notRun','未执行'],['running','进行中'],['unverified','待核验']].map(([value,label])=>`<option value="${value}" ${filter===value?'selected':''}>${label}</option>`).join('')}</select></label></header><div class="history-table-wrap"><table class="history-table history-cases"><thead><tr><th scope="col">测试用例</th><th scope="col">结果</th><th scope="col">执行耗时</th><th scope="col">说明</th><th scope="col">操作</th></tr></thead><tbody>${rows.map(row=>`<tr><td><span class="history-case-id">${esc(row.external_id)} · v${esc(row.case_version)}</span><strong>${esc(row.title)}</strong></td><td><span class="badge ${tone(row.outcome)}">${outcomeLabel(row.outcome)}</span></td><td class="history-duration">${esc(row.elapsed)}${row.attempts>1?`<small>本次尝试 ${row.attempts} 次</small>`:''}</td><td>${esc(row.note||'—')}</td><td>${row.href?`<a class="history-open" data-nav href="${row.href}">结果与录像<span class="sr-only"> ${esc(row.external_id)}</span></a>`:'—'}</td></tr>`).join('')||'<tr><td colspan="5"><div class="history-empty">本次没有此类结果。可切换为“全部结果”。</div></td></tr>'}</tbody></table></div></section>
-    <p class="history-help">用例耗时取本次任务内最近一次正式执行；多次尝试与诊断记录保留在下方。任务结束不代表用例通过。</p><p id="batch-action-error" role="alert"></p></div>`;
+    <p class="history-help">用例耗时取本次任务内最近一次正式执行；多次尝试与诊断记录保留在下方。任务结束不代表用例通过。</p><div id="batch-action-error" role="alert"></div></div>`;
 }

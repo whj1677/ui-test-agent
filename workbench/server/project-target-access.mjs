@@ -5,6 +5,48 @@ import { writeAtomicJson } from './atomic-json.mjs';
 import { frozenTrialEnvironment } from './build/trial-environment.mjs';
 import { authOriginAllowed } from './auth/catalog.mjs';
 
+const canonical = value => Array.isArray(value) ? value.map(canonical) : value && typeof value === 'object'
+  ? Object.fromEntries(Object.keys(value).sort().map(key => [key, canonical(value[key])])) : value;
+const digest = value => createHash('sha256').update(JSON.stringify(canonical(value))).digest('hex');
+
+export function uiEnvironmentIdentity(manager, projectId, environment) {
+  const trial = manager.candidateTrialEnvironments.find(item => item.id === environment.id);
+  const auth = environment.auth_requirement ? manager.authSessions.environment({ project_id: projectId, ...environment.auth_requirement }) : null;
+  return { environment_id: environment.id, configuration_sha256: digest({
+    normal_url: environment.normal_url || null, fault_url: environment.fault_url || null, semantic_url: environment.semantic_url || null,
+    validation_mode: environment.validation_mode || 'paired', target_scope: environment.target_scope || null,
+    configuration_sha256: environment.configuration_sha256 || null, auth_requirement: environment.auth_requirement || null,
+    auth, trial: trial?.configurationIdentity || null,
+  }) };
+}
+
+const catalogs = new WeakMap();
+
+export function invalidateCatalog(manager) {
+  catalogs.delete(manager);
+}
+
+export async function catalogReadiness(manager, projectId, env, probe, check) {
+  let cache = catalogs.get(manager);
+  if (!cache) catalogs.set(manager, cache = new Map());
+  try {
+    const identity = uiEnvironmentIdentity(manager, projectId || 'project-preflight', env);
+    const key = JSON.stringify([projectId, identity.environment_id, identity.configuration_sha256]);
+    if (!probe) {
+      const cached = cache.get(key);
+      if (cached && Date.now() - Date.parse(cached.checked_at) < 15000) return { ...cached, probe_cached: true };
+      cache.delete(key);
+      return { ready: false, readiness_deferred: true, reason: null };
+    }
+    let result;
+    try { result = { ready: true, reason: null, ...await check() }; }
+    catch (error) { result = { ready: false, reason: error.message }; }
+    result.checked_at = new Date().toISOString();
+    cache.set(key, { ready: result.ready, reason: result.reason, checked_at: result.checked_at });
+    return result;
+  } catch (error) { return { ready: false, reason: error.message }; }
+}
+
 const schema = 'workbench/project-target-access-v1';
 const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex').toUpperCase();
 const localHosts = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
@@ -167,6 +209,7 @@ export class ProjectTargetAccess {
   }
   async save(value) { await this.atomicJson(this.file, value); }
   install(target) {
+    invalidateCatalog(this.buildManager);
     if (target.login_required) {
       if (!this.buildManager.authSessions) throw Error('PROJECT_TARGET_AUTH_SESSIONS_UNAVAILABLE');
       this.buildManager.authSessions.registerEnvironment({ environment_id: target.environment_id, project_id: target.project_id,
@@ -182,13 +225,15 @@ export class ProjectTargetAccess {
   async init() {
     for (const target of (await this.read()).targets) this.install(target);
   }
-  async list(projectId) {
+  async list(projectId, { probe = true, refresh = false } = {}) {
+    if (refresh) invalidateCatalog(this.buildManager);
     const state = await this.read();
     const targets = state.targets.filter(item => item.project_id === projectId).map(({ creator_confirmation, ...item }) => item);
     const rows = await Promise.all(targets.map(async target => {
       const trial = this.buildManager.candidateTrialEnvironments.find(item => item.id === target.environment_id);
-      try { await trial.check(); return { ...target, ready: true }; }
-      catch (error) { return { ...target, ready: false, reason: error.message }; }
+      const env = this.buildManager.developmentEnvironments.find(item => item.id === target.environment_id);
+      const readiness = await catalogReadiness(this.buildManager, projectId, env, probe || refresh, async () => { await trial.check(); });
+      return { ...target, ...readiness };
     }));
     return { targets: rows };
   }

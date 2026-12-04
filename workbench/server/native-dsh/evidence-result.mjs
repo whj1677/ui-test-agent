@@ -1,5 +1,6 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { estimateReplayDurationMs } from '../build/evidence-budget.mjs';
 import { renderStepReplay } from '../build/step-replay.mjs';
 import { windowTimelineFromObservations } from '../build/window-timeline.mjs';
 const read = async file => fs.readFile(file, 'utf8').then(JSON.parse).catch(() => null);
@@ -13,7 +14,7 @@ export function nativeEvidenceFiles(artifacts) {
         a.kind === 'screenshot' ? 'trial_screenshot' : a.kind === 'trace' ? 'trial_trace' : 'trial_video',
   }));
 }
-export async function assembleNativeEvidence({ root, result, identity, caseContent, browserExecutable, renderReplay = renderStepReplay }) {
+export async function readNativeEvidence({ root, result, identity, caseContent }) {
   const directory = path.join(root, 'artifacts', 'step-evidence');
   const metadata = await read(path.join(directory, 'runtime-metadata.json'));
   let observations = [];
@@ -33,6 +34,7 @@ export async function assembleNativeEvidence({ root, result, identity, caseConte
   result.evidence_mapping = metadata?.mapping || { status: 'UNAVAILABLE', reason: 'RUNTIME_METADATA_MISSING' };
   result.step_coverage = { status: complete ? 'COMPLETE' : 'INCOMPLETE', expected_steps: items.length, observed_steps: items.filter(i => i.observed).length, items };
   result.unbound_assertions = await read(path.join(directory, 'unbound-assertions.json')) || [];
+  if (metadata?.continuous_recording) result.continuous_recording = metadata.continuous_recording;
   result.window_recording = result.execution_mode === 'BACKGROUND' ? {status:'NOT_REQUESTED',scope:'PAGE',reason:'BACKGROUND_MODE_PAGE_VIDEO'} : await read(path.join(root, 'artifacts', 'window-recording', 'recording.json')) || { status: 'UNAVAILABLE', reason: 'WINDOW_RECORDING_NOT_COLLECTED' };
   const basicSteps = items.map(item => {
     const source = caseContent.steps.find(s => s.order === item.order), observation = observations.find(o => o.step_id === item.step_id);
@@ -48,12 +50,7 @@ export async function assembleNativeEvidence({ root, result, identity, caseConte
       observer_start: observation?.started_at, observer_end: observation?.ended_at,
       executed_start: observation?.business_started_at, executed_end: observation?.business_ended_at };
   });
-  const rendered = mappingValid && observations.length ? await renderReplay({ runDirectory: root, runId: identity.run_id,
-    candidateSha256: identity.candidate_sha256, executedExternalId: identity.executed_external_id, executedCaseVersion: identity.executed_case_version,
-    caseContent, coverage: result.step_coverage, browserExecutable }) : null;
-  result.step_replay = rendered?.replay || { schema: 'workbench/step-evidence-replay-v1', status: 'UNAVAILABLE', reason: 'STEP_MAPPING_NOT_VERIFIED' };
-  if (!result.step_replay.steps) result.step_replay.steps = basicSteps;
-  else result.step_replay.steps = result.step_replay.steps.map(step => ({ ...step, ...basicSteps.find(s => s.step_id === step.step_id) }));
+  result.step_replay = { schema: 'workbench/step-evidence-replay-v1', status: 'UNAVAILABLE', reason: 'STEP_MAPPING_NOT_VERIFIED', steps: basicSteps };
   result.evidence_errors = [...(metadata?.errors || [])];
   if (result.evidence_errors.includes('NATIVE_DSH_ACCOUNT_STEP_MISMATCH') && result.status === 'PASSED') {
     result.status = 'ERROR'; result.error = 'NATIVE_DSH_ACCOUNT_STEP_MISMATCH';
@@ -63,7 +60,26 @@ export async function assembleNativeEvidence({ root, result, identity, caseConte
     result.instrumentation_gaps = gaps;
     if (gaps.length) result.evidence_errors.push('NATIVE_EVIDENCE_UNSUPPORTED_SOURCE_MODULE');
   } catch {}
-  return observations;
+  return { observations, canReplay: mappingValid && observations.length > 0 };
+}
+
+export async function generateNativeReplay({ root, result, identity, caseContent, browserExecutable, signal,
+  tempDirectory, renderReplay = renderStepReplay }) {
+  const { steps } = result.step_replay;
+  const { skip, deadlineMs } = estimateReplayDurationMs(steps);
+  const rendered = skip || signal.aborted ? { replay: { ...result.step_replay,
+    reason: signal.aborted ? 'STEP_REPLAY_CANCELLED' : 'STEP_REPLAY_SKIPPED_BUDGET' } }
+    : await renderReplay({ runDirectory: root, runId: identity.run_id, candidateSha256: identity.candidate_sha256,
+      executedExternalId: identity.executed_external_id, executedCaseVersion: identity.executed_case_version,
+      caseContent, coverage: result.step_coverage, browserExecutable, tempDirectory, signal, deadlineMs });
+  result.step_replay = rendered.replay;
+  if (signal.aborted && !result.step_replay.reason) {
+    result.step_replay.status = 'UNAVAILABLE';
+    result.step_replay.reason = 'STEP_REPLAY_CANCELLED';
+  }
+  result.step_replay.steps = result.step_replay.steps?.map(step => ({ ...step, ...steps.find(s => s.step_id === step.step_id) })) ?? steps;
+  if (result.step_replay.reason) result.evidence_errors.push(result.step_replay.reason);
+  return rendered.unconfirmedOwner;
 }
 export function finalizeNativeEvidence(result, identity, observations) {
   result.files = nativeEvidenceFiles(result.artifacts);

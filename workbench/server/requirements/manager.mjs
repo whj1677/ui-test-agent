@@ -3,7 +3,8 @@ import { randomUUID } from 'node:crypto';
 import { inspectDocument, sha256, extractDocxImages } from './documents.mjs';
 import { inspectPythonDocument } from './python-docx-reader.mjs';
 import { inspectPythonXlsxSource } from './python-xlsx-source.mjs';
-import { readLocalPythonDocument } from './local-python-reader.mjs';
+import { createWorkspaceQueue, checkEpoch, publicRead, attachSource, inProgress, clearMatchingEdit, validBatchPlan } from './workspace-store.mjs';
+import { acquireReader, releaseReader, cancelReader, readerFor, readerOwnerFor, readLocalPythonDocument } from './local-python-reader.mjs';
 import { diagnostics } from '../diagnostics.mjs';
 import { RequirementsStore, newSourceId, newDesignId, newBindingId, bindingRevisionDesignId, caseRevisionDesignId } from './store.mjs';
 import { requirementsModelInput } from './model.mjs';
@@ -236,9 +237,10 @@ export class RequirementsManager {
   #active = null;
   #shutdownRequested = false;
   #documentReads = new Map();
-  constructor({ root, projectStore, confirmCases = null, modelClient = null, accepting = () => true, otherActive = () => false, nativeDocumentReader = readLocalPythonDocument } = {}) {
-    if (!root || !projectStore?.getProject) throw new Error('REQUIREMENT_MANAGER_CONFIG_INVALID');
-    this.store = new RequirementsStore(root);
+  constructor({ root, store, workspaceStore, workspaceQueue = workspaceStore?.workspaceQueue ?? createWorkspaceQueue(), projectStore, confirmCases = null, modelClient = null, accepting = () => true, otherActive = () => false, nativeDocumentReader = readLocalPythonDocument } = {}) {
+    if ((!root && !store && !workspaceStore) || !projectStore?.getProject) throw new Error('REQUIREMENT_MANAGER_CONFIG_INVALID');
+    this.store = store ?? workspaceStore?.requirementsStore ?? new RequirementsStore(root);
+    Object.assign(this, { workspaceStore, workspaceQueue });
     this.projectStore = projectStore;
     this.confirmCases = confirmCases;
     this.modelClient = modelClient;
@@ -258,27 +260,31 @@ export class RequirementsManager {
     const projectDirectories = await fs.readdir(this.store.root, { withFileTypes: true });
     for (const project of projectDirectories) {
       if (!project.isDirectory() || !/^project-[a-z0-9-]{8,80}$/.test(project.name)) continue;
-      const { designs } = await this.store.listDesigns(project.name);
-      for (const brief of designs) {
-        if (brief.status !== 'RUNNING') continue;
-        await this.store.updateDesign(project.name, brief.design_id, brief.revision, (current) => {
-          const requests = current.model_requests.map((request) => ['RESERVED', 'SENT'].includes(request.status) ?
-            { ...request, status: 'INTERRUPTED', finished_at: new Date().toISOString(),
-              dispatch_state: request.status === 'RESERVED' ? 'NOT_SENT' : 'UNKNOWN_AFTER_RESTART' } : request);
-          const usage = qualityUsage(requests);
-          return { ...current, status: 'INTERRUPTED', model_requests: requests,
-            generation: { ...current.generation, status: 'INTERRUPTED', finished_at: new Date().toISOString(),
-              error: 'REQUIREMENT_MODEL_INTERRUPTED',
-              ...(current.quality?.mode === 'CHECKED' ? { usage: Object.keys(usage.tokens).length ? usage.tokens : null,
-                usage_summary: usage } : {}),
-              ...(current.generation?.image_analysis?.status === 'REQUESTED' ? {
-                image_analysis: { ...current.generation.image_analysis, status: 'INTERRUPTED' },
-              } : {}) },
-            ...(current.quality?.mode === 'CHECKED' ? { quality: { ...current.quality, status: 'FAILED',
-              usage_summary: usage } } : {}),
-          };
-        });
-      }
+      if (this.workspaceStore) await this.#reconcileRead(project.name);
+      await this.workspaceQueue(project.name, () => this.#recoverDesigns(project.name));
+    }
+  }
+  async #recoverDesigns(projectId) {
+    const { designs } = await this.store.listDesigns(projectId);
+    for (const brief of designs) {
+      if (brief.status !== 'RUNNING') continue;
+      await this.store.updateDesign(projectId, brief.design_id, brief.revision, (current) => {
+        const requests = current.model_requests.map((request) => ['RESERVED', 'SENT'].includes(request.status) ?
+          { ...request, status: 'INTERRUPTED', finished_at: new Date().toISOString(),
+            dispatch_state: request.status === 'RESERVED' ? 'NOT_SENT' : 'UNKNOWN_AFTER_RESTART' } : request);
+        const usage = qualityUsage(requests);
+        return { ...current, status: 'INTERRUPTED', model_requests: requests,
+          generation: { ...current.generation, status: 'INTERRUPTED', finished_at: new Date().toISOString(),
+            error: 'REQUIREMENT_MODEL_INTERRUPTED',
+            ...(current.quality?.mode === 'CHECKED' ? { usage: Object.keys(usage.tokens).length ? usage.tokens : null,
+              usage_summary: usage } : {}),
+            ...(current.generation?.image_analysis?.status === 'REQUESTED' ? {
+              image_analysis: { ...current.generation.image_analysis, status: 'INTERRUPTED' },
+            } : {}) },
+          ...(current.quality?.mode === 'CHECKED' ? { quality: { ...current.quality, status: 'FAILED',
+            usage_summary: usage } } : {}),
+        };
+      });
     }
   }
   async #project(projectId) {
@@ -298,7 +304,19 @@ export class RequirementsManager {
     }
     return sources;
   }
-  async upload(projectId, { kind, fileName, body, documentVersion = '', documentStatus = 'UNKNOWN', replacesSourceId = '' } = {}) {
+  async upload(projectId, { attach_to_workspace, workspace_epoch, request_id, ...input } = {}) {
+    if (!(attach_to_workspace === '1' || attach_to_workspace === 1 || attach_to_workspace === true))
+      return this.workspaceQueue(projectId, () => this.#upload(projectId, input));
+    const epoch = Number(workspace_epoch);
+    if (!Number.isSafeInteger(epoch) || epoch < 1) throw Error('WORKSPACE_DRAFT_INVALID');
+    if (request_id != null) required(request_id, 'REQUIREMENT_LOCAL_REQUEST_INVALID', 128);
+    return this.workspaceStore.mutate(projectId, async workspace => {
+      const source = await this.#upload(projectId, input, request_id && { epoch, request_id });
+      if (epoch === workspace.epoch) attachSource(workspace, source.snapshot_id, source.supersedes_source_id);
+      return source;
+    });
+  }
+  async #upload(projectId, { kind, fileName, body, documentVersion = '', documentStatus = 'UNKNOWN', replacesSourceId = '' } = {}, request) {
     this.#writable();
     await this.#project(projectId);
     documentStatus = { TO_CHECK: 'UNKNOWN', DRAFT: 'REVIEW_DRAFT' }[documentStatus] || documentStatus;
@@ -311,6 +329,15 @@ export class RequirementsManager {
       if (sha256(previousBytes) !== sha256(body)) throw new Error('REQUIREMENT_SOURCE_REPLACEMENT_CONTENT_MISMATCH');
       supersedesSourceId = previous.snapshot_id;
     }
+    const requestHash = request && sha256(JSON.stringify([kind,fileName,documentVersion,documentStatus,replacesSourceId,sha256(body)]));
+    if (request) {
+      const previous = (await this.store.listSources(projectId)).sources.find(s =>
+        s.upload_request?.request_id === request.request_id && s.upload_request.epoch === request.epoch);
+      if (previous) {
+        if (previous.upload_request.hash !== requestHash) throw Error('REQUIREMENT_LOCAL_READ_CONFLICT');
+        return previous;
+      }
+    }
     const readController = new AbortController();
     const documentRead = inspectUploadedDocument({ kind, fileName, body }, readController.signal);
     this.#documentReads.set(readController, documentRead);
@@ -321,6 +348,7 @@ export class RequirementsManager {
     const source = {
       schema: 'workbench/requirement-source-snapshot-v1',
       snapshot_id: newSourceId(), project_id: projectId, kind, ...inspected,
+      ...(request ? { upload_request: { ...request, hash: requestHash } } : {}),
       document_version: optional(documentVersion, 'REQUIREMENT_DOCUMENT_VERSION_INVALID', 120),
       document_status: documentStatus, created_at: new Date().toISOString(),
       model_analysis_status: 'NOT_RUN',
@@ -328,60 +356,263 @@ export class RequirementsManager {
     };
     return this.store.createSource(projectId, source, body);
   }
-  async listSources(projectId) { await this.#project(projectId); return this.store.listSources(projectId); }
-  async uploadLocal(projectId, { originalPath, kind = 'PRD', documentVersion = '', documentStatus = 'UNKNOWN', replacesSourceId = '' } = {}) {
-    this.#writable(); await this.#project(projectId);
+  async listSources(projectId) { await this.#project(projectId); return this.workspaceQueue(projectId, () => this.store.listSources(projectId)); }
+  #localOptions({ kind = 'PRD', documentVersion = '', documentStatus = 'UNKNOWN', replacesSourceId = '', filePath } = {}) {
     if (!['PRD', 'MRD', 'PROTOCOL'].includes(kind)) throw new Error('REQUIREMENT_SOURCE_TYPE_UNSUPPORTED');
     documentVersion = optional(documentVersion, 'REQUIREMENT_DOCUMENT_VERSION_INVALID', 120);
     documentStatus = { TO_CHECK: 'UNKNOWN', DRAFT: 'REVIEW_DRAFT' }[documentStatus] || documentStatus;
     if (!['CONFIRMED', 'REVIEW_DRAFT', 'UNKNOWN'].includes(documentStatus)) throw new Error('REQUIREMENT_DOCUMENT_STATUS_INVALID');
-    const controller = new AbortController();
-    const operation = (async () => {
-      const { fileName, originalBody, readableBody, reading } = await this.nativeDocumentReader({ originalPath, extensions: ['.docx', '.xlsx'], signal: controller.signal });
-      if (!Buffer.isBuffer(originalBody) || !Buffer.isBuffer(readableBody) || reading?.method !== 'python-local-path' ||
-        reading.original_snapshot?.bytes !== originalBody.length || reading.original_snapshot?.sha256 !== sha256(originalBody) ||
-        reading.readable_snapshot?.bytes !== readableBody.length || reading.readable_snapshot?.sha256 !== sha256(readableBody) ||
-        reading.original_preserved !== true) throw new Error('REQUIREMENT_SOURCE_INTEGRITY_FAILED');
-      let inspected;
-      try { inspected = await inspectUploadedDocument({ kind, fileName, body: readableBody }, controller.signal); }
-      catch (error) {
-        await diagnostics.record('local-python', 'requirements.parse_failed', { phase: 'PARSER', code: error.message,
-          extension: path.extname(fileName).toLowerCase(), original_snapshot: reading.original_snapshot, readable_snapshot: reading.readable_snapshot }, 'error');
-        if (['REQUIREMENT_DOCX_INVALID_ZIP', 'XLSX_INVALID_ZIP'].includes(error.message)) throw new Error('REQUIREMENT_LOCAL_PYTHON_READ_FAILED', { cause: error });
-        throw error;
-      }
-      this.#writable();
-      let supersedesSourceId;
-      if (replacesSourceId) {
-        const previous = await this.store.getSource(projectId, replacesSourceId);
-        if (!previous) throw new Error('REQUIREMENT_SOURCE_NOT_FOUND');
-        if (previous.sha256 !== inspected.sha256) throw new Error('REQUIREMENT_SOURCE_REPLACEMENT_CONTENT_MISMATCH');
-        supersedesSourceId = previous.snapshot_id;
-      }
-      const source = { schema: 'workbench/requirement-source-snapshot-v1', snapshot_id: newSourceId(), project_id: projectId, kind, ...inspected,
-        reading_method: 'python-local-path', reading: { method: 'python-local-path', parser: inspected.reading_method,
-          original_snapshot: reading.original_snapshot, readable_snapshot: reading.readable_snapshot, original_preserved: true,
-          primary_snapshot: 'readable_snapshot' }, document_version: documentVersion, document_status: documentStatus,
-        created_at: new Date().toISOString(), model_analysis_status: 'NOT_RUN',
-        ...(supersedesSourceId ? { supersedes_source_id: supersedesSourceId } : {}) };
+    return { kind, documentVersion, documentStatus, replacesSourceId, filePath };
+  }
+  async uploadLocal(projectId, { originalPath, ...input } = {}) {
+    this.#writable();
+    await this.#project(projectId);
+    const options = this.#localOptions({ ...input, filePath: originalPath });
+    this.#writable();
+    const lease = acquireReader({ projectId });
+    return this.#trackRead(lease, this.#readDocument(projectId, options, lease, newSourceId()));
+  }
+  async #trackRead(lease, operation) {
+    this.#documentReads.set(lease.controller, lease.donePromise);
+    lease.onReapComplete = () => this.#documentReads.delete(lease.controller);
+    try { return await operation; }
+    finally { if (!lease.reaping) this.#releaseLocalRead(lease); }
+  }
+  async #readDocument(projectId, { filePath, kind, documentVersion, documentStatus, replacesSourceId }, lease, sourceId, onTrace, commit) {
+    const { controller } = lease;
+    const { fileName, originalBody, readableBody, reading } = await this.nativeDocumentReader({
+      originalPath: filePath, extensions: ['.docx', '.xlsx'], signal: controller.signal, onTrace, lease });
+    if (!Buffer.isBuffer(originalBody) || !Buffer.isBuffer(readableBody) || reading?.method !== 'python-local-path' ||
+      reading.original_snapshot?.bytes !== originalBody.length || reading.original_snapshot?.sha256 !== sha256(originalBody) ||
+      reading.readable_snapshot?.bytes !== readableBody.length || reading.readable_snapshot?.sha256 !== sha256(readableBody) ||
+      reading.original_preserved !== true) throw new Error('REQUIREMENT_SOURCE_INTEGRITY_FAILED');
+    let inspected;
+    try { inspected = await inspectUploadedDocument({ kind, fileName, body: readableBody }, controller.signal); }
+    catch (error) {
+      await diagnostics.record('local-python', 'requirements.parse_failed', { phase: 'PARSER', code: error.message,
+        extension: path.extname(fileName).toLowerCase(), original_snapshot: reading.original_snapshot, readable_snapshot: reading.readable_snapshot }, 'error');
+      if (['REQUIREMENT_DOCX_INVALID_ZIP', 'XLSX_INVALID_ZIP'].includes(error.message)) throw new Error('REQUIREMENT_LOCAL_PYTHON_READ_FAILED', { cause: error });
+      throw error;
+    }
+    this.#writable();
+    let supersedesSourceId;
+    if (replacesSourceId) {
+      const previous = await this.workspaceQueue(projectId, () => this.store.getSource(projectId, replacesSourceId));
+      if (!previous) throw new Error('REQUIREMENT_SOURCE_NOT_FOUND');
+      if (previous.sha256 !== inspected.sha256) throw new Error('REQUIREMENT_SOURCE_REPLACEMENT_CONTENT_MISMATCH');
+      supersedesSourceId = previous.snapshot_id;
+    }
+    const source = { schema: 'workbench/requirement-source-snapshot-v1', snapshot_id: sourceId, project_id: projectId, kind, ...inspected,
+      reading_method: 'python-local-path', reading: { method: 'python-local-path', parser: inspected.reading_method,
+        original_snapshot: reading.original_snapshot, readable_snapshot: reading.readable_snapshot, original_preserved: true,
+        primary_snapshot: 'readable_snapshot' }, document_version: documentVersion, document_status: documentStatus,
+      created_at: new Date().toISOString(), model_analysis_status: 'NOT_RUN',
+      ...(supersedesSourceId ? { supersedes_source_id: supersedesSourceId } : {}) };
+    if (controller.signal.aborted) throw Error('REQUIREMENT_PYTHON_READ_CANCELLED');
+    const write = async () => {
       const saved = await this.store.createSource(projectId, source, readableBody, { originalBody });
       await diagnostics.record('local-python', 'requirements.source_saved', { phase: 'SOURCE_FROZEN', source_id: saved.snapshot_id,
         kind, parser: inspected.reading_method, original_snapshot: reading.original_snapshot, readable_snapshot: reading.readable_snapshot });
       return saved;
-    })();
-    this.#documentReads.set(controller, operation);
-    try { return await operation; } finally { this.#documentReads.delete(controller); }
+    };
+    return commit ? commit(source, write) : this.workspaceQueue(projectId, write);
+  }
+  async workspace(projectId, open = false) {
+    await this.#project(projectId);
+    const view = open ? await this.workspaceStore.openWorkspace(projectId) : await this.workspaceStore.inspectWorkspace(projectId);
+    return { ...view, reader_owner: readerOwnerFor(projectId) };
+  }
+  async patchWorkspace(projectId, body) {
+    await this.#project(projectId);
+    return this.workspaceStore.patchDraft(projectId, body);
+  }
+  async resetWorkspace(projectId, body) {
+    await this.#project(projectId);
+    if (this.#confirming.has(projectId)) throw Object.assign(Error('WORKSPACE_TASK_BUSY'), { blocking_task: this.#confirming.get(projectId) });
+    return this.workspaceStore.reset(projectId, body, () => readerOwnerFor(projectId) === 'THIS_PROJECT');
+  }
+  async getCurrentLocalRead(projectId) {
+    await this.#project(projectId);
+    return this.workspaceQueue(projectId, async () => ({
+      read: publicRead((await this.workspaceStore.persisted(projectId))?.local_read),
+      reader_owner: readerOwnerFor(projectId)
+    }));
+  }
+  async startLocalRead(projectId, input) {
+    this.#writable();
+    await this.#project(projectId);
+    const { request_id, epoch } = input;
+    required(request_id, 'REQUIREMENT_LOCAL_REQUEST_INVALID', 128);
+    const options = this.#localOptions(input);
+    const request_hash = sha256(JSON.stringify(options));
+    let lease;
+    try {
+      const read = await this.workspaceStore.mutate(projectId, workspace => {
+        checkEpoch(workspace, epoch);
+        const previous = workspace.local_read?.request_id === request_id ? workspace.local_read :
+          workspace.previous_reads?.find(read => read.request_id === request_id);
+        if (previous) {
+          if (previous.request_hash !== request_hash) throw Error('REQUIREMENT_LOCAL_READ_CONFLICT');
+          return previous;
+        }
+        this.#writable();
+        if (inProgress(workspace.local_read) && readerOwnerFor(projectId) === 'FREE')
+          throw Object.assign(Error('REQUIREMENT_LOCAL_READER_BUSY'), {read_id:workspace.local_read.read_id});
+        const readId = `read-${randomUUID()}`;
+        lease = acquireReader({ projectId, readId, epoch });
+        this.#documentReads.set(lease.controller, lease.donePromise);
+        if (workspace.local_read) (workspace.previous_reads ??= []).push(workspace.local_read);
+        const at = new Date().toISOString();
+        lease.phase = options.filePath ? 'READING' : 'WAITING_SELECTION';
+        workspace.local_read = { read_id: readId, request_id, request_hash, epoch, phase: lease.phase,
+          source_id: newSourceId(), file_name: null, error: null, started_at: at, updated_at: at, finished_at: null, committing: false };
+        return workspace.local_read;
+      });
+      if (lease) {
+        lease.handoff = this.#runLocalRead(projectId, options, lease, read).catch(error => {
+          if (!lease.reaping) this.#releaseLocalRead(lease);
+          return diagnostics.record('local-python', 'state.persist_failed', { error }, 'error');
+        });
+      }
+      return { read: publicRead(read), reader_owner: readerOwnerFor(projectId) };
+    } catch (error) {
+      if (lease) this.#releaseLocalRead(lease);
+      throw error;
+    }
+  }
+  #releaseLocalRead(lease, result) {
+    this.#documentReads.delete(lease.controller);
+    releaseReader(lease, result);
+  }
+  async #runLocalRead(projectId, options, lease, read) {
+    const finish = result => this.#releaseLocalRead(lease, result);
+    const change = (operation, afterWrite) => this.workspaceStore.mutate(projectId, workspace => {
+      if (workspace.local_read?.read_id === read.read_id) {
+        operation(workspace.local_read);
+        workspace.local_read.updated_at = new Date().toISOString();
+        return publicRead(workspace.local_read);
+      }
+    }, afterWrite);
+    const trace = row => {
+      if (row.phase === 'SELECTION_COMPLETE') return change(current => {
+        if (current.phase === 'WAITING_SELECTION') current.phase = lease.phase = 'READING';
+      });
+    };
+    let landedSource;
+    const commit = async (source, write) => {
+      await change(current => {
+        if (lease.controller.signal.aborted) throw Error('REQUIREMENT_PYTHON_READ_CANCELLED');
+        current.committing = true;
+        current.file_name = source.file_name;
+      });
+      await this.workspaceStore.mutate(projectId, async workspace => {
+        landedSource = await write();
+        if (workspace.local_read?.read_id === read.read_id) {
+          this.#completeRead(workspace, source);
+          return publicRead(workspace.local_read);
+        }
+      }, finish);
+      return source;
+    };
+    try { await this.#readDocument(projectId, options, lease, read.source_id, trace, commit); }
+    catch (error) {
+      if (landedSource) {
+        // The source landed before the workspace write failed. Replay only the attachment.
+        return this.workspaceStore.mutate(projectId, workspace => {
+          if (workspace.local_read?.read_id !== read.read_id) return;
+          this.#completeRead(workspace, landedSource);
+          return publicRead(workspace.local_read);
+        }, finish);
+      }
+      const code = lease.stopCode ?? errorCode(error, 'REQUIREMENT_LOCAL_PYTHON_READ_FAILED');
+      const cancelled = ['REQUIREMENT_LOCAL_PICK_CANCELLED','REQUIREMENT_PYTHON_READ_CANCELLED','XLSX_READ_CANCELLED'].includes(code) ||
+        (lease.controller.signal.aborted && code === 'REQUIREMENT_SERVICE_NOT_ACCEPTING');
+      const terminal = current => {
+        Object.assign(current, { phase: cancelled ? 'CANCELLED' : 'FAILED', committing: false,
+          error: cancelled ? null : code, finished_at: new Date().toISOString() });
+      };
+      if (lease.reaping) {
+        lease.onReapComplete = async () => {
+          try { return await change(terminal); }
+          finally { this.#documentReads.delete(lease.controller); }
+        };
+        await change(current => { current.phase = 'STOP_UNCONFIRMED'; current.error = error.message; });
+      } else await change(terminal, finish);
+    }
+  }
+  #completeRead(workspace, source) {
+    const read = workspace.local_read;
+    if (workspace.epoch === read.epoch) attachSource(workspace, source.snapshot_id, source.supersedes_source_id);
+    const at = new Date().toISOString();
+    Object.assign(read, { phase: 'COMPLETED', committing: false, file_name: source.file_name, error: null, finished_at: at, updated_at: at });
+  }
+  async cancelLocalRead(projectId, readId, input) {
+    await this.#project(projectId);
+    let done;
+    const read = await this.workspaceStore.mutate(projectId, workspace => {
+      const current = workspace.local_read?.read_id === readId ? workspace.local_read :
+        workspace.previous_reads?.find(read => read.read_id === readId);
+      if (!current) throw Error('REQUIREMENT_LOCAL_READ_NOT_FOUND');
+      checkEpoch(workspace, input?.epoch);
+      const lease = readerFor(projectId, readId);
+      if (lease) {
+        if (current.phase === 'STOP_UNCONFIRMED') return publicRead(current);
+        if (inProgress(current) && !current.committing) {
+          current.phase = 'CANCELLING';
+          current.updated_at = new Date().toISOString();
+          done = cancelReader(lease);
+        } else done = lease.donePromise;
+      }
+      return publicRead(current);
+    });
+    if (!done) return { status: 200, read };
+    const result = await done;
+    if (!result?.stop_unconfirmed && !result?.finishing) return { status: 200, read: result };
+    const latest = await this.workspaceStore.mutate(projectId, workspace => {
+      const current = workspace.local_read?.read_id === readId ? workspace.local_read :
+        workspace.previous_reads.find(read => read.read_id === readId);
+      if (result.stop_unconfirmed && inProgress(current) && !current.committing) {
+        current.phase = 'STOP_UNCONFIRMED';
+        current.error = 'REQUIREMENT_LOCAL_STOP_UNCONFIRMED';
+        current.updated_at = new Date().toISOString();
+      }
+      return publicRead(current);
+    });
+    return { status: 200, read: latest };
+  }
+  async #reconcileRead(projectId) {
+    if (!inProgress((await this.workspaceStore.persisted(projectId))?.local_read)) return;
+    await this.workspaceStore.mutate(projectId, async workspace => {
+      const read = workspace.local_read;
+      let source;
+      if (read.committing) {
+        try { source = await this.store.getSource(projectId, read.source_id); }
+        catch (error) {
+          if (error.code !== 'ENOENT' && !(error instanceof SyntaxError) &&
+              !['REQUIREMENT_SOURCE_INTEGRITY_FAILED','REQUIREMENT_SOURCE_CORRUPT'].includes(error.message)) throw error;
+        }
+      }
+      if (source) this.#completeRead(workspace, source);
+      else {
+        const at = new Date().toISOString();
+        Object.assign(read, { phase: 'INTERRUPTED', committing: false, updated_at: at, finished_at: at });
+      }
+    });
   }
   // Compatibility name; new and old callers now use the same native Python picker.
   async uploadOffice(projectId, options = {}) { return this.uploadLocal(projectId, options); }
-  async getSource(projectId, sourceId) {
-    await this.#project(projectId);
+  getSource(projectId, sourceId, snapshot) { return this.workspaceQueue(projectId, () => this.#getSource(projectId, sourceId, snapshot)); }
+  async #getSource(projectId, sourceId, snapshot) {
+    if (!snapshot) await this.#project(projectId);
     const source = await this.store.getSource(projectId, sourceId);
     if (!source) throw new Error('REQUIREMENT_SOURCE_NOT_FOUND');
     return source;
   }
-  async getImage(projectId, sourceId, embeddedId = null) {
-    const source = await this.getSource(projectId, sourceId);
+  getImage(projectId, sourceId, embeddedId = null) {
+    return this.workspaceQueue(projectId, () => this.#getImage(projectId, sourceId, embeddedId));
+  }
+  async #getImage(projectId, sourceId, embeddedId) {
+    const source = await this.#getSource(projectId, sourceId);
     if (embeddedId) {
       if (!/^image-[1-9][0-9]{0,2}$/.test(embeddedId) || source.extension !== '.docx') throw new Error('REQUIREMENT_IMAGE_REQUIRED');
       const body = await this.store.getSourceBytes(projectId, sourceId);
@@ -398,7 +629,45 @@ export class RequirementsManager {
     const [part] = prepareImageParts([source], new Map([[sourceId, body]]));
     return { body, mime_type: part.mime_type, sha256: source.sha256 };
   }
-  async createDesign(projectId, { sourceIds, scope, allowModelText = false, allowModelImages = false, qualityMode: requestedQualityMode = 'STANDARD' } = {}) {
+  #designWrite(projectId, designId, operation) {
+    if (!this.workspaceStore) return operation(null);
+    return this.workspaceStore.mutate(projectId, workspace => {
+      if (designId && !workspace.active_design_ids.includes(designId)) throw Error('WORKSPACE_HISTORY_READ_ONLY');
+      return operation(workspace);
+    });
+  }
+  createDesign(projectId, input) {
+    return this.#designWrite(projectId, null, async workspace => {
+      const plan = input?.batch_plan;
+      if (plan != null && !validBatchPlan(plan)) throw Error('WORKSPACE_DRAFT_INVALID');
+      const design = await this.#createDesign(projectId, input);
+      if (workspace) {
+        if (plan) {
+          const batch = structuredClone(plan);
+          const previous = workspace.legacy.batch_plan;
+          for (const [index, item] of batch.items.entries()) {
+            const prior = previous?.items[index];
+            if (prior?.scope === item.scope && !item.design_id && !item.designId && prior?.design_id)
+              item.design_id = prior.design_id;
+          }
+          const item = batch.items.find(i => !i.design_id && !i.designId && i.scope === design.scope.description);
+          if (item) item.design_id = design.design_id;
+          else batch.items.push({ design_id: design.design_id, scope: design.scope.description, status: design.status });
+          workspace.legacy.batch_plan = batch;
+        } else {
+          const previous = workspace.current_design_id;
+          if (previous && !workspace.legacy.batch_plan?.items.some(i => (i.design_id ?? i.designId) === previous)) {
+            const old = await this.store.getDesign(projectId, previous);
+            if (!old?.revision_basis) workspace.active_design_ids = workspace.active_design_ids.filter(id => id !== previous);
+          }
+          workspace.current_design_id = design.design_id;
+        }
+        workspace.active_design_ids.push(design.design_id);
+      }
+      return design;
+    });
+  }
+  async #createDesign(projectId, { sourceIds, scope, allowModelText = false, allowModelImages = false, qualityMode: requestedQualityMode = 'STANDARD' } = {}) {
     this.#writable();
     const project = await this.#project(projectId);
     requestedIds(sourceIds, 'REQUIREMENT_DESIGN_SOURCES_REQUIRED', 20);
@@ -439,18 +708,27 @@ export class RequirementsManager {
     };
     return this.store.createDesign(projectId, design);
   }
-  async getDesign(projectId, designId) {
+  getDesign(projectId, designId) { return this.workspaceQueue(projectId, () => this.#getDesign(projectId, designId)); }
+  async #getDesign(projectId, designId) {
     const project = await this.#project(projectId);
     const design = await this.store.getDesign(projectId, designId);
     if (!design) throw new Error('REQUIREMENT_DESIGN_NOT_FOUND');
     return { ...design, sourceProjectRevision: design.projectRevision, projectRevision: project.revision };
   }
-  async listDesigns(projectId) { await this.#project(projectId); return this.store.listDesigns(projectId); }
-  async startGeneration(projectId, designId, { revision, allowModelText, allowModelImages = false } = {}) {
+  async listDesigns(projectId) { await this.#project(projectId); return this.workspaceQueue(projectId, () => this.store.listDesigns(projectId)); }
+  startGeneration(projectId, designId, input) {
+    return this.#designWrite(projectId, designId, async workspace => {
+      const result = await this.#startGeneration(projectId, designId, input);
+      if (workspace) workspace.current_design_id = designId;
+      return result;
+    });
+  }
+  async #startGeneration(projectId, designId, { revision, allowModelText, allowModelImages = false } = {}) {
     this.#writable();
     if (this.#active) {
       const active = this.#active;
-      const saved = active.sent ? await this.store.getDesign(active.projectId, active.designId) : null;
+      if (active.projectId !== projectId) throw Error('REQUIREMENT_MODEL_BUSY');
+      const saved = active.sent ? await this.store.getDesign(projectId, active.designId) : null;
       if (!active.sent || saved?.status === 'RUNNING') throw new Error('REQUIREMENT_MODEL_BUSY');
       await active.settled;
     }
@@ -462,7 +740,7 @@ export class RequirementsManager {
     const task = { projectId, designId, taskId, controller, sent: false, settled: new Promise((resolve) => { settle = resolve; }) };
     this.#active = task;
     try {
-      const design = await this.getDesign(projectId, designId);
+      const design = await this.#getDesign(projectId, designId);
       if (design.revision !== revision) throw new Error('REQUIREMENT_REVISION_CONFLICT');
       if (design.status !== 'DRAFT' && design.status !== 'FAILED') throw new Error('REQUIREMENT_MODEL_STATE_INVALID');
       const checked = qualityMode(design.quality_mode) === 'CHECKED';
@@ -509,15 +787,18 @@ export class RequirementsManager {
       throw error;
     }
   }
+  #updateGeneration(projectId, designId, revision, operation) {
+    return this.workspaceQueue(projectId, () => this.store.updateDesign(projectId, designId, revision, operation));
+  }
   async #qualityCall(task, stage, input, reserved = false) {
     if (!reserved && task.controller.signal.aborted) throw new Error('REQUIREMENT_MODEL_CANCELLED');
-    let current = await this.store.getDesign(task.projectId, task.designId);
+    let current = await this.workspaceQueue(task.projectId, () => this.store.getDesign(task.projectId, task.designId));
     if (!reserved) {
       if (current.model_requests.length >= 4 || current.model_requests.some((request) => request.stage === stage)) {
         throw new Error('REQUIREMENT_MODEL_BUDGET_EXHAUSTED');
       }
       const at = new Date().toISOString();
-      current = await this.store.updateDesign(task.projectId, task.designId, current.revision, (design) => {
+      current = await this.#updateGeneration(task.projectId, task.designId, current.revision, (design) => {
         design.model_requests.push({ request_id: `request-${randomUUID()}`, stage,
           status: 'RESERVED', started_at: at, finished_at: null, max_attempts: 1,
           request_profile: requestProfile(this.modelClient, input), input_sha256: sha256(JSON.stringify(input)) });
@@ -533,7 +814,7 @@ export class RequirementsManager {
       if (task.controller.signal.aborted || this.#shutdownRequested || this.otherActive()) {
         throw new Error('REQUIREMENT_MODEL_CANCELLED');
       }
-      current = await this.store.updateDesign(task.projectId, task.designId, current.revision, (design) => {
+      current = await this.#updateGeneration(task.projectId, task.designId, current.revision, (design) => {
         design.model_requests = design.model_requests.map((request) => request.request_id === requestId ?
           { ...request, status: 'SENT', dispatched_at: new Date().toISOString() } : request);
         return design;
@@ -544,7 +825,7 @@ export class RequirementsManager {
       dispatched = true;
       const result = await this.modelClient.generate({ input, signal: task.controller.signal });
       returnedUsage = result?.usage || null;
-      current = await this.store.updateDesign(task.projectId, task.designId, current.revision, (design) => {
+      current = await this.#updateGeneration(task.projectId, task.designId, current.revision, (design) => {
         design.model_requests = design.model_requests.map((request) => request.request_id === requestId ?
           { ...request, status: 'COMPLETED', finished_at: new Date().toISOString(), usage: returnedUsage } : request);
         design.quality.usage_summary = qualityUsage(design.model_requests);
@@ -553,11 +834,11 @@ export class RequirementsManager {
       if (task.controller.signal.aborted) throw new Error('REQUIREMENT_MODEL_CANCELLED');
       return { result, current };
     } catch (error) {
-      const saved = await this.store.getDesign(task.projectId, task.designId);
+      const saved = await this.workspaceQueue(task.projectId, () => this.store.getDesign(task.projectId, task.designId));
       if (saved?.status === 'RUNNING' && saved.model_requests.some((request) => request.request_id === requestId &&
           ['RESERVED', 'SENT'].includes(request.status))) {
         const diagnostic = modelDiagnostic(error);
-        await this.store.updateDesign(task.projectId, task.designId, saved.revision, (design) => {
+        await this.#updateGeneration(task.projectId, task.designId, saved.revision, (design) => {
           design.model_requests = design.model_requests.map((request) => request.request_id === requestId ?
             { ...request, status: task.controller.signal.aborted || error.message === 'REQUIREMENT_MODEL_CANCELLED' ? 'CANCELLED' : 'FAILED',
               dispatch_state: dispatched ? 'SENT_TO_CLIENT' : 'NOT_SENT',
@@ -578,7 +859,7 @@ export class RequirementsManager {
       lastReturned = generated.result;
       const imageAnalysis = normalizeImageObservations(generated.result.image_observations, started.generation.image_analysis);
       let candidates = checkedCandidates(generated.result, generated.current, sources);
-      let current = await this.store.updateDesign(task.projectId, task.designId, generated.current.revision, (design) => {
+      let current = await this.#updateGeneration(task.projectId, task.designId, generated.current.revision, (design) => {
         design.candidates = candidates;
         design.issues = modelIssues(generated.result);
         design.generation.image_analysis = imageAnalysis;
@@ -593,7 +874,7 @@ export class RequirementsManager {
       const reviewedCall = await this.#qualityCall(task, 'REVIEW', reviewInput);
       lastReturned = reviewedCall.result;
       const reviewed = validateQualityReview(reviewedCall.result, { candidates: current.candidates, design: reviewedCall.current, sources });
-      current = await this.store.updateDesign(task.projectId, task.designId, reviewedCall.current.revision, (design) => {
+      current = await this.#updateGeneration(task.projectId, task.designId, reviewedCall.current.revision, (design) => {
         const prior = design.quality.snapshots.at(-1);
         design.quality.reviews.push({ stage: 'REVIEW', at: new Date().toISOString(), snapshot_sha256: prior.sha256,
           result: structuredClone(reviewed) });
@@ -614,7 +895,7 @@ export class RequirementsManager {
         const repaired = await this.#qualityCall(task, 'REPAIR', repairInput);
         lastReturned = repaired.result;
         candidates = checkedCandidates(repaired.result, repaired.current, sources, current.candidates);
-        current = await this.store.updateDesign(task.projectId, task.designId, repaired.current.revision, (design) => {
+        current = await this.#updateGeneration(task.projectId, task.designId, repaired.current.revision, (design) => {
           design.candidates = candidates;
           design.issues = design.issues.filter((entry) => entry.origin !== 'QUALITY_REVIEW' && entry.origin !== 'PROGRAM_CHECK');
           design.issues.push(...modelIssues(repaired.result));
@@ -630,7 +911,7 @@ export class RequirementsManager {
         const recheckedCall = await this.#qualityCall(task, 'RECHECK', recheckInput);
         lastReturned = recheckedCall.result;
         const rechecked = validateQualityReview(recheckedCall.result, { candidates: current.candidates, design: recheckedCall.current, sources });
-        current = await this.store.updateDesign(task.projectId, task.designId, recheckedCall.current.revision, (design) => {
+        current = await this.#updateGeneration(task.projectId, task.designId, recheckedCall.current.revision, (design) => {
           const prior = design.quality.snapshots.at(-1);
           design.quality.reviews.push({ stage: 'RECHECK', at: new Date().toISOString(), snapshot_sha256: prior.sha256,
             result: structuredClone(rechecked) });
@@ -642,7 +923,7 @@ export class RequirementsManager {
         });
       }
       if (task.controller.signal.aborted) throw new Error('REQUIREMENT_MODEL_CANCELLED');
-      await this.store.updateDesign(task.projectId, task.designId, current.revision, (design) => {
+      await this.#updateGeneration(task.projectId, task.designId, current.revision, (design) => {
         design.status = 'PENDING_REVIEW';
         design.generation = { ...design.generation, status: 'COMPLETED', finished_at: new Date().toISOString(),
           model: generated.result.model || null,
@@ -657,8 +938,8 @@ export class RequirementsManager {
       const status = cancelled ? 'CANCELLED' : 'FAILED';
       const code = cancelled ? 'REQUIREMENT_MODEL_CANCELLED' : errorCode(error, 'REQUIREMENT_MODEL_FAILED');
       try {
-        const current = await this.store.getDesign(task.projectId, task.designId);
-        if (current?.status === 'RUNNING') await this.store.updateDesign(task.projectId, task.designId, current.revision, (design) => {
+        const current = await this.workspaceQueue(task.projectId, () => this.store.getDesign(task.projectId, task.designId));
+        if (current?.status === 'RUNNING') await this.#updateGeneration(task.projectId, task.designId, current.revision, (design) => {
           design.status = status;
           design.generation = { ...design.generation, status, finished_at: new Date().toISOString(), error: code,
             diagnostic: modelDiagnostic(error),
@@ -704,7 +985,7 @@ export class RequirementsManager {
         if (index > 0) {
           if (current.model_requests.length >= inputs.length) throw new Error('REQUIREMENT_MODEL_BUDGET_EXHAUSTED');
           requestId = `request-${randomUUID()}`;
-          current = await this.store.updateDesign(task.projectId, task.designId, current.revision, design => {
+          current = await this.#updateGeneration(task.projectId, task.designId, current.revision, design => {
             design.model_requests.push({ request_id: requestId, started_at: new Date().toISOString(), status: 'RESERVED', max_attempts: 1,
               request_profile: requestProfile(this.modelClient, input), partition: input.generation_partition || null,
               input_sha256: sha256(JSON.stringify(input)) });
@@ -712,7 +993,7 @@ export class RequirementsManager {
           });
         }
         if (task.controller.signal.aborted || this.#shutdownRequested || this.otherActive()) throw new Error('REQUIREMENT_MODEL_CANCELLED');
-        current = await this.store.updateDesign(task.projectId, task.designId, current.revision, design => {
+        current = await this.#updateGeneration(task.projectId, task.designId, current.revision, design => {
           design.model_requests = design.model_requests.map(request => request.request_id === requestId ?
             { ...request, status: 'SENT', dispatched_at: new Date().toISOString() } : request);
           return design;
@@ -730,7 +1011,7 @@ export class RequirementsManager {
           candidates[type] = result.candidates[type].map(raw => normalizeCandidate(raw, type, current, sources));
         }
         const imageAnalysis = normalizeImageObservations(result.image_observations, started.generation.image_analysis);
-        current = await this.store.updateDesign(task.projectId, task.designId, current.revision, design => {
+        current = await this.#updateGeneration(task.projectId, task.designId, current.revision, design => {
           for (const type of ['UI', 'BACKEND']) design.candidates[type].push(...candidates[type]);
           for (const issue of modelIssues(result)) {
             if (!design.issues.some(prior => prior.code === issue.code && prior.severity === issue.severity && prior.message === issue.message))
@@ -745,15 +1026,15 @@ export class RequirementsManager {
         });
         if (task.controller.signal.aborted) throw new Error('REQUIREMENT_MODEL_CANCELLED');
       }
-      await this.store.updateDesign(task.projectId, task.designId, current.revision, design => ({ ...design, status: 'PENDING_REVIEW',
+      await this.#updateGeneration(task.projectId, task.designId, current.revision, design => ({ ...design, status: 'PENDING_REVIEW',
         generation: { ...design.generation, status: 'COMPLETED', finished_at: new Date().toISOString() } }));
     } catch (error) {
       const status = task.controller.signal.aborted ? 'CANCELLED' : 'FAILED';
       const code = task.controller.signal.aborted ? 'REQUIREMENT_MODEL_CANCELLED' : errorCode(error, 'REQUIREMENT_MODEL_FAILED');
       const diagnostic = modelDiagnostic(error);
       try {
-        const current = await this.store.getDesign(task.projectId, task.designId);
-        if (current?.status === 'RUNNING') await this.store.updateDesign(task.projectId, task.designId, current.revision, design => {
+        const current = await this.workspaceQueue(task.projectId, () => this.store.getDesign(task.projectId, task.designId));
+        if (current?.status === 'RUNNING') await this.#updateGeneration(task.projectId, task.designId, current.revision, design => {
           design.status = status;
           design.model_requests = design.model_requests.map(request => request.request_id === requestId && ['RESERVED', 'SENT'].includes(request.status) ?
             { ...request, status, usage: returnedUsage || diagnostic?.usage || null, finished_at: new Date().toISOString(),
@@ -796,9 +1077,20 @@ export class RequirementsManager {
       await this.#active.settled;
     }
   }
-  async editCandidate(projectId, designId, candidateId, { revision, content, decisions = [], coverageDecision = null } = {}) {
+  editCandidate(projectId, designId, candidateId, input) {
+    return this.#designWrite(projectId, designId, async workspace => {
+      const result = await this.#editCandidate(projectId, designId, candidateId, input);
+      if (workspace) {
+        const { revision, ...submitted } = input;
+        clearMatchingEdit(workspace.legacy.candidate_edits, candidateId, submitted);
+        if (input.content) clearMatchingEdit(workspace.legacy.candidate_edits, candidateId, input.content);
+      }
+      return result;
+    });
+  }
+  async #editCandidate(projectId, designId, candidateId, { revision, content, decisions = [], coverageDecision = null } = {}) {
     this.#writable();
-    const design = await this.getDesign(projectId, designId);
+    const design = await this.#getDesign(projectId, designId);
     if (design.revision !== revision) throw new Error('REQUIREMENT_REVISION_CONFLICT');
     if (['RUNNING', 'CONFIRMING'].includes(design.status)) throw new Error('REQUIREMENT_DESIGN_BUSY');
     const sources = await this.#sources(projectId, design.source_refs);
@@ -887,11 +1179,19 @@ export class RequirementsManager {
       current.status = 'PENDING_REVIEW';
       return current;
     });
-    return this.getDesign(projectId, designId);
+    return this.#getDesign(projectId, designId);
   }
-  async reviewDesignIssue(projectId, designId, { revision, issueId, reviewer, decisionText, affectedCandidateIds, noneAffectedConfirmed = false } = {}) {
+  reviewDesignIssue(projectId, designId, input) {
+    return this.#designWrite(projectId, designId, async workspace => {
+      const result = await this.#reviewDesignIssue(projectId, designId, input);
+      const { revision, issueId, ...edit } = input;
+      if (workspace) clearMatchingEdit(workspace.legacy.issue_edits, issueId, edit);
+      return result;
+    });
+  }
+  async #reviewDesignIssue(projectId, designId, { revision, issueId, reviewer, decisionText, affectedCandidateIds, noneAffectedConfirmed = false } = {}) {
     this.#writable();
-    const design = await this.getDesign(projectId, designId);
+    const design = await this.#getDesign(projectId, designId);
     if (design.revision !== revision) throw new Error('REQUIREMENT_REVISION_CONFLICT');
     if (['RUNNING', 'CONFIRMING'].includes(design.status)) throw new Error('REQUIREMENT_DESIGN_BUSY');
     const reviewedBy = required(reviewer, 'REQUIREMENT_REVIEWER_REQUIRED', 120);
@@ -918,12 +1218,20 @@ export class RequirementsManager {
       }
       return current;
     });
-    return this.getDesign(projectId, designId);
+    return this.#getDesign(projectId, designId);
   }
-  async confirmCandidates(projectId, designId, { revision, projectRevision, candidateIds } = {}) {
+  #confirming = new Map();
+  confirmCandidates(projectId, designId, input) {
+    return this.#designWrite(projectId, designId, async () => {
+      this.#confirming.set(projectId, designId);
+      try { return await this.#confirmCandidates(projectId, designId, input); }
+      finally { this.#confirming.delete(projectId); }
+    });
+  }
+  async #confirmCandidates(projectId, designId, { revision, projectRevision, candidateIds } = {}) {
     this.#writable();
     if (typeof this.confirmCases !== 'function') throw new Error('REQUIREMENT_CONFIRM_SINK_UNAVAILABLE');
-    const design = await this.getDesign(projectId, designId);
+    const design = await this.#getDesign(projectId, designId);
     const ids = requestedIds(candidateIds, 'REQUIREMENT_CONFIRM_SELECTION_INVALID', 100);
     const confirmationId = `confirmation-${sha256(`${projectId}:${designId}:${revision}:${ids.slice().sort().join(',')}`).slice(0, 32)}`;
     const previous = design.confirmations.find((item) => item.confirmation_id === confirmationId);
@@ -1054,7 +1362,17 @@ export class RequirementsManager {
     });
     return { ...receipt, revision: updated.revision, idempotent: false };
   }
-  async createCaseRevision(projectId, { caseId, caseVersion, contentSha256, projectRevision, reason, requestId } = {}) {
+  #registerRevision(projectId, create) {
+    return this.#designWrite(projectId, null, async workspace => {
+      const design = await create();
+      if (workspace && !workspace.active_design_ids.includes(design.design_id)) workspace.active_design_ids.push(design.design_id);
+      return design;
+    });
+  }
+  createCaseRevision(projectId, input) {
+    return this.#registerRevision(projectId, () => this.#createCaseRevision(projectId, input));
+  }
+  async #createCaseRevision(projectId, { caseId, caseVersion, contentSha256, projectRevision, reason, requestId } = {}) {
     this.#writable();
     if (typeof caseId !== 'string' || !/^case-[a-z0-9-]{8,80}$/.test(caseId) ||
         !Number.isInteger(caseVersion) || caseVersion < 1 ||
@@ -1070,7 +1388,7 @@ export class RequirementsManager {
     if (existing) {
       if (existing.revision_basis?.mode !== 'CASE_DESIGN_CORRECTION' ||
           existing.revision_basis?.request_sha256 !== requestSha) throw new Error('CASE_DESIGN_REVISION_REQUEST_CONFLICT');
-      return { ...await this.getDesign(projectId, designId), idempotent: true };
+      return { ...await this.#getDesign(projectId, designId), idempotent: true };
     }
     const project = await this.#project(projectId);
     if (project.revision !== projectRevision) throw new Error('REQUIREMENT_PROJECT_REVISION_CONFLICT');
@@ -1119,9 +1437,12 @@ export class RequirementsManager {
     });
     design.candidates[oldCandidate.case_type].push(candidate);
     const saved = await this.store.createCaseRevisionDesign(projectId, design);
-    return { ...await this.getDesign(projectId, saved.design.design_id), idempotent: saved.idempotent };
+    return { ...await this.#getDesign(projectId, saved.design.design_id), idempotent: saved.idempotent };
   }
-  async createBindingRevision(projectId, { caseId, bindingVersion } = {}) {
+  createBindingRevision(projectId, input) {
+    return this.#registerRevision(projectId, () => this.#createBindingRevision(projectId, input));
+  }
+  async #createBindingRevision(projectId, { caseId, bindingVersion } = {}) {
     this.#writable();
     const project = await this.#project(projectId);
     const item = project.cases.find((entry) => entry.case_id === caseId);
@@ -1136,7 +1457,7 @@ export class RequirementsManager {
     if (version.content?.status !== 'CONFIRMED') throw new Error('BINDING_CASE_NOT_CONFIRMED');
     const designId = bindingRevisionDesignId(projectId, caseId, binding.binding_id, bindingVersion);
     const existing = await this.store.getDesign(projectId, designId);
-    if (existing) return this.getDesign(projectId, designId);
+    if (existing) return this.#getDesign(projectId, designId);
     if (item.current_version !== version.version) throw new Error('BINDING_REVISION_TARGET_STALE');
     const origin = version.content?.requirements_origin;
     if (item.root_source?.type !== 'requirements-design' || origin?.project_id !== projectId ||
@@ -1202,9 +1523,10 @@ export class RequirementsManager {
     }
     design.candidates.BACKEND.push(candidate);
     await this.store.createBindingRevisionDesign(projectId, design, binding.binding_id, bindingVersion);
-    return this.getDesign(projectId, designId);
+    return this.#getDesign(projectId, designId);
   }
-  async createBinding(projectId, { caseId, caseVersion, caseContentSha256, protocolSourceId, mappings = [], expectedRevision = 0, confirmation = 'DRAFT', reviewer = '', proposedCaseRevision = null, conflictNote = '' } = {}) {
+  createBinding(projectId, input) { return this.workspaceQueue(projectId, () => this.#createBinding(projectId, input)); }
+  async #createBinding(projectId, { caseId, caseVersion, caseContentSha256, protocolSourceId, mappings = [], expectedRevision = 0, confirmation = 'DRAFT', reviewer = '', proposedCaseRevision = null, conflictNote = '' } = {}) {
     this.#writable();
     const project = await this.#project(projectId);
     const caseItem = project.cases.find((item) => item.case_id === caseId);
@@ -1270,8 +1592,9 @@ export class RequirementsManager {
     };
     return this.store.saveBinding(projectId, caseId, binding, expectedRevision);
   }
-  async getBindings(projectId, caseId) {
-    const project = await this.#project(projectId);
+  getBindings(projectId, caseId, snapshot) { return this.workspaceQueue(projectId, () => this.#getBindings(projectId, caseId, snapshot)); }
+  async #getBindings(projectId, caseId, snapshot) {
+    const project = snapshot ?? await this.#project(projectId);
     const item = project.cases.find((entry) => entry.case_id === caseId);
     if (!item) throw new Error('BINDING_CASE_NOT_FOUND');
     const { bindings } = await this.store.getBindings(projectId, caseId);

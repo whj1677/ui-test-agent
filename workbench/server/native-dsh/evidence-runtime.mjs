@@ -87,14 +87,15 @@ export function install(api, sourceMapping) {
   });
   api.afterEach(async () => {
     await end();
+    let recording;
     if(pageRecording){
-      try{await pageRecording.stop();}catch{errors.push(pageRecording.error || 'CONTINUOUS_RECORDING_INCOMPLETE');recordingError=pageRecording.failureReason;}
+      try{recording=await pageRecording.stop();if(recording.truncated)errors.push(recording.truncate_reason);}catch{errors.push(pageRecording.error || 'CONTINUOUS_RECORDING_INCOMPLETE');recordingError=pageRecording.failureReason;}
       pageRecording=null;
     }
     try { await recorder?.stop(); } catch { errors.push('WINDOW_RECORDING_STOP_FAILED'); }
     recorder = null;
     await safeWrite('unbound-assertions.json', unbound);
-    await safeWrite('runtime-metadata.json', { schema: 'native-step-runtime-v1', ...identity, mapping, test_count: testCount, errors, recording_display:display, recording_error:recordingError });
+    await safeWrite('runtime-metadata.json', { schema: 'native-step-runtime-v1', ...identity, mapping, test_count: testCount, errors, recording_display:display, recording_error:recordingError, continuous_recording:recording });
   });
 }
 

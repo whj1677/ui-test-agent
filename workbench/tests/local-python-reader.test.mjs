@@ -3,16 +3,62 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import {spawn} from 'node:child_process';
+import {createHash} from 'node:crypto';
+import {spawn,execFileSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {readLocalPythonDocument} from '../server/requirements/local-python-reader.mjs';
 import {resolveDocxPython,inspectPythonDocument} from '../server/requirements/python-docx-reader.mjs';
-import {configureDiagnostics} from '../server/diagnostics.mjs';
+import {DiagnosticJournal, diagnostics} from '../server/diagnostics.mjs';
 import {docxFixture} from './fixtures/docx-image-fixture.mjs';
+import {localReaderProcess} from './fixtures/local-reader-process.mjs';
 
 const helper=fileURLToPath(new URL('../server/requirements/local-python-reader.exe',import.meta.url));
 const productWorker=fileURLToPath(new URL('../server/requirements/python-local-snapshot.py',import.meta.url));
 const windows=process.platform==='win32';
+const traceLine = phase => JSON.stringify({schema:'workbench/local-python-diagnostic-v1',phase,elapsed_ms:0}) + '\n';
+
+test('selection after a long rejection trace gets its full read deadline, including a split final row', {skip:!windows}, async () => {
+  const host = localReaderProcess({selectionTimeoutMs:500, readTimeoutMs:250, stopTimeoutMs:1000});
+  const selected = Promise.withResolvers();
+  let selections = 0;
+  const read = host.read({onTrace:() => { selections++; selected.resolve(Date.now()); }});
+  const failure = assert.rejects(read, /REQUIREMENT_LOCAL_PYTHON_TIMEOUT/);
+  const {child, tracePath} = await host.ready;
+  const row = traceLine('SELECTION_COMPLETE');
+  await fs.writeFile(tracePath, traceLine('SELECTION_REJECTED').repeat(132) + row.slice(0, -4));
+  await new Promise(resolve => setTimeout(resolve, 320));
+  assert.equal(selections, 0);
+  await fs.appendFile(tracePath, row.slice(-4));
+  const at = await selected.promise;
+  await until(() => host.kills);
+  assert.ok(Date.now() - at >= 245);
+  child.emit('close', 1);
+  await failure;
+  assert.equal(selections, 1);
+  assert.equal(host.cleanups, 1);
+});
+
+for (const direct of [false, true]) {
+  test('first deadline is for ' + (direct ? 'reading a supplied path' : 'choosing a file'), {skip:!windows}, async () => {
+    const host = localReaderProcess({selectionTimeoutMs:10,readTimeoutMs:120,stopTimeoutMs:1000});
+    const read = host.read(direct ? {originalPath:'C:/unit-test/document.docx'} : {});
+    const failure = assert.rejects(read, direct ? /LOCAL_PYTHON_TIMEOUT/ : /LOCAL_SELECTION_TIMEOUT/);
+    const {child} = await host.ready;
+    await until(() => host.kills);
+    child.emit('close', 1);
+    await failure;
+  });
+}
+
+test('selection already in the trace wins over an expired selection deadline on the same poll', {skip:!windows, timeout:5000}, async () => {
+  const host = localReaderProcess({selectionTimeoutMs:1, readTimeoutMs:150, stopTimeoutMs:1000});
+  const failure = assert.rejects(host.read({}), /REQUIREMENT_LOCAL_PYTHON_TIMEOUT/);
+  const {child, tracePath} = await host.ready;
+  await fs.writeFile(tracePath, traceLine('SELECTION_REJECTED').repeat(105) + traceLine('SELECTION_COMPLETE'));
+  await until(() => host.kills);
+  child.emit('close', 1);
+  await failure;
+});
 async function temp(t) {
   const directory=await fs.mkdtemp(path.join(os.tmpdir(),'local-python-reader-test-'));
   t.after(()=>fs.rm(directory,{recursive:true,force:true}));
@@ -38,7 +84,8 @@ function invoke(request) {
 }
 
 test('native host reads Chinese/space DOCX and XLSX paths, preserves source and emits only metadata', {skip:!windows},async t=>{
-  const directory=await temp(t),journal=configureDiagnostics({root:path.join(directory,'journal'),programRoot:process.cwd(),version:'local-python-test'});
+  const directory=await temp(t),journal=new DiagnosticJournal({root:path.join(directory,'journal')});
+  t.mock.method(diagnostics, 'record', journal.record.bind(journal));
   const docx=path.join(directory,'中文 需求 PRIVATE_NAME.docx'),source=docxFixture({images:[],rule:'PRIVATE_DOCUMENT_MARKER'});
   await fs.writeFile(docx,source);
   const actual=await readLocalPythonDocument({originalPath:docx,extensions:['.docx'],environment:{...process.env,PRIVATE_KEY:'PRIVATE_API_KEY_MARKER'}});
@@ -49,8 +96,13 @@ test('native host reads Chinese/space DOCX and XLSX paths, preserves source and 
   assert.equal(inspected.segments[0].text,'PRIVATE_DOCUMENT_MARKER');
   const xlsx=path.join(directory,'中文 电价.xlsx'),xlsxBody=await fs.readFile(new URL('./fixtures/m3a-excel-fidelity-boundary.xlsx',import.meta.url));
   await fs.writeFile(xlsx,xlsxBody);
+  // Enterprise filters can give the native host encrypted original bytes and Python a readable ZIP.
+  const rawHash=()=>execFileSync('certutil.exe',['-hashfile',xlsx,'SHA256'],{windowsHide:true}).toString().match(/[a-f0-9]{64}/i)[0].toLowerCase();
+  const originalHash=rawHash();
   const sheet=await readLocalPythonDocument({originalPath:xlsx,extensions:['.xlsx']});
-  assert.deepEqual(sheet.originalBody,xlsxBody);assert.deepEqual(sheet.readableBody,xlsxBody);
+  assert.equal(createHash('sha256').update(sheet.originalBody).digest('hex'),originalHash);
+  assert.equal(rawHash(),originalHash);
+  assert.deepEqual(sheet.readableBody,xlsxBody);
   const events=(await journal.export()).events.filter(event=>event.component==='local-python');
   assert.ok(events.some(event=>event.event==='snapshot.captured'&&event.data.readable_container==='ZIP'));
   assert.ok(events.some(event=>event.data.phase==='PYTHON_PATH_READ'));

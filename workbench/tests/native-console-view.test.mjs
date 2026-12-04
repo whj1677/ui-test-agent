@@ -82,8 +82,10 @@ test('main console task summary displays startup diagnostics even without a form
  }]};
  const data={scripts:[],records:[],tasks:[task]},before=JSON.stringify(data),html=nativeTasksHtml(project,data);
  const summary=html.match(/<summary>([\s\S]*?)<\/summary>/)?.[1];
- assert.match(summary,/data-native-diagnostic-summary/);assert.match(summary,/SAVE_MODEL_STAGE/);assert.match(summary,/EACCES/);
- assert.match(summary,/&lt;img src=x onerror=alert\(1\)&gt;/);
+ assert.match(summary,/data-native-diagnostic-summary/);assert.match(summary,/读写权限/);assert.doesNotMatch(summary,/EACCES|SAVE_MODEL_STAGE|<img|&lt;img/);
+ const body = html.slice(html.indexOf('</summary>') + '</summary>'.length);
+ assert.match(body,/SAVE_MODEL_STAGE/);assert.match(body,/EACCES/);
+ assert.match(body,/&lt;img src=x onerror=alert\(1\)&gt;/);
  assert.match(html,/任务故障诊断/);assert.match(html,/0 最近运行通过/);assert.match(html,/任务：<code>t<\/code> · 失败/);
  assert.doesNotMatch(html,/<img|RAW_MESSAGE|RAW_STACK|data-native-run=/);assert.equal(JSON.stringify(data),before);
  assert.doesNotMatch(nativeTasksHtml(project,{tasks:[{task_id:'legacy',status:'FAILED'}]}),/data-native-task-diagnostics/);

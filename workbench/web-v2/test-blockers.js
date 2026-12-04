@@ -1,3 +1,4 @@
+import { describeError, errorDetailsHtml } from './error-messages.js';
 import { esc } from './workflow.js';
 
 const categories = {
@@ -23,7 +24,7 @@ export function testBlockersHtml(task, projectId, { detailed = false } = {}) {
     if (draft?.draft_status !== 'BLOCKED_PRECONDITION') continue;
     const code = Object.hasOwn(categories, draft.blocker?.code) ? draft.blocker.code : 'OTHER_PRECONDITION';
     if (!groups.has(code)) groups.set(code, []);
-    groups.get(code).push({ ...item, reason: draft.blocker?.summary || '本条未记录具体原因，请核对用例前置条件。' });
+    groups.get(code).push({ ...item, reason: draft.blocker?.summary ? describeError(draft.blocker.summary) : '本条未记录具体原因，请核对用例前置条件。' });
   }
   const base = '#/projects/' + encodeURIComponent(projectId);
   const taskId = task.task_id || task.id;
@@ -32,10 +33,11 @@ export function testBlockersHtml(task, projectId, { detailed = false } = {}) {
     const runId = latestRuns.get(item.case_id)?.id || item.run_id;
     return `<a data-nav href="${base}/cases/${encodeURIComponent(item.case_id)}?version=${encodeURIComponent(item.case_version)}&amp;tab=results${runId?'&amp;native_run='+encodeURIComponent(runId):''}">${esc(item.external_id || item.case_id)}</a>`;
   }).join(' ')}</div></section>` : '';
-  if (!total && task.status !== 'BLOCKED') return failedHtml;
-  const heading = total ? `本次有 ${total} 条用例因前置条件未执行` : '本次测试任务已阻塞';
+  if (!total && task.status !== 'BLOCKED' && !(task.status === 'PARTIAL' && task.error)) return failedHtml;
+  const heading = total ? `本次有 ${total} 条用例因前置条件未执行` : task.status === 'PARTIAL' ? '本次测试任务部分完成' : '本次测试任务已阻塞';
   return failedHtml + `<section class="test-blockers" aria-label="测试阻塞原因"><h2>${heading}</h2>
-    ${!total ? `<p>${esc(task.error || '任务未记录逐条原因，请查看任务详情和诊断。')}</p>` : [...groups].map(([code, rows]) => {
+    ${task.error ? `<p>${esc(describeError(task.error, { disk_budget: task.disk_budget }))}</p>${errorDetailsHtml(task.error)}` : !total ? '<p>任务未记录逐条原因，请查看任务详情和诊断。</p>' : ''}
+    ${[...groups].map(([code, rows]) => {
       const [label, action] = categories[code];
       return `<div class="test-blocker-group"><h3>${label} · ${rows.length} 条</h3><p>${action}</p>
         ${detailed ? `<ul>${rows.map(row => `<li><a data-nav href="${base}/cases/${encodeURIComponent(row.case_id)}?version=${encodeURIComponent(row.case_version)}">${esc(row.external_id || row.case_id)}</a> · ${esc(row.reason)}</li>`).join('')}</ul>` : `<p><strong>${esc(rows[0].external_id)}</strong> · ${esc(rows[0].reason)}</p>`}</div>`;

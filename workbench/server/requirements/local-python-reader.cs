@@ -175,6 +175,7 @@ try {
         using (var form = new Form()) {
             form.Text = "测试 Agent · 读取本机文档";
             form.ShowInTaskbar = true;
+            form.TopMost = true;
             form.StartPosition = FormStartPosition.CenterScreen;
             form.FormBorderStyle = FormBorderStyle.FixedDialog;
             form.Width = 760; form.Height = 220;
@@ -197,7 +198,10 @@ try {
                     picker.Title = "选择本机 Word / Excel 文档";
                     picker.Filter = "Word / Excel 文档|" + String.Join(";", filter.ToArray());
                     picker.Multiselect = false; picker.CheckFileExists = true; picker.RestoreDirectory = true;
-                    if (picker.ShowDialog(form) == DialogResult.OK) input.Text = picker.FileName;
+                    form.TopMost = false;
+                    try {
+                        if (picker.ShowDialog(form) == DialogResult.OK) input.Text = picker.FileName;
+                    } finally { form.TopMost = true; form.Activate(); }
                 }
             };
             read.Click += delegate {
@@ -246,7 +250,10 @@ try {
             foreach (Control target in new Control[] { form, hint, input, browse, feedback, read, cancel }) {
                 target.AllowDrop = true; target.DragEnter += enter; target.DragDrop += drop;
             }
-            form.Shown += delegate { Stage("LOCAL_SELECTION_FORM_VISIBLE", "native_picker", true); input.Focus(); };
+            form.Shown += delegate {
+                Stage("LOCAL_SELECTION_FORM_VISIBLE", "native_picker", true);
+                form.BeginInvoke((Action)(() => { form.BringToFront(); form.Activate(); input.Focus(); }));
+            };
             Application.Run(form);
         }
         if (selected == null) throw new InvalidOperationException("REQUIREMENT_LOCAL_PICK_CANCELLED");

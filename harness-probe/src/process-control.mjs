@@ -12,8 +12,10 @@ export async function terminateOwnedTree(child) {
         stdio: 'ignore',
         shell: false,
       });
-      killer.once('error', resolve);
-      killer.once('exit', resolve);
+      const timeout = setTimeout(() => { killer.kill(); resolve(); }, 2_000);
+      const done = () => { clearTimeout(timeout); resolve(); };
+      killer.once('error', done);
+      killer.once('exit', done);
     });
     if (child.exitCode === null) child.kill('SIGKILL');
   } else {
@@ -25,7 +27,7 @@ export function runOwnedProcess(command, args, options = {}) {
   const {
     cwd, env, timeoutMs = 60_000, signal, onStdoutLine, onLifecycle, stdin,
     maxCaptureBytes = 256_000, drainTimeoutMs = DEFAULT_DRAIN_TIMEOUT_MS,
-    terminationGraceMs = DEFAULT_TERMINATION_GRACE_MS,
+    terminationGraceMs = DEFAULT_TERMINATION_GRACE_MS, terminate = terminateOwnedTree,
   } = options;
   return new Promise((resolve) => {
     let stdout = '';
@@ -50,8 +52,7 @@ export function runOwnedProcess(command, args, options = {}) {
       if (!operation || observerError) return;
       lifecycleQueue = lifecycleQueue.then(operation).catch((error) => {
         observerError = { code: error?.code || 'LIFECYCLE_OBSERVER_FAILED', message: error?.message || String(error) };
-        if (!termination) termination = 'observer_error';
-        void terminateOwnedTree(child);
+        requestTermination('observer_error');
       });
     };
     const queueLifecycle = (event) => queueObserver(onLifecycle ? () => onLifecycle(event) : null);
@@ -87,12 +88,12 @@ export function runOwnedProcess(command, args, options = {}) {
         pid: child?.pid ?? null, parentPid: process.pid, exitObserved, closeObserved,
         outputComplete, trailingStdoutLine, observerError });
     };
-    const requestTermination = async (reason) => {
+    const requestTermination = (reason) => {
       if (termination) return;
       termination = reason;
       queueLifecycle({ type: 'termination_requested', at: new Date().toISOString(), reason });
-      await terminateOwnedTree(child);
-      if (!settled && !terminationTimer) terminationTimer = setTimeout(() => void finish(false), terminationGraceMs);
+      terminationTimer = setTimeout(() => void finish(false), terminationGraceMs);
+      void terminate(child).catch(error => { processError ||= error.message; });
     };
     const abort = () => {
       const reason = typeof signal?.reason === 'string' ? signal.reason : 'cancelled';

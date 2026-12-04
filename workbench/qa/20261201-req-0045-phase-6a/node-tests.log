@@ -1,0 +1,31 @@
+✔ old portable/Inno directory resolves; dry-run changes no bytes or user state (113.284ms)
+✔ upgrade and repeat preserve environment/data and update the exact integrity records (393.0081ms)
+✔ explicit rollback restores all original program bytes and preserves user/environment sentinels (631.7666ms)
+✔ injected mid-update failure automatically restores only files actually changed (250.6468ms)
+✔ running workbench and unknown source versions are refused before any update (79.1511ms)
+✔ modified patch payload and path traversal cannot write program or user files (93.6452ms)
+✔ rollback refuses later manual edits and does not overwrite them (382.2899ms)
+✔ native workspace check, upgrade, repeat and ID-filtered rollback preserve portable integrity (781.706ms)
+✔ native text replacements retain literal dollar expressions and exact SHA-256 (471.6785ms)
+✔ PREPARED recovery clears stale locks, validates every file and restores only applied bytes (830.4343ms)
+✔ native upgrade rejects missing or incompatible DSH 0.2.0-rc.2 before writing (135.357ms)
+✔ native release version matches the service identity pattern at the 80-character limit (832.3765ms)
+✔ native upgrade uses its exact allowlist instead of accepting extra requirements files (122.032ms)
+✔ manual rollback journals before restoring and resumes the newest interrupted transaction (1065.9481ms)
+✔ stability installs and replaces exact binary bytes and rolls back both operations (1205.203ms)
+✔ one stability bundle upgrades and restores both baselines without rewriting identical files (1655.4147ms)
+✔ stability rejects a tampered replacement binary before writing any files (170.1446ms)
+✔ workspace-stability-v3 packager and updater allowlist cover the same 105 runtime files (4.01ms)
+▶ one workspace-stability-v3 package checks, upgrades, repeats and rolls back all three baselines
+  ✔ 0.1.1-native.20261118.assistant-transfer (13351.2205ms)
+  ✔ 0.1.1-native.20261118.assistant-transfer+native-ca.1 (13318.0022ms)
+  ✔ 0.1.1-native.20261118.assistant-transfer+native-ca.1+stability.2 (13109.1293ms)
+✔ one workspace-stability-v3 package checks, upgrades, repeats and rolls back all three baselines (42156.216ms)
+ℹ tests 22
+ℹ suites 0
+ℹ pass 22
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 51683.2357

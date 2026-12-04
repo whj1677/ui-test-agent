@@ -1,4 +1,7 @@
+import {StartingRequests} from '../request-receipts.mjs';
+import {stopOwnedJob} from '../windows/owned-process.mjs';
 import fs from 'node:fs/promises';
+import {GROUP_TIMEOUT_MS} from './client.mjs';
 import {ManualChecks, interruptManualChecks} from './manual-checks.mjs';
 import {manualCheckPlan} from '../../web-v2/manual-check-plan.js';
 import { freezeEnvironmentSnapshot } from './environment-snapshot.mjs';
@@ -9,13 +12,14 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import { randomUUID, createHash, timingSafeEqual } from 'node:crypto';
 import { writeAtomicJson } from '../atomic-json.mjs';
+import { checkDiskPreflight } from '../build/evidence-budget.mjs';
 import { executeNativeScript } from './executor.mjs';
 import { buildTranscript } from './transcript.mjs';
 import { staticPreflight, runtimePreflight, combinePreflight } from './preflight.mjs';
 import { bindTaskAccounts, protectTaskAccounts } from './task-accounts.mjs';
 import { formalEntry, normalizedEntry, executionPurpose } from './execution-purpose.mjs';
 import { nativeDshConsole } from './console.mjs';
-import { registerNativeDraft, nativeTaskHelper, nativeTaskOutcome, REGISTER_EXISTING_DRAFT, prepareExistingDraftWorkspace } from './drafts.mjs';
+import { registerNativeDraft, nativeTaskHelper, nativeTaskOutcome, nativeTimeoutMessages, REGISTER_EXISTING_DRAFT, prepareExistingDraftWorkspace } from './drafts.mjs';
 import { previewNativeRerun, createNativeRerun, assertNativeRerunSource, registeredRunEvidence } from './reruns.mjs';
 
 /**
@@ -93,9 +97,11 @@ function matchesWorkspace(directory, workspace) {
 }
 
 export class NativeDshManager {
-  constructor({ root, workspaceRoot = root, caseStore, projectEnvironments, buildManager, client, accepting = () => true, otherActive = () => false, execute = executeNativeScript }) {
-    Object.assign(this, { root, workspaceRoot, caseStore, projectEnvironments, buildManager, client, accepting, otherActive, execute });
+  constructor({ root, workspaceRoot = root, caseStore, projectEnvironments, buildManager, client, accepting = () => true, otherActive = () => false, execute = executeNativeScript, diskPreflight = checkDiskPreflight }) {
+    Object.assign(this, { root, workspaceRoot, caseStore, projectEnvironments, buildManager, client, accepting, otherActive, execute, diskPreflight });
     this.active = null; this.starting = false; this.shutdownRequested = false; this.queue = Promise.resolve(); this.sessionIoQueues = new Map();
+    this.startingRequests = new StartingRequests();
+    this.unconfirmedTasks = new Set();
     this.consoleReads = new Map();
     this.manualChecks = new ManualChecks(this);
   }
@@ -109,7 +115,12 @@ export class NativeDshManager {
       if (!name.startsWith('project-') || !idPattern.test(name)) continue;
       const value = await this.load(name);
       for (const task of value.tasks) if (!terminal.has(task.status)) {
-        if (task.status === 'STOP_UNCONFIRMED') { this.storageFault = true; continue; }
+        if (!await this.confirmJobStopped(name, task)) {
+          task.status = 'STOP_UNCONFIRMED'; task.stage = '尚未确认进程停止，保留运行锁';
+          this.unconfirmedTasks.add(task.id);
+          continue;
+        }
+        this.unconfirmedTasks.delete(task.id);
         task.status = 'INTERRUPTED'; task.stage = '服务中断；保留记录，未自动重开'; task.finished_at = now();
         interruptManualChecks(task);
         for (const item of task.items) if (item.status === 'RUNNING') item.status = 'INTERRUPTED';
@@ -119,10 +130,18 @@ export class NativeDshManager {
   }
   async load(projectId) {
     if (!await this.caseStore.getProject(projectId)) throw Error('NATIVE_DSH_PROJECT_NOT_FOUND');
+    return this.loadSession(projectId);
+  }
+  loadSession(projectId) {
     return this.sessionIo(projectId, () => read(path.join(this.directory(projectId), 'session.json'),
       { schema: 'workbench/native-dsh-v1', project_id: projectId, session_id: null, tasks: [] }));
   }
-  save(value) { return this.sessionIo(value.project_id, () => writeAtomicJson(path.join(this.directory(value.project_id), 'session.json'), value)); }
+  save(value) {
+    return this.sessionIo(value.project_id, async () => {
+      await writeAtomicJson(path.join(this.directory(value.project_id), 'session.json'), value);
+      if (this.active?.projectId === value.project_id) this.active.task = value.tasks.find(t => t.id === this.active.taskId);
+    });
+  }
   sessionIo(projectId, operation) {
     // Windows can deny rename while a poller holds the old session open. This
     // file-access queue includes readers and is deliberately separate from the
@@ -135,6 +154,28 @@ export class NativeDshManager {
     return result;
   }
   serial(fn) { const result = this.queue.then(fn, fn); this.queue = result.catch(() => {}); return result; }
+  get storageFault() { return Boolean(this.persistenceFault || this.unconfirmedTasks.size); }
+  set storageFault(value) { this.persistenceFault = value; }
+  async requestReceipt(projectId, requestId) {
+    if (this.startingRequests.has(projectId, requestId)) return {status:'STARTING', task:null};
+    const task = (await this.load(projectId)).tasks.find(row => row.request_id === requestId);
+    return {status:task ? 'FOUND' : this.startingRequests.has(projectId, requestId) ? 'STARTING' : 'NOT_FOUND', task:task || null};
+  }
+  acceptingWork() { return this.accepting() && !this.shutdownRequested; }
+  async acceptTask(value, task) {
+    if (!this.acceptingWork()) throw Error('NATIVE_DSH_SERVICE_STOPPING');
+    value.tasks.push(task);
+    await this.save(value);
+    if (this.acceptingWork()) return true;
+    Object.assign(task, {status:'INTERRUPTED', stage:'服务关闭，任务未启动', finished_at:now(), elapsed_ms:0});
+    try { await this.save(value); }
+    catch (error) {
+      this.storageFault = true;
+      await this.recordDiagnostic(value.project_id, task.id, error, 'SAVE_TERMINAL_STATE');
+      throw error;
+    }
+    return false;
+  }
   diagnostics() { return { available: Boolean(this.client?.available) && !this.storageFault, active_task_id: this.active?.taskId || null, project_id: this.active?.projectId || null, starting: this.starting, state_unconfirmed: Boolean(this.storageFault), runtime: this.client?.identity || null, last_diagnostic: this.lastDiagnostic || null }; }
   async recordDiagnostic(projectId, taskId, error, phase) {
     await diagnostics.record('native.task','failed',{project_id:projectId,task_id:taskId,phase,error},'error');
@@ -268,29 +309,75 @@ export class NativeDshManager {
     if (!task) throw Error('NATIVE_DSH_TASK_NOT_FOUND');
     return this.projectResults(projectId, task);
   }
+  async classifyRun(projectId, run, item) {
+    let classification = { purpose: 'unclassified', counts_for_case: false };
+    try {
+      if (!item) throw Error('MISSING_CASE');
+      if (run.purpose) classification = executionPurpose(run, item);
+      else {
+        if (!idPattern.test(run.id) || !run.id.startsWith('run-')) throw Error('INVALID_RUN');
+        const manifest = await read(path.join(this.directory(projectId), 'runs', run.id, 'source-manifest.json'), null);
+        if (!manifest || manifest.case_id !== item.external_id || !run.script_sha256 || manifest.script_sha256 !== run.script_sha256 || manifest.files?.find(file => file.path === manifest.entry)?.sha256 !== run.script_sha256) throw Error('UNBOUND_MANIFEST');
+        const entry = normalizedEntry(manifest.entry);
+        classification = { ...(manifest.purpose ? executionPurpose({ entry, purpose: manifest.purpose }, item) : { entry, purpose: entry === formalEntry(item.external_id) ? 'case' : 'diagnostic', counts_for_case: entry === formalEntry(item.external_id) }), classification_source: 'historical-source-manifest' };
+      }
+    } catch { /* Missing or inconsistent evidence never establishes a case pass. */ }
+    return classification;
+  }
+  async taskSummaries(projectId) {
+    const session = await this.load(projectId);
+    if (session.project_id !== projectId) throw Error('NATIVE_DSH_PROJECT_MISMATCH');
+    return { project_id: projectId, tasks: session.tasks.map(task => this.progressSummary(projectId, task)) };
+  }
+  async progress(projectId, taskId) {
+    const task = this.active?.projectId === projectId && this.active.taskId === taskId
+      ? this.active.task : (await this.load(projectId)).tasks.find(task => task.id === taskId);
+    if (!task) throw Error('NATIVE_DSH_TASK_NOT_FOUND');
+    return this.progressSummary(projectId, task);
+  }
+  progressSummary(projectId, stored) {
+    if (stored.project_id && stored.project_id !== projectId) throw Error('NATIVE_DSH_PROJECT_MISMATCH');
+    const active = this.active?.projectId === projectId && this.active.taskId === stored.id ? this.active : null;
+    const task = active?.task || stored;
+    const drafts = new Map((task.drafts || []).map(draft => [draft.case_id, draft.draft_status]));
+    const results = new Map();
+    for (const run of task.runs || []) {
+      if (run.purpose === 'case' && run.counts_for_case === true)
+        results.set(run.case_id, run.evidence_preflight?.business_execution_started === false ? 'NOT_RUN' : run.status);
+    }
+    const items = task.items.map(({case_id, external_id, case_version, status, content_sha256, content, reason}) => ({
+      case_id, external_id, case_version, content_sha256, title: content?.title, reason, draft_status: drafts.get(case_id),
+      status: status === 'RUNNING' ? status : results.get(case_id) || 'NOT_RUN',
+    }));
+    const passed = items.filter(item => item.status === 'PASSED').length;
+    const failed = items.filter(item => ['FAILED', 'ERROR', 'TIMED_OUT'].includes(item.status)).length;
+    const event = task.events?.findLast(e => ['progress','tool/call','tool/result','approval/asked','approval/decided','turn/start','turn/end'].includes(e.type) && e.summary);
+    return { id: task.id, task_id: task.id, project_id: projectId, kind: task.kind || 'DSH_GENERATION_SELF_TEST',
+      execution_mode: task.execution_mode, model_calls: task.model_calls, status: task.status,
+      ...(!['CREATED','PENDING','QUEUED','STARTING','PREPARING','RUNNING','STOPPING','STOP_UNCONFIRMED'].includes(task.status) ? { results_unverified: true } : {}),
+      stage: task.status === 'RUNNING' && active?.evidenceStage || task.stage, created_at: task.created_at, finished_at: task.finished_at,
+      items, current_item: items.find(item => item.status === 'RUNNING') || null, counts: {passed, failed},
+      completed: passed + failed, total: items.length, batch_progress: task.batch_progress,
+      events: event ? [{type: event.type, at: event.at, summary: event.summary}] : [],
+      manual_checks: (task.manual_checks || []).filter(check => check.status === 'WAITING').map(
+        ({id, phase, action, expected, deadline, executed_external_id, order, status}) => ({id, phase, action, expected, deadline, executed_external_id, order, status})),
+      pending_approvals: task.pending_approvals || [], error: task.error, disk_budget: task.disk_budget,
+      stop_unconfirmed: task.status === 'STOP_UNCONFIRMED' || Boolean(active?.unconfirmed) };
+  }
   // Reclassify historical evidence on read; never rewrite the original verdict or file.
   async projectResults(projectId, source) {
     const task = structuredClone(source);
+    if (this.active?.taskId === task.id && this.active.evidenceStage && task.status === 'RUNNING') task.stage = this.active.evidenceStage;
+    const items = new Map(task.items.map(item => [item.case_id, item]));
+    const latest = new Map();
     for (const run of task.runs || []) {
-      const item = task.items.find(item => item.case_id === run.case_id);
-      let classification = { purpose: 'unclassified', counts_for_case: false };
-      try {
-        if (!item) throw Error('MISSING_CASE');
-        if (run.purpose) classification = executionPurpose(run, item);
-        else {
-          if (!idPattern.test(run.id) || !run.id.startsWith('run-')) throw Error('INVALID_RUN');
-          const manifest = await read(path.join(this.directory(projectId), 'runs', run.id, 'source-manifest.json'), null);
-          if (!manifest || manifest.case_id !== item.external_id || !run.script_sha256 || manifest.script_sha256 !== run.script_sha256 || manifest.files?.find(file => file.path === manifest.entry)?.sha256 !== run.script_sha256) throw Error('UNBOUND_MANIFEST');
-          const entry = normalizedEntry(manifest.entry);
-          classification = { ...(manifest.purpose ? executionPurpose({ entry, purpose: manifest.purpose }, item) : { entry, purpose: entry === formalEntry(item.external_id) ? 'case' : 'diagnostic', counts_for_case: entry === formalEntry(item.external_id) }), classification_source: 'historical-source-manifest' };
-        }
-      } catch { /* Missing or inconsistent evidence never establishes a case pass. */ }
-      Object.assign(run, classification);
+      const item = items.get(run.case_id);
+      Object.assign(run, await this.classifyRun(projectId, run, item));
+      if (!latest.has(run.case_id) || run.counts_for_case) latest.set(run.case_id, run.counts_for_case ? run.status : null);
     }
     for (const item of task.items) {
-      const runs = task.runs.filter(run => run.case_id === item.case_id && run.counts_for_case);
-      const status = runs.at(-1)?.status || 'NOT_RUN';
-      if (item.status !== 'RUNNING' && item.status !== status && (task.runs.some(run => run.case_id === item.case_id) || item.status === 'PASSED')) { item.recorded_status = item.status; item.status = status; }
+      const status = latest.get(item.case_id) || 'NOT_RUN';
+      if (item.status !== 'RUNNING' && item.status !== status && (latest.has(item.case_id) || item.status === 'PASSED')) { item.recorded_status = item.status; item.status = status; }
     }
     if (task.kind !== REGISTER_EXISTING_DRAFT && task.status === 'COMPLETED' && !task.items.every(item => item.status === 'PASSED')) {
       task.recorded_status = task.status;
@@ -299,15 +386,17 @@ export class NativeDshManager {
     }
     return task;
   }
-  async update(projectId, taskId, change) {
+  async update(projectId, taskId, change, returnTask = true) {
     return this.serial(async () => {
       let updatePhase = 'LOAD';
       try {
-        const value = await this.load(projectId), task = value.tasks.find(t => t.id === taskId);
+        const value = this.active?.projectId === projectId && this.active.taskId === taskId
+          ? await this.loadSession(projectId) : await this.load(projectId);
+        const task = value.tasks.find(t => t.id === taskId);
         if (!task) throw Error('NATIVE_DSH_TASK_NOT_FOUND');
         updatePhase = 'CHANGE'; await change(task, value);
         updatePhase = 'SAVE'; await this.save(value);
-        updatePhase = 'CLONE'; return structuredClone(task);
+        if (returnTask) { updatePhase = 'CLONE'; return structuredClone(task); }
       } catch (error) {
         if (error && typeof error === 'object' && Object.isExtensible(error)) error.native_update_phase = updatePhase;
         throw error;
@@ -315,7 +404,7 @@ export class NativeDshManager {
     });
   }
   async create(projectId, input = {}) {
-    return this.serial(async () => {
+    return this.startingRequests.track(projectId, input.request_id, this.serial(async () => {
       if (!/^[a-zA-Z0-9-]{8,100}$/.test(input.request_id || '')) throw Error('NATIVE_DSH_REQUEST_INVALID');
       if (input.kind !== undefined && !['DSH_GENERATION_SELF_TEST', REGISTER_EXISTING_DRAFT].includes(input.kind)) throw Error('NATIVE_DSH_TASK_KIND_INVALID');
       const registrationOnly = input.kind === REGISTER_EXISTING_DRAFT;
@@ -369,7 +458,7 @@ export class NativeDshManager {
           if (frozen.some(item => !item.account_plan) && (await this.buildManager.authSessions.check(scope)).status !== 'VALID') throw Error('NATIVE_DSH_LOGIN_REQUIRED');
         } else if (input.accounts?.length) throw Error('NATIVE_DSH_ACCOUNTS_REQUIRED');
         if (registrationOnly) frozen[0].existing_source = await prepareExistingDraftWorkspace(sourceWorkspace, workspace, frozen[0]);
-        if (!this.accepting() || this.shutdownRequested || this.otherActive()) throw Error('NATIVE_DSH_BUSY');
+        if (this.otherActive()) throw Error('NATIVE_DSH_BUSY');
         const task = { id: taskId, project_id: projectId, request_id: input.request_id, request_sha256: requestSha,
           ...(registrationOnly ? { kind: REGISTER_EXISTING_DRAFT, allow_execution: false } : { missing_data_policy: 'FAIL_VERIFIED_ABSENCE' }),
           status: 'RUNNING', stage: registrationOnly ? '正在准备现有稿件登记' : '正在准备项目会话', created_at: now(), session_id: registrationOnly ? null : value.session_id, workspace,
@@ -377,14 +466,15 @@ export class NativeDshManager {
           environment_snapshot: environmentSnapshot,
           items: frozen, runs: [], reply: '', runtime: this.client.identity, usage: null, revision_notes: input.revision_notes?.trim() || '',
           preflight: registrationOnly ? null : combinePreflight(preflightStatic, null) };
-        value.tasks.push(task); await this.save(value);
+        if (!await this.acceptTask(value, task)) return structuredClone(task);
         const active = { projectId, taskId: task.id, controller: new AbortController(), token: randomUUID() + randomUUID(), executePromise: null, registrationOnly };
+        active.task = task;
         this.active = active;
         this.completion = this.process(active, task).finally(() => { if (this.active === active && !active.unconfirmed) this.active = null; });
         this.completion.catch(() => {});
         return structuredClone(task);
       } finally { this.starting = false; }
-    });
+    }));
   }
   async process(active, task) {
     const registrationOnly = task.kind === REGISTER_EXISTING_DRAFT;
@@ -434,9 +524,12 @@ export class NativeDshManager {
         }).catch(error => diagnostic(error));
       }
       // This bridge contains no model key or browser storage state. It is valid only for this task.
+      let manualBudget = 0;
       const manualTimeouts=Object.fromEntries(task.items.flatMap(item=>{
         const count=manualCheckPlan(item.content).length;
-        return count?[[item.case_id,240000+count*600000],[item.external_id,240000+count*600000]]:[];
+        const budget=count*2*this.manualChecks.waitMs;
+        manualBudget+=budget;
+        return count?[[item.case_id,240000+budget],[item.external_id,240000+budget]]:[];
       }));
       const helper = nativeTaskHelper(`http://127.0.0.1:4322/api/case-library/projects/${active.projectId}/native-dsh/tasks/${active.taskId}`, active.token, { registrationOnly, manualTimeouts });
       phase = 'WRITE_EXECUTION_BRIDGE';
@@ -466,9 +559,10 @@ export class NativeDshManager {
       phase = 'RUN_MODEL';
       const batches = [];
       for (let offset = 0; offset < task.items.length; offset += 20) batches.push(task.items.slice(offset, offset + 20));
+      const deadline = Date.parse(task.created_at) + batches.length * GROUP_TIMEOUT_MS + (registrationOnly ? 0 : manualBudget);
       let result, sessionId = task.session_id;
       for (let index = 0; index < batches.length; index++) {
-        if (active.controller.signal.aborted) break;
+        if (!this.acceptingWork() || active.controller.signal.aborted) break;
         const batch = batches[index];
         phase = 'BATCH_CHECK';
         const currentProject = await this.caseStore.getProject(active.projectId);
@@ -489,7 +583,14 @@ export class NativeDshManager {
           cases: batch.map(({ status, ...item }) => item) });
         await this.update(active.projectId, task.id, t => { t.batch_progress = { current: index + 1, total: batches.length, submitted_cases: task.items.length }; t.stage = `正在处理第 ${index + 1}/${batches.length} 批（${batch.length} 条）`; });
         phase = 'RUN_MODEL';
+        if (!this.acceptingWork() || active.controller.signal.aborted) break;
         result = await this.client.run({ workspace, prompt: prompt + `\n当前为第 ${index + 1}/${batches.length} 批，只处理 current-task.json 本批列出的 ${batch.length} 条；结束后由程序推进下一批。` + (task.revision_notes ? `\n${registrationOnly ? '本批登记说明（不得生成、修改或执行脚本）' : '本批修订说明（仅补齐原用例覆盖，不能改写固定输入或扩大范围）'}：\n${task.revision_notes}` : ''), sessionId, signal: active.controller.signal, completionSignal: active.batchCompletion.signal, closeoutCheck: () => closeoutReason(active),
+        deadline, onTimeout: () => active.controller.abort('timeout'),
+        isExternallyActive: () => Boolean(active.executePromise || this.manualChecks.pending.size),
+        progressToken: () => {
+          const reply = active.task.manual_checks?.findLast(check => check.actor);
+          return [active.task.runs.length, active.task.drafts?.length, reply?.id].join('/');
+        },
         onEvent: async event => {
           if (active.closeout && ['tool/call','tool/result'].includes(event.event_type)) {
             active.closeout.lastProgress = Date.now(); if(event.event_type === 'tool/call') active.closeout.tools++;
@@ -522,7 +623,7 @@ export class NativeDshManager {
       phase = 'WAIT_EXECUTION';
       if (active.executePromise) await active.executePromise;
       if (result.busy || result.error === 'NATIVE_DSH_CANCEL_NOT_CONFIRMED') {
-        this.storageFault = true; active.unconfirmed = true; active.release = release;
+        this.unconfirmedTasks.add(task.id); active.hostUnconfirmed = true; active.unconfirmed = true; active.release = release;
       }
       if (active.draftPromise) await active.draftPromise;
       phase = 'SAVE_MODEL_RESULT';
@@ -532,10 +633,11 @@ export class NativeDshManager {
         if (result.selected_model) t.runtime.selected_model = result.selected_model;
         if (result.permissions) t.runtime.permissions = result.permissions;
         if (result.pending_approvals) t.pending_approvals = result.pending_approvals;
-        t.status = nativeTaskOutcome(t, result, active);
+        if (active.hostUnconfirmed) t.host_stop_unconfirmed = true;
+        t.status = !this.acceptingWork() && !active.unconfirmed ? 'INTERRUPTED' : nativeTaskOutcome(t, result, active);
         void diagnostics.record('native.task','finished',{project_id:active.projectId,task_id:task.id,status:t.status,host_stop_confirmed:result.stop_confirmed,run_count:t.runs.length,error:result.error});
         t.error = result.error || (t.runs.length || t.drafts?.length ? null : 'NATIVE_DSH_NO_EXECUTION');
-        t.stage = active.unconfirmed ? '原生会话状态尚未确认，保留运行锁；请检查运行环境' : t.status === 'COMPLETED' ? (registrationOnly ? '登记完成 · 未运行、不计通过' : '本批自测完成') : ['CANCELLED', 'TIMED_OUT'].includes(t.status) ? '已停止，保留脚本和证据' : '本批已结束，请查看各条结果';
+        t.stage = active.unconfirmed ? '原生会话状态尚未确认，保留运行锁；请检查运行环境' : t.status === 'COMPLETED' ? (registrationOnly ? '登记完成 · 未运行、不计通过' : '本批自测完成') : ['CANCELLED', 'TIMED_OUT'].includes(t.status) ? (nativeTimeoutMessages[result.error] || '已停止，保留脚本和证据') : '本批已结束，请查看各条结果';
       });
     } catch (error) {
       await diagnostic(error);
@@ -555,6 +657,7 @@ export class NativeDshManager {
         try {
           await this.update(active.projectId, task.id, t => {
             if (failureState) Object.assign(t, failureState);
+            if (active.hostUnconfirmed) t.host_stop_unconfirmed = true;
             if (!active.unconfirmed && !terminal.has(t.status)) Object.assign(t, {
               status: 'FAILED', error: 'NATIVE_DSH_TERMINAL_STATE_MISSING', stage: 'NATIVE_DSH_TERMINAL_STATE_MISSING' });
             if (!active.unconfirmed) t.finished_at = now();
@@ -577,8 +680,8 @@ export class NativeDshManager {
   async executeRequest(projectId, taskId, input, authorization) {
     if (!this.authorized(projectId, taskId, authorization)) throw Error('NATIVE_DSH_EXECUTION_NOT_AUTHORIZED');
     if (this.active.registrationOnly) throw Error('NATIVE_DSH_EXECUTION_DISABLED');
-    const active = this.active, task = await this.get(projectId, taskId);
-    if (this.active !== active || active.finishing || !this.authorized(projectId, taskId, authorization)) throw Error('NATIVE_DSH_EXECUTION_NOT_AUTHORIZED');
+    const active = this.active, task = active.task;
+    if (active.finishing) throw Error('NATIVE_DSH_EXECUTION_NOT_AUTHORIZED');
     if (task.kind === REGISTER_EXISTING_DRAFT || task.allow_execution === false) throw Error('NATIVE_DSH_EXECUTION_DISABLED');
     if (!/^[\w-]{8,100}$/.test(input?.request_id || '')) throw Error('NATIVE_DSH_REQUEST_INVALID');
     const item = task.items.find(i => i.case_id === input.case_id || i.external_id === input.case_id);
@@ -593,8 +696,10 @@ export class NativeDshManager {
     if (active.executePromise || active.draftPromise) throw Error('NATIVE_DSH_EXECUTOR_BUSY');
     const runId = `run-${randomUUID()}`;
     const operation = async () => {
-      let result;
+      let result, codegate;
       try {
+        codegate = await this.codegate?.freeze(projectId, [item], {build_label: task.software_version,
+          environment: task.environment_identity?.environment_name || task.environment_id, executed_at: now()});
         const binding = await this.projectEnvironments.assert(projectId, 'ui', task.environment_id);
         if (hash(binding.ui_identity) !== hash(task.environment_identity)) throw Error('NATIVE_DSH_ENVIRONMENT_CHANGED');
         const accounts = item.account_plan?.accounts || [];
@@ -609,20 +714,27 @@ export class NativeDshManager {
           executed_case_version: item.case_version, executed_content_sha256: item.content_sha256, executed_external_id: item.external_id,
           ...(item.rerun_source ? { source_run_id: item.rerun_source.source_run_id, rerun_source_task_id: item.rerun_source.source_task_id,
             ...(item.rerun_source.source_kind==='IMPORTED_SCRIPT'?{source_kind:'IMPORTED_SCRIPT',source_draft_id:item.rerun_source.source_draft_id}: {}) } : {}) };
-        await this.update(projectId, taskId, t => { t.stage = `${task.kind === 'FROZEN_SCRIPT_RERUN' ? '正在复跑冻结脚本' : classification.counts_for_case ? '正在自测' : '正在诊断（不计用例结果）'} ${item.external_id}`; if (classification.counts_for_case) t.items.find(i => i.case_id === item.case_id).status = 'RUNNING'; });
+        if (!this.acceptingWork() || active.controller.signal.aborted) return;
+        await this.update(projectId, taskId, t => { delete t.owned_process; t.stage = `${task.kind === 'FROZEN_SCRIPT_RERUN' ? '正在复跑冻结脚本' : classification.counts_for_case ? '正在自测' : '正在诊断（不计用例结果）'} ${item.external_id}`; if (classification.counts_for_case) t.items.find(i => i.case_id === item.case_id).status = 'RUNNING'; }, false);
         const runDirectory=path.join(this.directory(projectId), 'runs', runId), plan=manualCheckPlan(item.content);
-        result = await this.execute({ workspace: active.workspace, runDirectory,
+        if (!this.acceptingWork() || active.controller.signal.aborted) {
+          if (classification.counts_for_case) await this.update(projectId, taskId, t => { t.items.find(i=>i.case_id===item.case_id).status = item.status; }, false);
+          return;
+        }
+        result = await this.execute({ onProgress: event => { if (event.type === 'stage') active.evidenceStage = event.stage; },
+          onOwnedProcess: owner => this.update(projectId, taskId, t => { t.owned_process = {...owner}; }, false), workspace: active.workspace, runDirectory,
           requestManualCheck:(order,phase)=>this.manualChecks.wait({projectId,taskId,identity,plan,runDirectory,signal:active.controller.signal},order,phase),
-          readManualChecks:async()=>{await this.manualChecks.finishRun(runId);return (await this.get(projectId,taskId)).manual_checks?.filter(check=>check.run_id===runId)||[];},
+          readManualChecks:async()=>{await this.manualChecks.finishRun(runId);return active.task.manual_checks?.filter(check=>check.run_id===runId)||[];},
           entry: classification.entry, purpose: classification.purpose, caseId: item.external_id, baseUrl: active.environment.normal_url, storageState, accounts, readAccount,
           browserExecutable: this.buildManager.browserExecutable, executionMode: task.execution_mode || 'FOREGROUND', signal: active.controller.signal, frozenSource, identity, frozenCaseContent: structuredClone(item.content) });
       } catch (error) { result = { status: 'ERROR', error: safeError(error), artifacts: [], finished_at: now() }; }
-      if (result.stop_unconfirmed) { this.storageFault = true; active.unconfirmed = true; }
-      const run = { ...registeredRunEvidence(result, runId), ...classification, id: runId, case_id: item.case_id, external_id: item.external_id, request_id: input.request_id,
+      delete active.evidenceStage;
+      if (result.stop_unconfirmed) { this.unconfirmedTasks.add(taskId); active.unconfirmed = true; }
+      const run = { ...(codegate && {codegate}), ...registeredRunEvidence(result, runId), ...classification, id: runId, case_id: item.case_id, external_id: item.external_id, request_id: input.request_id,
         execution_kind: task.kind || 'DSH_GENERATION_SELF_TEST', ...(item.rerun_source ? { source_task_id: item.rerun_source.source_task_id, source_run_id: item.rerun_source.source_run_id,
           ...(item.rerun_source.source_kind==='IMPORTED_SCRIPT'?{source_kind:'IMPORTED_SCRIPT',source_draft_id:item.rerun_source.source_draft_id}: {}) } : {}),
         request_sha256: requestSha, case_version: item.case_version, case_content_sha256: item.content_sha256, environment_identity: task.environment_identity };
-      await this.update(projectId, taskId, t => { t.runs.push(run); if (classification.counts_for_case) t.items.find(i => i.case_id === item.case_id).status = run.status; t.stage = `${item.external_id}${classification.counts_for_case ? '' : '（诊断，不计用例结果）'}：${run.status}`; });
+      await this.update(projectId, taskId, t => { t.runs.push(run); if (classification.counts_for_case) t.items.find(i => i.case_id === item.case_id).status = run.status; t.stage = `${item.external_id}${classification.counts_for_case ? '' : '（诊断，不计用例结果）'}：${run.status}`; }, false);
       return run;
     };
     active.executePromise = operation();
@@ -630,7 +742,7 @@ export class NativeDshManager {
   }
   async updateCloseout(active) {
     if (!active?.batchCaseIds || this.active !== active) return;
-    const task = await this.get(active.projectId, active.taskId);
+    const task = active.task;
     if (active.registrationOnly) {
       if ([...active.batchCaseIds].every(id => task.drafts?.some(draft=>draft.case_id===id))) {
         await this.update(active.projectId,active.taskId,value=>{value.stage='现有稿件已登记，正在确认 DSH 结束（未执行）';});
@@ -679,12 +791,41 @@ export class NativeDshManager {
     });
   }
   async stop(projectId, taskId) {
-    const task = await this.get(projectId, taskId);
-    if (this.active?.taskId === taskId && this.active.projectId === projectId && !this.active.unconfirmed) {
-      await this.update(projectId, taskId, t => { if (!terminal.has(t.status)) { t.status = 'STOPPING'; t.stage = '正在停止'; } });
-      this.active?.controller.abort('cancelled');
+    const active = this.active;
+    if (active?.projectId === projectId && active.taskId === taskId) {
+      active.stopRequested = true;
+      active.controller.abort('cancelled');
+      if (active.unconfirmed) return this.reconcileStop(projectId, taskId);
+      return this.update(projectId, taskId, task => {
+        if (!terminal.has(task.status) && task.status !== 'STOP_UNCONFIRMED') {
+          task.status = 'STOPPING'; task.stage = '正在停止';
+        }
+      });
     }
-    return terminal.has(task.status) ? task : this.get(projectId, taskId);
+    return this.reconcileStop(projectId, taskId);
+  }
+  async confirmJobStopped(projectId, task) {
+    if (!task.owned_process || task.host_stop_unconfirmed) return false;
+    try { return await stopOwnedJob(task.owned_process); }
+    catch (error) { await this.recordDiagnostic(projectId, task.id, error, 'VERIFY_JOB_CLEARED'); return false; }
+  }
+  async reconcileStop(projectId, taskId) {
+    const active = this.active;
+    const owned = active?.projectId === projectId && active.taskId === taskId;
+    const completion = owned ? this.completion : null;
+    const task = await this.get(projectId, taskId);
+    if (!(owned && (active.unconfirmed || active.stopRequested)) && task.status !== 'STOP_UNCONFIRMED') return task;
+    if (!await this.confirmJobStopped(projectId, task)) return task;
+    await completion;
+    const saved = await this.update(projectId, taskId, t => {
+      if (t.status !== 'STOP_UNCONFIRMED' || t.host_stop_unconfirmed) return;
+      t.status = 'CANCELLED'; t.stage = '已确认进程停止'; t.finished_at = now();
+      for (const item of t.items) if (item.status === 'RUNNING') item.status = 'CANCELLED';
+    });
+    if (saved.status !== 'CANCELLED') return saved;
+    this.unconfirmedTasks.delete(taskId);
+    if (owned && this.active === active) { active.release?.(); this.active = null; }
+    return saved;
   }
   async artifact(projectId, taskId, artifactId) {
     const task = await this.get(projectId, taskId);
@@ -707,7 +848,10 @@ export class NativeDshManager {
   }
   async shutdown() {
     this.shutdownRequested = true; this.active?.controller.abort('cancelled');
-    try { await this.completion; }
+    try {
+      await this.queue;
+      await this.completion;
+    }
     finally { await this.client?.close?.(); }
   }
 }

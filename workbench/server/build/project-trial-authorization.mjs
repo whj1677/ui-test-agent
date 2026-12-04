@@ -30,8 +30,8 @@ export class ProjectTrialAuthorization {
     }
   }
   async save(entries = this.entries) { await this.atomicJson(this.file, { schema, entries }); }
-  async current(entry) {
-    const project = await this.caseStore.getProject(entry.project_id);
+  async current(entry, project) {
+    project ??= await this.caseStore.getProject(entry.project_id);
     const item = project?.cases.find(row => row.case_id === entry.case_id);
     const version = item?.versions.find(row => row.version === entry.case_version);
     if (!version || item.current_version !== entry.case_version || version.content_sha256 !== entry.content_sha256 ||
@@ -112,10 +112,10 @@ export class ProjectTrialAuthorization {
       return structuredClone(entry);
     });
   }
-  async match(selection, configurationSha256) {
+  async match(selection, configurationSha256, project) {
     const entry = this.entries.find(row => same(row, selection) && row.environment_configuration_sha256 === configurationSha256 &&
       row.invalidated_at == null);
-    if (!entry || !(await this.current(entry))) return null;
+    if (!entry || !(await this.current(entry, project))) return null;
     return entry;
   }
   async list(projectId) {

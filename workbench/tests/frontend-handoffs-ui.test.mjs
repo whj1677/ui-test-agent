@@ -3,6 +3,11 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import { chromium } from 'playwright';
 
+const dataUrl = source => `data:text/javascript;base64,${Buffer.from(source).toString('base64')}`;
+const errorMessagesUrl = dataUrl(await fs.readFile(new URL('../web-v2/error-messages.js', import.meta.url)));
+const apiSource = await fs.readFile(new URL('../web-v2/api.js', import.meta.url), 'utf8');
+const apiUrl = dataUrl(apiSource.replace("'./error-messages.js'", JSON.stringify(errorMessagesUrl)));
+
 // Real file input and DOM behavior with an in-memory API; no workbench or SUT is
 // started here. Acceptance against the formal 4322 instance is separate.
 test('file import and version toggle do not submit environment settings or lose a rejected file', async t => {
@@ -10,9 +15,7 @@ test('file import and version toggle do not submit environment settings or lose 
   t.after(() => browser.close());
   const page = await browser.newPage(); page.setDefaultTimeout(7000);
   await page.route('**/*', route => route.abort());
-  const apiSource = await fs.readFile(new URL('../web-v2/api.js', import.meta.url), 'utf8');
-  const apiUrl = `data:text/javascript;base64,${Buffer.from(apiSource).toString('base64')}`;
-  const source = (await fs.readFile(new URL('../web-v2/frontend-handoffs.js', import.meta.url), 'utf8')).replace("'./api.js'", JSON.stringify(apiUrl));
+  const source = (await fs.readFile(new URL('../web-v2/frontend-handoffs.js', import.meta.url), 'utf8')).replace("'./api.js'", JSON.stringify(apiUrl)).replace("'./error-messages.js'", JSON.stringify(errorMessagesUrl));
   const moduleUrl = `data:text/javascript;base64,${Buffer.from(source).toString('base64')}`;
   await page.setContent('<form id="environment"><input name="base_url" value="saved-draft"><button type="submit">保存环境</button></form><section id="handoffs"></section>');
   await page.evaluate(async moduleUrl => {
@@ -56,9 +59,7 @@ test('failed reads are retryable without repeating saved or uncertain writes', a
   t.after(() => browser.close());
   const page = await browser.newPage(); page.setDefaultTimeout(7000);
   await page.route('**/*', route => route.abort());
-  const apiSource = await fs.readFile(new URL('../web-v2/api.js', import.meta.url), 'utf8');
-  const apiUrl = `data:text/javascript;base64,${Buffer.from(apiSource).toString('base64')}`;
-  const source = (await fs.readFile(new URL('../web-v2/frontend-handoffs.js', import.meta.url), 'utf8')).replace("'./api.js'", JSON.stringify(apiUrl));
+  const source = (await fs.readFile(new URL('../web-v2/frontend-handoffs.js', import.meta.url), 'utf8')).replace("'./api.js'", JSON.stringify(apiUrl)).replace("'./error-messages.js'", JSON.stringify(errorMessagesUrl));
   const moduleUrl = `data:text/javascript;base64,${Buffer.from(source).toString('base64')}`;
   await page.setContent('<section id="handoffs"></section>');
   await page.evaluate(async moduleUrl => {
@@ -121,9 +122,7 @@ test('a stuck list read stops waiting and offers a read-only retry', async t => 
   t.after(() => browser.close());
   const page = await browser.newPage(); page.setDefaultTimeout(7000);
   await page.route('**/*', route => route.abort());
-  const apiSource = await fs.readFile(new URL('../web-v2/api.js', import.meta.url), 'utf8');
-  const apiUrl = `data:text/javascript;base64,${Buffer.from(apiSource).toString('base64')}`;
-  const source = (await fs.readFile(new URL('../web-v2/frontend-handoffs.js', import.meta.url), 'utf8')).replace("'./api.js'", JSON.stringify(apiUrl));
+  const source = (await fs.readFile(new URL('../web-v2/frontend-handoffs.js', import.meta.url), 'utf8')).replace("'./api.js'", JSON.stringify(apiUrl)).replace("'./error-messages.js'", JSON.stringify(errorMessagesUrl));
   const moduleUrl = `data:text/javascript;base64,${Buffer.from(source).toString('base64')}`;
   await page.setContent('<section id="handoffs"></section>');
   await page.evaluate(async moduleUrl => {
@@ -151,9 +150,7 @@ test('keyboard toggle restores its row after redraw without stealing moved focus
   t.after(() => browser.close());
   const page = await browser.newPage(); page.setDefaultTimeout(7000);
   await page.route('**/*', route => route.abort());
-  const apiSource = await fs.readFile(new URL('../web-v2/api.js', import.meta.url), 'utf8');
-  const apiUrl = `data:text/javascript;base64,${Buffer.from(apiSource).toString('base64')}`;
-  const source = (await fs.readFile(new URL('../web-v2/frontend-handoffs.js', import.meta.url), 'utf8')).replace("'./api.js'", JSON.stringify(apiUrl));
+  const source = (await fs.readFile(new URL('../web-v2/frontend-handoffs.js', import.meta.url), 'utf8')).replace("'./api.js'", JSON.stringify(apiUrl)).replace("'./error-messages.js'", JSON.stringify(errorMessagesUrl));
   const moduleUrl = `data:text/javascript;base64,${Buffer.from(source).toString('base64')}`;
   await page.setContent('<button id="outside">其他操作</button><section id="handoffs"></section>');
   await page.evaluate(async moduleUrl => {
@@ -187,9 +184,7 @@ test('keyboard retry returns focus to refreshed controls and respects a later us
   const browser = await chromium.launch({ headless: true, executablePath: process.env.WORKBENCH_TEST_BROWSER || 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe' });
   t.after(() => browser.close());
   const page = await browser.newPage(); page.setDefaultTimeout(7000); await page.route('**/*', route => route.abort());
-  const apiSource = await fs.readFile(new URL('../web-v2/api.js', import.meta.url), 'utf8');
-  const apiUrl = `data:text/javascript;base64,${Buffer.from(apiSource).toString('base64')}`;
-  const source = (await fs.readFile(new URL('../web-v2/frontend-handoffs.js', import.meta.url), 'utf8')).replace("'./api.js'", JSON.stringify(apiUrl));
+  const source = (await fs.readFile(new URL('../web-v2/frontend-handoffs.js', import.meta.url), 'utf8')).replace("'./api.js'", JSON.stringify(apiUrl)).replace("'./error-messages.js'", JSON.stringify(errorMessagesUrl));
   const moduleUrl = `data:text/javascript;base64,${Buffer.from(source).toString('base64')}`;
   await page.setContent('<button id="outside">其他操作</button><details open><summary>资料</summary><section id="handoffs"></section></details>');
   await page.evaluate(async moduleUrl => {
@@ -237,9 +232,7 @@ test('a stuck write is unknown even when the client stops waiting and is never r
   t.after(() => browser.close());
   const page = await browser.newPage(); page.setDefaultTimeout(7000);
   await page.route('**/*', route => route.abort());
-  const apiSource = await fs.readFile(new URL('../web-v2/api.js', import.meta.url), 'utf8');
-  const apiUrl = `data:text/javascript;base64,${Buffer.from(apiSource).toString('base64')}`;
-  const source = (await fs.readFile(new URL('../web-v2/frontend-handoffs.js', import.meta.url), 'utf8')).replace("'./api.js'", JSON.stringify(apiUrl));
+  const source = (await fs.readFile(new URL('../web-v2/frontend-handoffs.js', import.meta.url), 'utf8')).replace("'./api.js'", JSON.stringify(apiUrl)).replace("'./error-messages.js'", JSON.stringify(errorMessagesUrl));
   const moduleUrl = `data:text/javascript;base64,${Buffer.from(source).toString('base64')}`;
   await page.setContent('<section id="handoffs"></section>');
   await page.evaluate(async moduleUrl => {
@@ -288,9 +281,7 @@ test('write-in-flight guard survives remount, clears on known outcome and preser
   t.after(() => browser.close());
   const page = await browser.newPage(); page.setDefaultTimeout(7000);
   await page.route('**/*', route => route.abort());
-  const apiSource = await fs.readFile(new URL('../web-v2/api.js', import.meta.url), 'utf8');
-  const apiUrl = `data:text/javascript;base64,${Buffer.from(apiSource).toString('base64')}`;
-  const source = (await fs.readFile(new URL('../web-v2/frontend-handoffs.js', import.meta.url), 'utf8')).replace("'./api.js'", JSON.stringify(apiUrl));
+  const source = (await fs.readFile(new URL('../web-v2/frontend-handoffs.js', import.meta.url), 'utf8')).replace("'./api.js'", JSON.stringify(apiUrl)).replace("'./error-messages.js'", JSON.stringify(errorMessagesUrl));
   const moduleUrl = `data:text/javascript;base64,${Buffer.from(source).toString('base64')}`;
   await page.setContent('<section id="handoffs"></section>');
   await page.evaluate(async moduleUrl => {
@@ -336,9 +327,7 @@ test('write-in-flight guard survives remount, clears on known outcome and preser
 test('a late stale import from another page is rejected without discarding the file or replaying the write', async t => {
   const browser = await chromium.launch({ headless: true, executablePath: process.env.WORKBENCH_TEST_BROWSER || 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe' });
   t.after(() => browser.close());
-  const apiSource = await fs.readFile(new URL('../web-v2/api.js', import.meta.url), 'utf8');
-  const apiUrl = `data:text/javascript;base64,${Buffer.from(apiSource).toString('base64')}`;
-  const source = (await fs.readFile(new URL('../web-v2/frontend-handoffs.js', import.meta.url), 'utf8')).replace("'./api.js'", JSON.stringify(apiUrl));
+  const source = (await fs.readFile(new URL('../web-v2/frontend-handoffs.js', import.meta.url), 'utf8')).replace("'./api.js'", JSON.stringify(apiUrl)).replace("'./error-messages.js'", JSON.stringify(errorMessagesUrl));
   const moduleUrl = `data:text/javascript;base64,${Buffer.from(source).toString('base64')}`;
   const item = { handoff_id: 'handoff-a', sha256: 'a', module: { name: '合成模块', aliases: [] }, imported_at: '2026-11-01', package_id: 'test', page_count: 1, control_count: 1, unresolved: [], enabled: true };
   let revision = 0, releaseFirst, firstReceived;
@@ -404,9 +393,7 @@ test('older or malformed list responses remain readable but do not allow unguard
   const browser = await chromium.launch({ headless: true, executablePath: process.env.WORKBENCH_TEST_BROWSER || 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe' });
   t.after(() => browser.close());
   const page = await browser.newPage(); page.setDefaultTimeout(7000); await page.route('**/*', route => route.abort());
-  const apiSource = await fs.readFile(new URL('../web-v2/api.js', import.meta.url), 'utf8');
-  const apiUrl = `data:text/javascript;base64,${Buffer.from(apiSource).toString('base64')}`;
-  const source = (await fs.readFile(new URL('../web-v2/frontend-handoffs.js', import.meta.url), 'utf8')).replace("'./api.js'", JSON.stringify(apiUrl));
+  const source = (await fs.readFile(new URL('../web-v2/frontend-handoffs.js', import.meta.url), 'utf8')).replace("'./api.js'", JSON.stringify(apiUrl)).replace("'./error-messages.js'", JSON.stringify(errorMessagesUrl));
   const moduleUrl = `data:text/javascript;base64,${Buffer.from(source).toString('base64')}`;
   await page.setContent('<section id="handoffs"></section>');
   await page.evaluate(async moduleUrl => {

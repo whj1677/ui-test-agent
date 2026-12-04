@@ -336,7 +336,7 @@ test('the scripts view receives the selected cases and updates the cases-tab des
   globalThis.window = { addEventListener() {}, removeEventListener() {} };
   globalThis.fetch = async (url, options = {}) => {
     requests.push({ url, options }); let body = {};
-    if (url.endsWith('/environment')) body = { ui: { id: 'ui-env', ready: true }, ui_environment_id: 'ui-env', backend: { id: 'be-env' } };
+    if (url.split('?')[0].endsWith('/environment')) body = { ui: { id: 'ui-env', ready: true }, ui_environment_id: 'ui-env', backend: { id: 'be-env' } };
     else if (url.endsWith('/script-operations/preflight')) body = { items: JSON.parse(options.body).items.map(item => ({ ...item, state: 'QUEUED' })) };
     else if (url.endsWith('/batches/preflight')) body = { items: readyProject.cases.map(item => ({ case_id: item.case_id, case_version: 2, state: 'QUEUED' })) };
     else if (url.includes('/preparation')) body = { items: [], protocols: [] };

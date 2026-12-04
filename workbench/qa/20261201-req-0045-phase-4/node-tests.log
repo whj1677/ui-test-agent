@@ -1,0 +1,2022 @@
+TAP version 13
+# Subtest: state changes require exact local origin and JSON schema
+ok 1 - state changes require exact local origin and JSON schema
+  ---
+  duration_ms: 13.3438
+  type: 'test'
+  ...
+# Subtest: stop route accepts only an empty JSON object from local origin
+ok 2 - stop route accepts only an empty JSON object from local origin
+  ---
+  duration_ms: 1.3648
+  type: 'test'
+  ...
+# Subtest: HTTP error envelope keeps the raw code and includes the disk budget
+ok 3 - HTTP error envelope keeps the raw code and includes the disk budget
+  ---
+  duration_ms: 2.962
+  type: 'test'
+  ...
+# Subtest: report JSON is a UTF-8 attachment and the HTML and snapshot routes keep their formats
+ok 4 - report JSON is a UTF-8 attachment and the HTML and snapshot routes keep their formats
+  ---
+  duration_ms: 4.4259
+  type: 'test'
+  ...
+# Subtest: the workspace serves the standalone error message module as JavaScript
+ok 5 - the workspace serves the standalone error message module as JavaScript
+  ---
+  duration_ms: 4.7829
+  type: 'test'
+  ...
+# Subtest: technical pass is visible without hiding pending requirement review in advanced details
+ok 6 - technical pass is visible without hiding pending requirement review in advanced details
+  ---
+  duration_ms: 1.9376
+  type: 'test'
+  ...
+# Subtest: stopped summary and retry only use this batch, including actual last completed result
+ok 7 - stopped summary and retry only use this batch, including actual last completed result
+  ---
+  duration_ms: 0.8734
+  type: 'test'
+  ...
+# Subtest: stop requested does not fabricate cancelled results or offer retry while current execution runs
+ok 8 - stop requested does not fabricate cancelled results or offer retry while current execution runs
+  ---
+  duration_ms: 0.3082
+  type: 'test'
+  ...
+# Subtest: unknown and blocked results remain separate from passed; titles are escaped
+ok 9 - unknown and blocked results remain separate from passed; titles are escaped
+  ---
+  duration_ms: 0.2912
+  type: 'test'
+  ...
+# Subtest: timeout and transport error count as failed and offer retry, with distinct status labels
+ok 10 - timeout and transport error count as failed and offer retry, with distinct status labels
+  ---
+  duration_ms: 0.2241
+  type: 'test'
+  ...
+# Subtest: queued batch item is displayed as waiting, not cancelled
+ok 11 - queued batch item is displayed as waiting, not cancelled
+  ---
+  duration_ms: 0.1377
+  type: 'test'
+  ...
+# Subtest: rerun requires every frozen identity and retains the original selections
+ok 12 - rerun requires every frozen identity and retains the original selections
+  ---
+  duration_ms: 0.387
+  type: 'test'
+  ...
+# Subtest: failed retry blocks incomplete frozen identity and launches only the saved selection
+ok 13 - failed retry blocks incomplete frozen identity and launches only the saved selection
+  ---
+  duration_ms: 1.9406
+  type: 'test'
+  ...
+# Subtest: mixed failed retry identifies only invalid frozen identities and offers manual selection
+ok 14 - mixed failed retry identifies only invalid frozen identities and offers manual selection
+  ---
+  duration_ms: 0.6528
+  type: 'test'
+  ...
+# Subtest: history paints before reads finish, reuses labelled rows on return, and preserves them on failure
+ok 15 - history paints before reads finish, reuses labelled rows on return, and preserves them on failure
+  ---
+  duration_ms: 19.5831
+  type: 'test'
+  ...
+# Subtest: history read times out visibly; navigation aborts without painting a late result or leaking another project
+ok 16 - history read times out visibly; navigation aborts without painting a late result or leaking another project
+  ---
+  duration_ms: 29.864
+  type: 'test'
+  ...
+# Subtest: record polling backs off with one timer, resets after success and aborts on disposal
+ok 17 - record polling backs off with one timer, resets after success and aborts on disposal
+  ---
+  duration_ms: 2.4666
+  type: 'test'
+  ...
+# Subtest: ordinary detail reads only its own batch for direct, wrapped and list responses
+ok 18 - ordinary detail reads only its own batch for direct, wrapped and list responses
+  ---
+  duration_ms: 3.2935
+  type: 'test'
+  ...
+# Subtest: active native detail reads compact progress without loading history
+ok 19 - active native detail reads compact progress without loading history
+  ---
+  duration_ms: 8.2834
+  type: 'test'
+  ...
+# Subtest: Python document reading errors explain the outcome and next step in both upload views
+ok 20 - Python document reading errors explain the outcome and next step in both upload views
+  ---
+  duration_ms: 1.9834
+  type: 'test'
+  ...
+# Subtest: native Python failure messages retain a clear outcome and diagnostic-log next step
+ok 21 - native Python failure messages retain a clear outcome and diagnostic-log next step
+  ---
+  duration_ms: 0.3516
+  type: 'test'
+  ...
+# Subtest: invalid Excel workbook names and rows have actionable messages in both views
+ok 22 - invalid Excel workbook names and rows have actionable messages in both views
+  ---
+  duration_ms: 0.1853
+  type: 'test'
+  ...
+# Subtest: failed turn details translate safe process evidence without displaying raw provider or OS messages
+ok 23 - failed turn details translate safe process evidence without displaying raw provider or OS messages
+  ---
+  duration_ms: 1.3338
+  type: 'test'
+  ...
+# Subtest: JSON format repair progress and exhaustion explain the actual condition
+ok 24 - JSON format repair progress and exhaustion explain the actual condition
+  ---
+  duration_ms: 0.8044
+  type: 'test'
+  ...
+# Subtest: model and source-derived text is escaped in chat, questions, cases, checks and errors
+ok 25 - model and source-derived text is escaped in chat, questions, cases, checks and errors
+  ---
+  duration_ms: 0.9755
+  type: 'test'
+  ...
+# Subtest: download counts use server ready flags and never infer readiness from a complete-looking case
+ok 26 - download counts use server ready flags and never infer readiness from a complete-looking case
+  ---
+  duration_ms: 0.4748
+  type: 'test'
+  ...
+# Subtest: content warnings leave format-valid drafts downloadable and keep engineer confirmation explicit
+ok 27 - content warnings leave format-valid drafts downloadable and keep engineer confirmation explicit
+  ---
+  duration_ms: 0.4866
+  type: 'test'
+  ...
+# Subtest: previously used materials remain optional for the next turn
+ok 28 - previously used materials remain optional for the next turn
+  ---
+  duration_ms: 0.6835
+  type: 'test'
+  ...
+# Subtest: spreadsheet source gaps are visible and do not expose workbook markup
+ok 29 - spreadsheet source gaps are visible and do not expose workbook markup
+  ---
+  duration_ms: 0.3432
+  type: 'test'
+  ...
+# Subtest: ordinary browser keeps Excel pending and offers the program window beside the input
+ok 30 - ordinary browser keeps Excel pending and offers the program window beside the input
+  ---
+  duration_ms: 8.8339
+  type: 'test'
+  ...
+# Subtest: repeated check details and image observations start folded without hiding pending counts
+ok 31 - repeated check details and image observations start folded without hiding pending counts
+  ---
+  duration_ms: 0.3362
+  type: 'test'
+  ...
+# Subtest: old clarification questions are historical while only the latest completed turn asks for current answers
+ok 32 - old clarification questions are historical while only the latest completed turn asks for current answers
+  ---
+  duration_ms: 0.2688
+  type: 'test'
+  ...
+# Subtest: result headings distinguish latest saved round, historical selection and previous results while generating
+ok 33 - result headings distinguish latest saved round, historical selection and previous results while generating
+  ---
+  duration_ms: 0.6836
+  type: 'test'
+  ...
+# Subtest: running progress is indeterminate, elapsed and stoppable; terminal state has no fake progress
+ok 34 - running progress is indeterminate, elapsed and stoppable; terminal state has no fake progress
+  ---
+  duration_ms: 0.2698
+  type: 'test'
+  ...
+# Subtest: poller never paints an old response after disposal and never starts a model request
+ok 35 - poller never paints an old response after disposal and never starts a model request
+  ---
+  duration_ms: 1.7513
+  type: 'test'
+  ...
+# Subtest: poller retries only reads after connection errors and stops on terminal result
+ok 36 - poller retries only reads after connection errors and stops on terminal result
+  ---
+  duration_ms: 0.7151
+  type: 'test'
+  ...
+# Subtest: 21 selected sources block click and form submission until one is removed
+ok 37 - 21 selected sources block click and form submission until one is removed
+  ---
+  duration_ms: 4.9382
+  type: 'test'
+  ...
+# Subtest: empty send explains what to add without making a model request
+ok 38 - empty send explains what to add without making a model request
+  ---
+  duration_ms: 0.7427
+  type: 'test'
+  ...
+# Subtest: native Word/Excel selection adds a Python snapshot without a model and preserves the scope
+ok 39 - native Word/Excel selection adds a Python snapshot without a model and preserves the scope
+  ---
+  duration_ms: 1.5131
+  type: 'test'
+  ...
+# Subtest: standalone Word/Excel paths can be recognized for native-picker guidance
+ok 40 - standalone Word/Excel paths can be recognized for native-picker guidance
+  ---
+  duration_ms: 0.1535
+  type: 'test'
+  ...
+# Subtest: pasted and dropped attachments use the same assistant input and preserve text
+ok 41 - pasted and dropped attachments use the same assistant input and preserve text
+  ---
+  duration_ms: 1.1557
+  type: 'test'
+  ...
+# Subtest: chat drop reads Word and Excel sequentially through the original-file bridge without a model
+ok 42 - chat drop reads Word and Excel sequentially through the original-file bridge without a model
+  ---
+  duration_ms: 13.4314
+  type: 'test'
+  ...
+# Subtest: a failed original-file drop remains retryable and cannot silently become a byte upload
+ok 43 - a failed original-file drop remains retryable and cannot silently become a byte upload
+  ---
+  duration_ms: 3.0668
+  type: 'test'
+  ...
+# Subtest: busy reading and active generation explain rejected drops beside the chat input
+ok 44 - busy reading and active generation explain rejected drops beside the chat input
+  ---
+  duration_ms: 3.5885
+  type: 'test'
+  ...
+# Subtest: plain-browser drop opens the program window once and preserves text and pending files
+ok 45 - plain-browser drop opens the program window once and preserves text and pending files
+  ---
+  duration_ms: 0.8411
+  type: 'test'
+  ...
+# Subtest: chat document batches and sizes are bounded with visible feedback
+ok 46 - chat document batches and sizes are bounded with visible feedback
+  ---
+  duration_ms: 0.5057
+  type: 'test'
+  ...
+# Subtest: unavailable model still allows atomic uploads without generating
+ok 47 - unavailable model still allows atomic uploads without generating
+  ---
+  duration_ms: 0.5493
+  type: 'test'
+  ...
+# Subtest: a fresh tab opens the workspace conversation without creating or sending
+ok 48 - a fresh tab opens the workspace conversation without creating or sending
+  ---
+  duration_ms: 0.2931
+  type: 'test'
+  ...
+# Subtest: a creation race preserves draft without resending
+ok 49 - a creation race preserves draft without resending
+  ---
+  duration_ms: 0.6055
+  type: 'test'
+  ...
+# Subtest: duplicate submits are blocked, accepted text clears, and newer typed draft survives response
+ok 50 - duplicate submits are blocked, accepted text clears, and newer typed draft survives response
+  ---
+  duration_ms: 1.803
+  type: 'test'
+  ...
+# Subtest: a failed send preserves text and reuses its request id; no automatic POST retry
+ok 51 - a failed send preserves text and reuses its request id; no automatic POST retry
+  ---
+  duration_ms: 0.8934
+  type: 'test'
+  ...
+# Subtest: refresh restoration loads existing conversation without creating or submitting again
+ok 52 - refresh restoration loads existing conversation without creating or submitting again
+  ---
+  duration_ms: 0.3802
+  type: 'test'
+  ...
+# Subtest: import mapping retains case type and legacy corrections keep their original workflow
+ok 53 - import mapping retains case type and legacy corrections keep their original workflow
+  ---
+  duration_ms: 5.542
+  type: 'test'
+  ...
+# Subtest: API facade keeps project/conversation identity and stable request id without importing cases
+ok 54 - API facade keeps project/conversation identity and stable request id without importing cases
+  ---
+  duration_ms: 1.1031
+  type: 'test'
+  ...
+# Subtest: download rejects an HTML fallback instead of saving it as a usable Excel file
+ok 55 - download rejects an HTML fallback instead of saving it as a usable Excel file
+  ---
+  duration_ms: 1.2746
+  type: 'test'
+  ...
+# Subtest: delete/restore persists complete original identities, versions, script metadata and untouched files
+ok 56 - delete/restore persists complete original identities, versions, script metadata and untouched files
+  ---
+  duration_ms: 227.3799
+  type: 'test'
+  ...
+# Subtest: invalid confirmation, duplicate selection, stale version/hash/revision and foreign cases reject atomically
+ok 57 - invalid confirmation, duplicate selection, stale version/hash/revision and foreign cases reject atomically
+  ---
+  duration_ms: 197.8255
+  type: 'test'
+  ...
+# Subtest: actual route rejects foreign origins, active/starting tasks and stale restores
+ok 58 - actual route rejects foreign origins, active/starting tasks and stale restores
+  ---
+  duration_ms: 266.071
+  type: 'test'
+  ...
+# Subtest: lifecycle write closes mutation admission while allowing reads, then releases the guard
+ok 59 - lifecycle write closes mutation admission while allowing reads, then releases the guard
+  ---
+  duration_ms: 201.1245
+  type: 'test'
+  ...
+# Subtest: UI cancellation is inert and confirmation freezes exact displayed selection and revision
+ok 60 - UI cancellation is inert and confirmation freezes exact displayed selection and revision
+  ---
+  duration_ms: 99.8887
+  type: 'test'
+  ...
+# Subtest: 70 selected IDs survive paging, workflow, DSH, empty scope and project isolation
+ok 61 - 70 selected IDs survive paging, workflow, DSH, empty scope and project isolation
+  ---
+  duration_ms: 11.3351
+  type: 'test'
+  ...
+# Subtest: refresh restores project selection and storage errors do not break selection
+ok 62 - refresh restores project selection and storage errors do not break selection
+  ---
+  duration_ms: 0.7467
+  type: 'test'
+  ...
+# Subtest: diagnostics do not cover cases; persisted blocked drafts and mixed formal outcomes do
+ok 63 - diagnostics do not cover cases; persisted blocked drafts and mixed formal outcomes do
+  ---
+  duration_ms: 0.2374
+  type: 'test'
+  ...
+# Subtest: closeout bounds only apply after coverage and never interrupt owned execution or draft persistence
+ok 64 - closeout bounds only apply after coverage and never interrupt owned execution or draft persistence
+  ---
+  duration_ms: 0.1573
+  type: 'test'
+  ...
+# Subtest: selection URL persistence keeps the current page alive without weakening navigation boundaries
+ok 65 - selection URL persistence keeps the current page alive without weakening navigation boundaries
+  ---
+  duration_ms: 0.4124
+  type: 'test'
+  ...
+# Subtest: passing assertions with incomplete evidence may be repaired within the same attempt limit
+ok 66 - passing assertions with incomplete evidence may be repaired within the same attempt limit
+  ---
+  duration_ms: 0.563
+  type: 'test'
+  ...
+# Subtest: all literal server and probe error codes have readable Chinese descriptions
+ok 67 - all literal server and probe error codes have readable Chinese descriptions
+  ---
+  duration_ms: 199.0728
+  type: 'test'
+  ...
+# Checked 1227 distinct server and probe codes
+# Subtest: extracts codes from strings, errors and API payloads, and preserves Chinese messages
+ok 68 - extracts codes from strings, errors and API payloads, and preserves Chinese messages
+  ---
+  duration_ms: 0.6363
+  type: 'test'
+  ...
+# Subtest: exact messages provide the next step for common failures
+ok 69 - exact messages provide the next step for common failures
+  ---
+  duration_ms: 0.2972
+  type: 'test'
+  ...
+# Subtest: local reader ownership and disk budget use the latest supplied context
+ok 70 - local reader ownership and disk budget use the latest supplied context
+  ---
+  duration_ms: 0.262
+  type: 'test'
+  ...
+# Subtest: unknown codes combine the affected area and fault without exposing the identifier
+ok 71 - unknown codes combine the affected area and fault without exposing the identifier
+  ---
+  duration_ms: 0.1993
+  type: 'test'
+  ...
+# Subtest: technical details and notices escape untrusted text and only show details when requested
+ok 72 - technical details and notices escape untrusted text and only show details when requested
+  ---
+  duration_ms: 0.4006
+  type: 'test'
+  ...
+# Subtest: renderErrorBox preserves escaped details for DOM elements and plain text for mocks
+ok 73 - renderErrorBox preserves escaped details for DOM elements and plain text for mocks
+  ---
+  duration_ms: 0.7962
+  type: 'test'
+  ...
+# Subtest: ApiError keeps raw codes and forwards structured details to its Chinese message
+ok 74 - ApiError keeps raw codes and forwards structured details to its Chinese message
+  ---
+  duration_ms: 0.4818
+  type: 'test'
+  ...
+# Subtest: API mutations notify subscribers after successful, rejected and disconnected writes
+ok 75 - API mutations notify subscribers after successful, rejected and disconnected writes
+  ---
+  duration_ms: 30.0468
+  type: 'test'
+  ...
+# Subtest: structured report retains AIcode report fields and strips inline media without mutating the snapshot
+ok 76 - structured report retains AIcode report fields and strips inline media without mutating the snapshot
+  ---
+  duration_ms: 1.0062
+  type: 'test'
+  ...
+# Subtest: blocked and partial rerun tasks expose their raw disk error and budget
+ok 77 - blocked and partial rerun tasks expose their raw disk error and budget
+  ---
+  duration_ms: 9.3443
+  type: 'test'
+  ...
+# Subtest: queued, not run, cancelled, timeout and execution error have distinct labels
+ok 78 - queued, not run, cancelled, timeout and execution error have distinct labels
+  ---
+  duration_ms: 10.5998
+  type: 'test'
+  ...
+# Subtest: refresh avoids overwriting a feedback draft or updating a page after navigation
+ok 79 - refresh avoids overwriting a feedback draft or updating a page after navigation
+  ---
+  duration_ms: 0.3883
+  type: 'test'
+  ...
+# Subtest: feedback editing locks scope, filters, selection and competing actions without changing prior availability
+ok 80 - feedback editing locks scope, filters, selection and competing actions without changing prior availability
+  ---
+  duration_ms: 0.3797
+  type: 'test'
+  ...
+# Subtest: cancelling feedback clears the earlier blocked-refresh message and restores controls
+ok 81 - cancelling feedback clears the earlier blocked-refresh message and restores controls
+  ---
+  duration_ms: 15.1229
+  type: 'test'
+  ...
+# Subtest: feedback draft participates in actual navigation and unload protection only when nonempty and open
+ok 82 - feedback draft participates in actual navigation and unload protection only when nonempty and open
+  ---
+  duration_ms: 7.9337
+  type: 'test'
+  ...
+# Subtest: backend revision continues without discard prompt only while the staged feedback remains current
+ok 83 - backend revision continues without discard prompt only while the staged feedback remains current
+  ---
+  duration_ms: 6.9183
+  type: 'test'
+  ...
+# Subtest: refresh reports load failure without replacing old results and reports changed selection
+ok 84 - refresh reports load failure without replacing old results and reports changed selection
+  ---
+  duration_ms: 0.785
+  type: 'test'
+  ...
+# Subtest: refresh keeps the displayed batch even when a newer batch is created
+ok 85 - refresh keeps the displayed batch even when a newer batch is created
+  ---
+  duration_ms: 0.5152
+  type: 'test'
+  ...
+# Subtest: batch scope counts frozen items and refuses cross-project or version-mismatched runs
+ok 86 - batch scope counts frozen items and refuses cross-project or version-mismatched runs
+  ---
+  duration_ms: 0.885
+  type: 'test'
+  ...
+# Subtest: same recorded error groups as a symptom, while blocking stays separate
+ok 87 - same recorded error groups as a symptom, while blocking stays separate
+  ---
+  duration_ms: 0.5729
+  type: 'test'
+  ...
+# Subtest: a batch item never borrows a run with the wrong version or batch
+ok 88 - a batch item never borrows a run with the wrong version or batch
+  ---
+  duration_ms: 0.1893
+  type: 'test'
+  ...
+# Subtest: invalid batch does not silently switch to latest or blend historical runs
+ok 89 - invalid batch does not silently switch to latest or blend historical runs
+  ---
+  duration_ms: 0.1973
+  type: 'test'
+  ...
+# Subtest: candidate or bundle mismatch makes batch evidence unavailable
+ok 90 - candidate or bundle mismatch makes batch evidence unavailable
+  ---
+  duration_ms: 0.1986
+  type: 'test'
+  ...
+# Subtest: old UI message-derived actual remains unknown in the failure summary
+ok 91 - old UI message-derived actual remains unknown in the failure summary
+  ---
+  duration_ms: 0.4631
+  type: 'test'
+  ...
+# Subtest: HTTP failed assertions show the first real request and preserve its expected and actual values
+ok 92 - HTTP failed assertions show the first real request and preserve its expected and actual values
+  ---
+  duration_ms: 0.6194
+  type: 'test'
+  ...
+# Subtest: a missing JSON pointer stays distinct from recorded null, false, zero, empty string, and an unrecorded actual
+ok 93 - a missing JSON pointer stays distinct from recorded null, false, zero, empty string, and an unrecorded actual
+  ---
+  duration_ms: 0.6406
+  type: 'test'
+  ...
+# Subtest: backend timeout and transport error are failures visible in actionable and failed filters
+ok 94 - backend timeout and transport error are failures visible in actionable and failed filters
+  ---
+  duration_ms: 1.4514
+  type: 'test'
+  ...
+# Subtest: backend cancellation remains cancellation and exposes request attempts and recorded zero model calls
+ok 95 - backend cancellation remains cancellation and exposes request attempts and recorded zero model calls
+  ---
+  duration_ms: 0.275
+  type: 'test'
+  ...
+# Subtest: unrecorded model calls and request counts stay unknown instead of being changed to zero
+ok 96 - unrecorded model calls and request counts stay unknown instead of being changed to zero
+  ---
+  duration_ms: 0.1396
+  type: 'test'
+  ...
+# Subtest: HTTP cleanup failure is shown without inventing a business step or losing false and zero
+ok 97 - HTTP cleanup failure is shown without inventing a business step or losing false and zero
+  ---
+  duration_ms: 0.807
+  type: 'test'
+  ...
+# Subtest: UI cancellation is distinct from never executed
+ok 98 - UI cancellation is distinct from never executed
+  ---
+  duration_ms: 0.1442
+  type: 'test'
+  ...
+# Subtest: backend failure identities support feedback queues while mixed executors are kept separate
+ok 99 - backend failure identities support feedback queues while mixed executors are kept separate
+  ---
+  duration_ms: 0.1912
+  type: 'test'
+  ...
+# Subtest: HTTP artifacts use plan P labels while original UI scripts retain S labels
+ok 100 - HTTP artifacts use plan P labels while original UI scripts retain S labels
+  ---
+  duration_ms: 0.0757
+  type: 'test'
+  ...
+# Subtest: execution index identifies a batched HTTP plan and preserves UI build-task labels
+ok 101 - execution index identifies a batched HTTP plan and preserves UI build-task labels
+  ---
+  duration_ms: 0.2415
+  type: 'test'
+  ...
+# Subtest: unsubmitted backend feedback stays bound to the exact project case version plan and original run
+ok 102 - unsubmitted backend feedback stays bound to the exact project case version plan and original run
+  ---
+  duration_ms: 0.2103
+  type: 'test'
+  ...
+# Subtest: CANCELLED with raw NOT_RUN offers notes in standalone result without changing raw facts
+ok 103 - CANCELLED with raw NOT_RUN offers notes in standalone result without changing raw facts
+  ---
+  duration_ms: 1.1747
+  type: 'test'
+  ...
+# Subtest: INTERRUPTED with raw NOT_RUN offers notes in standalone result without changing raw facts
+ok 104 - INTERRUPTED with raw NOT_RUN offers notes in standalone result without changing raw facts
+  ---
+  duration_ms: 0.1647
+  type: 'test'
+  ...
+# Subtest: CANCELLED with raw NOT_RUN offers notes in case result without changing raw facts
+ok 105 - CANCELLED with raw NOT_RUN offers notes in case result without changing raw facts
+  ---
+  duration_ms: 0.1223
+  type: 'test'
+  ...
+# Subtest: INTERRUPTED with raw NOT_RUN offers notes in case result without changing raw facts
+ok 106 - INTERRUPTED with raw NOT_RUN offers notes in case result without changing raw facts
+  ---
+  duration_ms: 0.1177
+  type: 'test'
+  ...
+# Subtest: ordinary unfinished or passed records do not become problem records
+ok 107 - ordinary unfinished or passed records do not become problem records
+  ---
+  duration_ms: 0.1719
+  type: 'test'
+  ...
+# Subtest: failed results retain their existing problem entry
+ok 108 - failed results retain their existing problem entry
+  ---
+  duration_ms: 0.2008
+  type: 'test'
+  ...
+# Subtest: observation stores plain text and frozen references without changing original run evidence
+ok 109 - observation stores plain text and frozen references without changing original run evidence
+  ---
+  duration_ms: 70.3599
+  type: 'test'
+  ...
+# Subtest: project/run ownership and safe paths are checked before any write
+ok 110 - project/run ownership and safe paths are checked before any write
+  ---
+  duration_ms: 6.64
+  type: 'test'
+  ...
+# Subtest: UUID payload retries replay original note and conflicting text cannot overwrite it
+ok 111 - UUID payload retries replay original note and conflicting text cannot overwrite it
+  ---
+  duration_ms: 56.005
+  type: 'test'
+  ...
+# Subtest: independent concurrent writers preserve distinct notes and replay same UUID atomically
+ok 112 - independent concurrent writers preserve distinct notes and replay same UUID atomically
+  ---
+  duration_ms: 80.981
+  type: 'test'
+  ...
+# Subtest: invalid input, unreadable storage and corrupt notes are rejected without false success
+ok 113 - invalid input, unreadable storage and corrupt notes are rejected without false success
+  ---
+  duration_ms: 40.2842
+  type: 'test'
+  ...
+# Subtest: an existing successful run may receive an observation without changing its result
+ok 114 - an existing successful run may receive an observation without changing its result
+  ---
+  duration_ms: 18.6121
+  type: 'test'
+  ...
+# Subtest: a junction cannot redirect note writes outside the dedicated storage root
+ok 115 - a junction cannot redirect note writes outside the dedicated storage root
+  ---
+  duration_ms: 13.5855
+  type: 'test'
+  ...
+# Subtest: failed backend generation links to the exact plan without sending users to frontend generation
+ok 116 - failed backend generation links to the exact plan without sending users to frontend generation
+  ---
+  duration_ms: 1.464
+  type: 'test'
+  ...
+# Subtest: version options state content version, exact readiness and Chinese blockers
+ok 117 - version options state content version, exact readiness and Chinese blockers
+  ---
+  duration_ms: 0.4444
+  type: 'test'
+  ...
+# Subtest: demonstration choice presents a readable title, step count, time and status
+ok 118 - demonstration choice presents a readable title, step count, time and status
+  ---
+  duration_ms: 16.3045
+  type: 'test'
+  ...
+# Subtest: batch confirmation focuses its dialog and Escape cannot dismiss a start in progress
+ok 119 - batch confirmation focuses its dialog and Escape cannot dismiss a start in progress
+  ---
+  duration_ms: 18.2656
+  type: 'test'
+  ...
+# Subtest: batch Escape closes without writing and restores the opener
+ok 120 - batch Escape closes without writing and restores the opener
+  ---
+  duration_ms: 1.7563
+  type: 'test'
+  ...
+# Subtest: mixed readiness offers an explicit partial-run button and starts only after one click
+ok 121 - mixed readiness offers an explicit partial-run button and starts only after one click
+  ---
+  duration_ms: 2.5655
+  type: 'test'
+  ...
+# Subtest: all-ready scope starts without partial permission
+ok 122 - all-ready scope starts without partial permission
+  ---
+  duration_ms: 1.0682
+  type: 'test'
+  ...
+# Subtest: self-tested ready scripts start directly without a manual acknowledgement
+ok 123 - self-tested ready scripts start directly without a manual acknowledgement
+  ---
+  duration_ms: 0.9807
+  type: 'test'
+  ...
+# Subtest: self-test readiness still requires acknowledging diagnostic or blocked scope
+ok 124 - self-test readiness still requires acknowledging diagnostic or blocked scope
+  ---
+  duration_ms: 1.1469
+  type: 'test'
+  ...
+# Subtest: zero-ready scope exposes remedies and cannot freeze or start a batch
+ok 125 - zero-ready scope exposes remedies and cannot freeze or start a batch
+  ---
+  duration_ms: 0.8381
+  type: 'test'
+  ...
+# Subtest: changed frozen readiness requires another explicit click with the updated scope
+ok 126 - changed frozen readiness requires another explicit click with the updated scope
+  ---
+  duration_ms: 3.7478
+  type: 'test'
+  ...
+# Subtest: start retry keeps the same frozen batch and request identity
+ok 127 - start retry keeps the same frozen batch and request identity
+  ---
+  duration_ms: 2.0993
+  type: 'test'
+  ...
+# Subtest: leaving while freezing closes the old dialog and never starts the frozen batch
+ok 128 - leaving while freezing closes the old dialog and never starts the frozen batch
+  ---
+  duration_ms: 1.2679
+  type: 'test'
+  ...
+# Subtest: leaving during an accepted start closes the old dialog and does not navigate after response
+ok 129 - leaving during an accepted start closes the old dialog and does not navigate after response
+  ---
+  duration_ms: 1.0883
+  type: 'test'
+  ...
+# Subtest: preflight failure and edited inputs keep start disabled until a successful recheck
+ok 130 - preflight failure and edited inputs keep start disabled until a successful recheck
+  ---
+  duration_ms: 1.3371
+  type: 'test'
+  ...
+# Subtest: multiple versions stay unselected until the tester explicitly chooses one
+ok 131 - multiple versions stay unselected until the tester explicitly chooses one
+  ---
+  duration_ms: 1.5925
+  type: 'test'
+  ...
+# Subtest: remedies retain the exact UI candidate or backend plan and route login separately
+ok 132 - remedies retain the exact UI candidate or backend plan and route login separately
+  ---
+  duration_ms: 0.227
+  type: 'test'
+  ...
+# Subtest: failed generation directs the run blocker to the project generation step
+ok 133 - failed generation directs the run blocker to the project generation step
+  ---
+  duration_ms: 0.1022
+  type: 'test'
+  ...
+# Subtest: run permission starts unchecked and resets after scope recheck
+ok 134 - run permission starts unchecked and resets after scope recheck
+  ---
+  duration_ms: 0.8374
+  type: 'test'
+  ...
+# Subtest: single-case result retains the project workbench return scope after explicit start
+ok 135 - single-case result retains the project workbench return scope after explicit start
+  ---
+  duration_ms: 0.7697
+  type: 'test'
+  ...
+# Subtest: result navigation rejects a different project as its return destination
+ok 136 - result navigation rejects a different project as its return destination
+  ---
+  duration_ms: 0.803
+  type: 'test'
+  ...
+# Subtest: lost freeze receipt reconciles before retry or navigation
+ok 137 - lost freeze receipt reconciles before retry or navigation
+  ---
+  duration_ms: 3.0785
+  type: 'test'
+  ...
+# Subtest: lost start receipt reconciles before retry or navigation
+ok 138 - lost start receipt reconciles before retry or navigation
+  ---
+  duration_ms: 1.3104
+  type: 'test'
+  ...
+# Subtest: 01 · both legacy task pollers cancel timers and discard a terminal read after leaving
+ok 139 - 01 · both legacy task pollers cancel timers and discard a terminal read after leaving
+  ---
+  duration_ms: 833.7714
+  type: 'test'
+  ...
+# Subtest: 02 · both progress dialog entries stop the displayed project/task once and refresh that task
+ok 140 - 02 · both progress dialog entries stop the displayed project/task once and refresh that task
+  ---
+  duration_ms: 1131.2606
+  type: 'test'
+  ...
+# Subtest: 03 · failed native summary and detail polls retain the same manual text and file controls
+ok 141 - 03 · failed native summary and detail polls retain the same manual text and file controls
+  ---
+  duration_ms: 345.0692
+  type: 'test'
+  ...
+# Subtest: 04 · Back dismisses delete and pending completion cannot navigate the new route
+ok 142 - 04 · Back dismisses delete and pending completion cannot navigate the new route
+  ---
+  duration_ms: 323.9754
+  type: 'test'
+  ...
+# Subtest: 05 · overview refreshes recent task and next action only for its own mounted project
+ok 143 - 05 · overview refreshes recent task and next action only for its own mounted project
+  ---
+  duration_ms: 331.5713
+  type: 'test'
+  ...
+# Subtest: 06 · active batch keeps filter, unchanged row and disclosure while raw JSON waits for open
+ok 144 - 06 · active batch keeps filter, unchanged row and disclosure while raw JSON waits for open
+  ---
+  duration_ms: 487.9227
+  type: 'test'
+  ...
+# Subtest: 07 · early notes submit is prevented and the saved observation survives history failure
+ok 145 - 07 · early notes submit is prevented and the saved observation survives history failure
+  ---
+  duration_ms: 385.6192
+  type: 'test'
+  ...
+# Subtest: 08 · assistant startup retry repeats reads in place and unlocks the original composer
+ok 146 - 08 · assistant startup retry repeats reads in place and unlocks the original composer
+  ---
+  duration_ms: 519.5666
+  type: 'test'
+  ...
+# Subtest: 09 · case and page selection update counts, actions and script link without repaint or scrolling
+ok 147 - 09 · case and page selection update counts, actions and script link without repaint or scrolling
+  ---
+  duration_ms: 480.0881
+  type: 'test'
+  ...
+# Subtest: 10 · stable search and row selection, 25/page, cross-page rerun and frozen revision
+ok 148 - 10 · stable search and row selection, 25/page, cross-page rerun and frozen revision
+  ---
+  duration_ms: 860.6271
+  type: 'test'
+  ...
+# Subtest: run string technical error is folded and safe without changing the real passed status
+ok 149 - run string technical error is folded and safe without changing the real passed status
+  ---
+  duration_ms: 19.8681
+  type: 'test'
+  ...
+# Subtest: run object technical error is folded and safe without changing the real passed status
+ok 150 - run object technical error is folded and safe without changing the real passed status
+  ---
+  duration_ms: 1.9513
+  type: 'test'
+  ...
+# Subtest: rerun selection respects the chosen cases and an empty scope does not broaden to all scripts
+ok 151 - rerun selection respects the chosen cases and an empty scope does not broaden to all scripts
+  ---
+  duration_ms: 1.805
+  type: 'test'
+  ...
+# Subtest: task headings expose failures and exclude diagnostic passes from business results
+ok 152 - task headings expose failures and exclude diagnostic passes from business results
+  ---
+  duration_ms: 3.2373
+  type: 'test'
+  ...
+# Subtest: exact task links open the requested task and an unknown task is reported without substituting another
+ok 153 - exact task links open the requested task and an unknown task is reported without substituting another
+  ---
+  duration_ms: 1.0415
+  type: 'test'
+  ...
+# Subtest: a failed numeric assertion is visible without expanding detail and untrusted values are not presented as observed
+ok 154 - a failed numeric assertion is visible without expanding detail and untrusted values are not presented as observed
+  ---
+  duration_ms: 0.6812
+  type: 'test'
+  ...
+# Subtest: missing full-window video is distinguished from incomplete assertion evidence
+ok 155 - missing full-window video is distinguished from incomplete assertion evidence
+  ---
+  duration_ms: 1.273
+  type: 'test'
+  ...
+# Subtest: opening the inline rerun picker inherits the latest shared selection
+ok 156 - opening the inline rerun picker inherits the latest shared selection
+  ---
+  duration_ms: 9282.3077
+  type: 'test'
+  ...
+# Subtest: changing a rerun selection after preflight cannot start the former selection
+ok 157 - changing a rerun selection after preflight cannot start the former selection
+  ---
+  duration_ms: 2697.129
+  type: 'test'
+  ...
+# Subtest: a mixed frontend and backend selection clearly explains what rerun excludes
+ok 158 - a mixed frontend and backend selection clearly explains what rerun excludes
+  ---
+  duration_ms: 7955.183
+  type: 'test'
+  ...
+# Subtest: a non-rerunnable blocked draft does not direct the user to a disabled rerun entry
+ok 159 - a non-rerunnable blocked draft does not direct the user to a disabled rerun entry
+  ---
+  duration_ms: 8193.283
+  type: 'test'
+  ...
+# Subtest: rerun scope stays locked while preflight is pending and cancellation unlocks it
+ok 160 - rerun scope stays locked while preflight is pending and cancellation unlocks it
+  ---
+  duration_ms: 2560.5585
+  type: 'test'
+  ...
+# Subtest: a scope changed during preflight cannot expose the stale confirmation
+ok 161 - a scope changed during preflight cannot expose the stale confirmation
+  ---
+  duration_ms: 2867.4566
+  type: 'test'
+  ...
+# Subtest: a stalled preflight times out, reports that nothing started and unlocks the scope
+ok 162 - a stalled preflight times out, reports that nothing started and unlocks the scope
+  ---
+  duration_ms: 3994.8294
+  type: 'test'
+  ...
+# Subtest: an unknown start result keeps the scope locked and does not automatically retry
+ok 163 - an unknown start result keeps the scope locked and does not automatically retry
+  ---
+  duration_ms: 3809.8253
+  type: 'test'
+  ...
+# Subtest: a definite native start rejection releases the selection and can be dismissed
+ok 164 - a definite native start rejection releases the selection and can be dismissed
+  ---
+  duration_ms: 5957.1205
+  type: 'test'
+  ...
+# Subtest: a stalled start reports an unknown outcome, stays locked and is never retried automatically
+ok 165 - a stalled start reports an unknown outcome, stays locked and is never retried automatically
+  ---
+  duration_ms: 4190.5288
+  type: 'test'
+  ...
+# Subtest: a terminal rerun unlocks the scope while stop-unconfirmed keeps it locked
+ok 166 - a terminal rerun unlocks the scope while stop-unconfirmed keeps it locked
+  ---
+  duration_ms: 8599.2146
+  type: 'test'
+  ...
+# Subtest: a programmatically changed scope cannot start using an earlier confirmation
+ok 167 - a programmatically changed scope cannot start using an earlier confirmation
+  ---
+  duration_ms: 3630.0363
+  type: 'test'
+  ...
+# Subtest: workspace selection changes invalidate an in-flight preflight
+ok 168 - workspace selection changes invalidate an in-flight preflight
+  ---
+  duration_ms: 2926.3593
+  type: 'test'
+  ...
+# Subtest: workspace selection changes invalidate a confirmed scope before start
+ok 169 - workspace selection changes invalidate a confirmed scope before start
+  ---
+  duration_ms: 3187.4407
+  type: 'test'
+  ...
+# Subtest: running rerun preserves progress and actual scope when workspace selection changes
+ok 170 - running rerun preserves progress and actual scope when workspace selection changes
+  ---
+  duration_ms: 2825.202
+  type: 'test'
+  ...
+# Subtest: only an observed terminal state synchronizes the latest of repeated workspace changes
+ok 171 - only an observed terminal state synchronizes the latest of repeated workspace changes
+  ---
+  duration_ms: 3117.1431
+  type: 'test'
+  ...
+# Subtest: STOP_UNCONFIRMED cannot sync or unlock changed workspace scope
+ok 172 - STOP_UNCONFIRMED cannot sync or unlock changed workspace scope
+  ---
+  duration_ms: 2955.1886
+  type: 'test'
+  ...
+# Subtest: UNKNOWN_FUTURE_STATE cannot sync or unlock changed workspace scope
+ok 173 - UNKNOWN_FUTURE_STATE cannot sync or unlock changed workspace scope
+  ---
+  duration_ms: 2802.6828
+  type: 'test'
+  ...
+# Subtest: failed progress read cannot synchronize pending selection or unlock the submitted scope
+ok 174 - failed progress read cannot synchronize pending selection or unlock the submitted scope
+  ---
+  duration_ms: 2802.8881
+  type: 'test'
+  ...
+# Subtest: unconfirmed task creation cannot apply changed workspace scope
+ok 175 - unconfirmed task creation cannot apply changed workspace scope
+  ---
+  duration_ms: 2919.0998
+  type: 'test'
+  ...
+# Subtest: front-end readiness displays both candidates and selected count as selection changes
+ok 176 - front-end readiness displays both candidates and selected count as selection changes
+  ---
+  duration_ms: 6334.3537
+  type: 'test'
+  ...
+# Subtest: out-of-order running poll cannot overwrite terminal status or a new preflight
+ok 177 - out-of-order running poll cannot overwrite terminal status or a new preflight
+  ---
+  duration_ms: 7852.7187
+  type: 'test'
+  ...
+# Subtest: review and submit all runnable project cases with a shared identity and the reviewed scope digest
+ok 178 - review and submit all runnable project cases with a shared identity and the reviewed scope digest
+  ---
+  duration_ms: 3702.3973
+  type: 'test'
+  ...
+# Subtest: physical expectations are detected, explicit AUTO can correct detection, metadata is validated
+ok 179 - physical expectations are detected, explicit AUTO can correct detection, metadata is validated
+  ---
+  duration_ms: 1.7191
+  type: 'test'
+  ...
+# Subtest: ready then observation is bound to the run; wrong task and repeated verdict cannot settle it
+ok 180 - ready then observation is bound to the run; wrong task and repeated verdict cannot settle it
+  ---
+  duration_ms: 24.784
+  type: 'test'
+  ...
+# Subtest: timeout, cancellation and restart never manufacture a physical failure or replay an action
+ok 181 - timeout, cancellation and restart never manufacture a physical failure or replay an action
+  ---
+  duration_ms: 59.3008
+  type: 'test'
+  ...
+# Subtest: physical attachments are bounded and rendered separately with escaped human data
+ok 182 - physical attachments are bounded and rendered separately with escaped human data
+  ---
+  duration_ms: 1.4752
+  type: 'test'
+  ...
+# Subtest: service initialization persists interruption and never resumes a physical checkpoint
+ok 183 - service initialization persists interruption and never resumes a physical checkpoint
+  ---
+  duration_ms: 54.2322
+  type: 'test'
+  ...
+# Subtest: model execution bridge uses one bounded HTTP request for a manual wait, with no retry on timeout
+ok 184 - model execution bridge uses one bounded HTTP request for a manual wait, with no retry on timeout
+  ---
+  duration_ms: 661.4374
+  type: 'test'
+  ...
+# Subtest: real runner gates physical action and preserves pass, fail, unknown, and automatic failure
+    # Subtest: PASSED
+    ok 1 - PASSED
+      ---
+      duration_ms: 17010.7389
+      type: 'test'
+      ...
+    # Subtest: FAILED
+    ok 2 - FAILED
+      ---
+      duration_ms: 13716.8935
+      type: 'test'
+      ...
+    # Subtest: UNABLE
+    ok 3 - UNABLE
+      ---
+      duration_ms: 13801.8977
+      type: 'test'
+      ...
+    # Subtest: NOT_READY
+    ok 4 - NOT_READY
+      ---
+      duration_ms: 7923.5221
+      type: 'test'
+      ...
+    # Subtest: AUTO_FAILED
+    ok 5 - AUTO_FAILED
+      ---
+      duration_ms: 12915.2154
+      type: 'test'
+      ...
+    # Subtest: MISSING
+    ok 6 - MISSING
+      ---
+      duration_ms: 7562.5751
+      type: 'test'
+      ...
+    1..6
+ok 185 - real runner gates physical action and preserves pass, fail, unknown, and automatic failure
+  ---
+  duration_ms: 72984.9823
+  type: 'test'
+  ...
+# Subtest: opening enters the dialog and Tab and Shift+Tab cycle without reaching the background
+ok 186 - opening enters the dialog and Tab and Shift+Tab cycle without reaching the background
+  ---
+  duration_ms: 1.7342
+  type: 'test'
+  ...
+# Subtest: Escape respects a pending submission and focus stays in the modal when controls are disabled
+ok 187 - Escape respects a pending submission and focus stays in the modal when controls are disabled
+  ---
+  duration_ms: 0.4429
+  type: 'test'
+  ...
+# Subtest: navigation and detached openers do not steal focus from the destination
+ok 188 - navigation and detached openers do not steal focus from the destination
+  ---
+  duration_ms: 0.3532
+  type: 'test'
+  ...
+# Subtest: input method composition passes Escape through without dismissing or suppressing it
+ok 189 - input method composition passes Escape through without dismissing or suppressing it
+  ---
+  duration_ms: 0.3703
+  type: 'test'
+  ...
+# Subtest: an explicit original opener survives a dialog handoff
+ok 190 - an explicit original opener survives a dialog handoff
+  ---
+  duration_ms: 1.3877
+  type: 'test'
+  ...
+# Subtest: content renders without any readiness/history request and preserves version/source and edit behavior
+ok 191 - content renders without any readiness/history request and preserves version/source and edit behavior
+  ---
+  duration_ms: 3.9718
+  type: 'test'
+  ...
+# Subtest: native result reads its own summary without unrelated legacy readiness or records
+ok 192 - native result reads its own summary without unrelated legacy readiness or records
+  ---
+  duration_ms: 0.4276
+  type: 'test'
+  ...
+# Subtest: legacy links, all-history view, mismatched native source and failed summary keep the real legacy lookup
+ok 193 - legacy links, all-history view, mismatched native source and failed summary keep the real legacy lookup
+  ---
+  duration_ms: 1.1045
+  type: 'test'
+  ...
+# Subtest: navigation shows feedback and paints deep routes without waiting for health or downloading every project
+ok 194 - navigation shows feedback and paints deep routes without waiting for health or downloading every project
+  ---
+  duration_ms: 3.171
+  type: 'test'
+  ...
+# Subtest: late project responses do not replace a newer navigation
+ok 195 - late project responses do not replace a newer navigation
+  ---
+  duration_ms: 0.8402
+  type: 'test'
+  ...
+# Subtest: navigation and force reload abort their actual read signal without painting a late page
+ok 196 - navigation and force reload abort their actual read signal without painting a late page
+  ---
+  duration_ms: 8.2742
+  type: 'test'
+  ...
+# Subtest: navigation cancellation does not attach a signal to an admitted mutation
+ok 197 - navigation cancellation does not attach a signal to an admitted mutation
+  ---
+  duration_ms: 1.3998
+  type: 'test'
+  ...
+# Subtest: 77 current cases use one version-bound aggregate while preserving every automation verdict
+ok 198 - 77 current cases use one version-bound aggregate while preserving every automation verdict
+  ---
+  duration_ms: 1.8968
+  type: 'test'
+  ...
+# Subtest: mismatched aggregate project, revision, case version and duplicate rows never become ready
+ok 199 - mismatched aggregate project, revision, case version and duplicate rows never become ready
+  ---
+  duration_ms: 3.3686
+  type: 'test'
+  ...
+# Subtest: a delayed backend module cannot issue an old project read on the next navigation signal
+ok 200 - a delayed backend module cannot issue an old project read on the next navigation signal
+  ---
+  duration_ms: 0.9156
+  type: 'test'
+  ...
+# Subtest: project detail bounds a hung JSON body, reports timeout, and ignores it after a successful retry
+ok 201 - project detail bounds a hung JSON body, reports timeout, and ignores it after a successful retry
+  ---
+  duration_ms: 4.5873
+  type: 'test'
+  ...
+# Subtest: project list bounds a hung fetch and a subsequent retry can populate the list
+ok 202 - project list bounds a hung fetch and a subsequent retry can populate the list
+  ---
+  duration_ms: 1.3777
+  type: 'test'
+  ...
+# Subtest: older overlapping reads for the same project cannot replace newer data
+ok 203 - older overlapping reads for the same project cannot replace newer data
+  ---
+  duration_ms: 0.6588
+  type: 'test'
+  ...
+# Subtest: project and list replies after a route changes do not alter cached state
+ok 204 - project and list replies after a route changes do not alter cached state
+  ---
+  duration_ms: 0.6641
+  type: 'test'
+  ...
+# Subtest: a project route reports the bounded-read failure instead of waiting for report rendering
+ok 205 - a project route reports the bounded-read failure instead of waiting for report rendering
+  ---
+  duration_ms: 0.7006
+  type: 'test'
+  ...
+# Subtest: older overlapping project list replies cannot replace the latest list
+ok 206 - older overlapping project list replies cannot replace the latest list
+  ---
+  duration_ms: 0.8841
+  type: 'test'
+  ...
+# Subtest: project read timeout produces an actionable error and retries through the existing navigation
+ok 207 - project read timeout produces an actionable error and retries through the existing navigation
+  ---
+  duration_ms: 1.2585
+  type: 'test'
+  ...
+# Subtest: a response cannot render the old page when the hash changes before its navigation handler runs
+ok 208 - a response cannot render the old page when the hash changes before its navigation handler runs
+  ---
+  duration_ms: 0.7099
+  type: 'test'
+  ...
+# Subtest: an old project read error cannot replace the page after a hash change before its handler runs
+ok 209 - an old project read error cannot replace the page after a hash change before its handler runs
+  ---
+  duration_ms: 0.6537
+  type: 'test'
+  ...
+# Subtest: an environment response body that stalls times out without changing project data
+ok 210 - an environment response body that stalls times out without changing project data
+  ---
+  duration_ms: 3.8666
+  type: 'test'
+  ...
+# Subtest: an environment read timeout reaches the existing retry page
+ok 211 - an environment read timeout reaches the existing retry page
+  ---
+  duration_ms: 0.982
+  type: 'test'
+  ...
+# Subtest: a superseded same-project read cannot drive the real router with stale project data
+ok 212 - a superseded same-project read cannot drive the real router with stale project data
+  ---
+  duration_ms: 0.8152
+  type: 'test'
+  ...
+# Subtest: unknown import confirmation warns on browser unload but allows in-app navigation
+ok 213 - unknown import confirmation warns on browser unload but allows in-app navigation
+  ---
+  duration_ms: 0.8011
+  type: 'test'
+  ...
+# Subtest: bounded disk reads overlap, retain order and propagate unreadable records
+ok 214 - bounded disk reads overlap, retain order and propagate unreadable records
+  ---
+  duration_ms: 5.1014
+  type: 'test'
+  ...
+# Subtest: late legacy page reads cannot replace a newer route
+ok 215 - late legacy page reads cannot replace a newer route
+  ---
+  duration_ms: 8.8129
+  type: 'test'
+  ...
+# Subtest: run and task lists still observe updates, missing records and malformed JSON
+ok 216 - run and task lists still observe updates, missing records and malformed JSON
+  ---
+  duration_ms: 144.6337
+  type: 'test'
+  ...
+# Subtest: report list reuses metadata only and detects changed, added, removed and corrupt snapshots
+ok 217 - report list reuses metadata only and detects changed, added, removed and corrupt snapshots
+  ---
+  duration_ms: 165.4431
+  type: 'test'
+  ...
+# Subtest: batch status filtering renders locally without repeating history requests
+ok 218 - batch status filtering renders locally without repeating history requests
+  ---
+  duration_ms: 3.9008
+  type: 'test'
+  ...
+# Subtest: backend content is available without execution or readiness requests and keeps edit/version behavior
+ok 219 - backend content is available without execution or readiness requests and keeps edit/version behavior
+  ---
+  duration_ms: 5.3366
+  type: 'test'
+  ...
+# Subtest: finished and failed tasks direct users to their own records without implying a pass
+ok 220 - finished and failed tasks direct users to their own records without implying a pass
+  ---
+  duration_ms: 4.3312
+  type: 'test'
+  ...
+# Subtest: active, registration-only and unavailable tasks do not claim a completed result
+ok 221 - active, registration-only and unavailable tasks do not claim a completed result
+  ---
+  duration_ms: 3.4122
+  type: 'test'
+  ...
+# Subtest: recent batch homepage uses the same finished failure classification as batch details
+ok 222 - recent batch homepage uses the same finished failure classification as batch details
+  ---
+  duration_ms: 2.8078
+  type: 'test'
+  ...
+# Subtest: overview shows a non-ready shell immediately, reuses its environment, and discards aborted supplements
+ok 223 - overview shows a non-ready shell immediately, reuses its environment, and discards aborted supplements
+  ---
+  duration_ms: 1.4978
+  type: 'test'
+  ...
+# Subtest: a failed readiness read remains unknown instead of becoming zero ready cases
+ok 224 - a failed readiness read remains unknown instead of becoming zero ready cases
+  ---
+  duration_ms: 0.971
+  type: 'test'
+  ...
+# Subtest: active project batch outranks newer terminal tasks and previews
+ok 225 - active project batch outranks newer terminal tasks and previews
+  ---
+  duration_ms: 1.5896
+  type: 'test'
+  ...
+# Subtest: blocked drafts and diagnostic passes never fill the formal result meter
+ok 226 - blocked drafts and diagnostic passes never fill the formal result meter
+  ---
+  duration_ms: 0.2885
+  type: 'test'
+  ...
+# Subtest: global active native polling uses task progress and renders its current case
+ok 227 - global active native polling uses task progress and renders its current case
+  ---
+  duration_ms: 3.7214
+  type: 'test'
+  ...
+# Subtest: disk failure stages explain the available and required space
+ok 228 - disk failure stages explain the available and required space
+  ---
+  duration_ms: 0.7299
+  type: 'test'
+  ...
+# Subtest: an empty project needs no runnable-batch preflight and keeps execution disabled
+ok 229 - an empty project needs no runnable-batch preflight and keeps execution disabled
+  ---
+  duration_ms: 10.0511
+  type: 'test'
+  ...
+# Subtest: visible workflow selection excludes hidden types and reports disjoint frontend/backend counts
+ok 230 - visible workflow selection excludes hidden types and reports disjoint frontend/backend counts
+  ---
+  duration_ms: 0.7506
+  type: 'test'
+  ...
+# Subtest: unclassified cases stay out of frontend views, generation, and execution readiness
+ok 231 - unclassified cases stay out of frontend views, generation, and execution readiness
+  ---
+  duration_ms: 0.7505
+  type: 'test'
+  ...
+# Subtest: failed DSH status blocks frontend actions until a successful explicit recheck
+ok 232 - failed DSH status blocks frontend actions until a successful explicit recheck
+  ---
+  duration_ms: 19.6195
+  type: 'test'
+  ...
+# Subtest: an unclassified selection is visibly blocked and leads to editing its type
+ok 233 - an unclassified selection is visibly blocked and leads to editing its type
+  ---
+  duration_ms: 2.9234
+  type: 'test'
+  ...
+# Subtest: review next step opens only pending cases within the current scope and retains the return location
+ok 234 - review next step opens only pending cases within the current scope and retains the return location
+  ---
+  duration_ms: 0.4365
+  type: 'test'
+  ...
+# Subtest: generation records and stale previews never become execution readiness
+ok 235 - generation records and stale previews never become execution readiness
+  ---
+  duration_ms: 0.1896
+  type: 'test'
+  ...
+# Subtest: current generation scope uses only confirmed current versions and excludes backend
+ok 236 - current generation scope uses only confirmed current versions and excludes backend
+  ---
+  duration_ms: 0.1619
+  type: 'test'
+  ...
+# Subtest: an existing script or blocked item does not remove ready siblings
+ok 237 - an existing script or blocked item does not remove ready siblings
+  ---
+  duration_ms: 0.11
+  type: 'test'
+  ...
+# Subtest: failed records remain visible history while preflight decides whether a new generation is allowed
+ok 238 - failed records remain visible history while preflight decides whether a new generation is allowed
+  ---
+  duration_ms: 0.1506
+  type: 'test'
+  ...
+# Subtest: project readiness distinguishes a failed generation from an existing reviewable script
+ok 239 - project readiness distinguishes a failed generation from an existing reviewable script
+  ---
+  duration_ms: 2.5733
+  type: 'test'
+  ...
+# Subtest: backend status classification is independent per case
+ok 240 - backend status classification is independent per case
+  ---
+  duration_ms: 0.2339
+  type: 'test'
+  ...
+# Subtest: project console shows a registered blocked draft instead of inviting first generation or claiming rerun readiness
+ok 241 - project console shows a registered blocked draft instead of inviting first generation or claiming rerun readiness
+  ---
+  duration_ms: 1.7551
+  type: 'test'
+  ...
+# Subtest: backend generation requires three explicit authorizations and operator identity
+ok 242 - backend generation requires three explicit authorizations and operator identity
+  ---
+  duration_ms: 0.5293
+  type: 'test'
+  ...
+# Subtest: preparation output escapes protocol diagnostics and shows missing step
+ok 243 - preparation output escapes protocol diagnostics and shows missing step
+  ---
+  duration_ms: 0.3681
+  type: 'test'
+  ...
+# Subtest: backend preparation shows every status and preserves nearby missing diagnostics and actions
+ok 244 - backend preparation shows every status and preserves nearby missing diagnostics and actions
+  ---
+  duration_ms: 0.1626
+  type: 'test'
+  ...
+# Subtest: project view prioritizes absent environment and performs no paid request
+ok 245 - project view prioritizes absent environment and performs no paid request
+  ---
+  duration_ms: 1.0505
+  type: 'test'
+  ...
+# Subtest: backend generation is blocked for unknown resource limits or unavailable model
+ok 246 - backend generation is blocked for unknown resource limits or unavailable model
+  ---
+  duration_ms: 0.1292
+  type: 'test'
+  ...
+# Subtest: backend generation dialog enters its controls and keeps Escape from dismissing a pending request
+ok 247 - backend generation dialog enters its controls and keeps Escape from dismissing a pending request
+  ---
+  duration_ms: 2.2365
+  type: 'test'
+  ...
+# Subtest: valid login is reused, expiration restores login entry, and failed backend refresh blocks stale ready items
+ok 248 - valid login is reused, expiration restores login entry, and failed backend refresh blocks stale ready items
+  ---
+  duration_ms: 31.7238
+  type: 'test'
+  ...
+# Subtest: readiness checks split at 200 without starting generation
+ok 249 - readiness checks split at 200 without starting generation
+  ---
+  duration_ms: 35.5518
+  type: 'test'
+  ...
+# Subtest: login checks use frozen environment role and cease when leaving the page
+ok 250 - login checks use frozen environment role and cease when leaving the page
+  ---
+  duration_ms: 10.2827
+  type: 'test'
+  ...
+# Subtest: stopping batches continue read-only polling and offer no second cancellation
+ok 251 - stopping batches continue read-only polling and offer no second cancellation
+  ---
+  duration_ms: 14.839
+  type: 'test'
+  ...
+# Subtest: after login polling expires, retry requests focus of the existing browser without starting generation
+ok 252 - after login polling expires, retry requests focus of the existing browser without starting generation
+  ---
+  duration_ms: 854.9702
+  type: 'test'
+  ...
+# Subtest: browser-page login waits for explicit confirmation without polling or starting generation
+ok 253 - browser-page login waits for explicit confirmation without polling or starting generation
+  ---
+  duration_ms: 2.1663
+  type: 'test'
+  ...
+# Subtest: leaving while the browser opens prevents subsequent checks and generation
+ok 254 - leaving while the browser opens prevents subsequent checks and generation
+  ---
+  duration_ms: 1.1169
+  type: 'test'
+  ...
+# Subtest: switching test tabs preserves inputs and old-version running receipts without submitting a run or carrying hidden type selections
+ok 255 - switching test tabs preserves inputs and old-version running receipts without submitting a run or carrying hidden type selections
+  ---
+  duration_ms: 3.6581
+  type: 'test'
+  ...
+# Subtest: unknown backend batch state blocks generation and recheck restores its existing operation
+ok 256 - unknown backend batch state blocks generation and recheck restores its existing operation
+  ---
+  duration_ms: 2.7936
+  type: 'test'
+  ...
+# Subtest: stage conflicts lead to case revision instead of asking for an already complete protocol
+ok 257 - stage conflicts lead to case revision instead of asking for an already complete protocol
+  ---
+  duration_ms: 0.2857
+  type: 'test'
+  ...
+# Subtest: daily table runs explicit mixed selections, clears them on type changes, and excludes hidden backend IDs
+ok 258 - daily table runs explicit mixed selections, clears them on type changes, and excludes hidden backend IDs
+  ---
+  duration_ms: 5.5265
+  type: 'test'
+  ...
+# Subtest: backend return restores only visible case selections and exposes run confirmation without opening preparation
+ok 259 - backend return restores only visible case selections and exposes run confirmation without opening preparation
+  ---
+  duration_ms: 4.6042
+  type: 'test'
+  ...
+# Subtest: confirmed backend plans are not pending review and still require explicit version choice
+ok 260 - confirmed backend plans are not pending review and still require explicit version choice
+  ---
+  duration_ms: 0.426
+  type: 'test'
+  ...
+# Subtest: saved configuration is not connection success and unavailable frontend stays visible
+ok 261 - saved configuration is not connection success and unavailable frontend stays visible
+  ---
+  duration_ms: 0.2245
+  type: 'test'
+  ...
+# Subtest: next action prioritizes actual blockers without starting generation or running tests
+ok 262 - next action prioritizes actual blockers without starting generation or running tests
+  ---
+  duration_ms: 0.2474
+  type: 'test'
+  ...
+# Subtest: ordinary frontend preparation routes straight to DSH with selected frontend IDs and never submits generation
+ok 263 - ordinary frontend preparation routes straight to DSH with selected frontend IDs and never submits generation
+  ---
+  duration_ms: 0.9088
+  type: 'test'
+  ...
+# Subtest: first content review returns frontend-only work to frontend preparation and mixed or backend work to the shared workspace
+ok 264 - first content review returns frontend-only work to frontend preparation and mixed or backend work to the shared workspace
+  ---
+  duration_ms: 4.6441
+  type: 'test'
+  ...
+# Subtest: an active project task turns generation entries into a read-only return to the original progress
+ok 265 - an active project task turns generation entries into a read-only return to the original progress
+  ---
+  duration_ms: 4.542
+  type: 'test'
+  ...
+# Subtest: project polling emits the terminal receipt once for the previously active task
+ok 266 - project polling emits the terminal receipt once for the previously active task
+  ---
+  duration_ms: 138.2331
+  type: 'test'
+  ...
+# Subtest: terminal refresh updates rerun availability and preserves the live confirmation or receipt
+ok 267 - terminal refresh updates rerun availability and preserves the live confirmation or receipt
+  ---
+  duration_ms: 3.2535
+  type: 'test'
+  ...
+# Subtest: an open idle window is restartable and each independent activity blocks restart
+ok 268 - an open idle window is restartable and each independent activity blocks restart
+  ---
+  duration_ms: 5.2015
+  type: 'test'
+  ...
+# Subtest: official verifier explains why a legacy service cannot be confirmed idle
+ok 269 - official verifier explains why a legacy service cannot be confirmed idle
+  ---
+  duration_ms: 63.2059
+  type: 'test'
+  ...
+# Subtest: history stays within submitted task and version, retaining missing-data failure and unexecuted cases
+ok 270 - history stays within submitted task and version, retaining missing-data failure and unexecuted cases
+  ---
+  duration_ms: 19.0325
+  type: 'test'
+  ...
+# Subtest: unverified and diagnostic records cannot become passes; running is separate from waiting
+ok 271 - unverified and diagnostic records cannot become passes; running is separate from waiting
+  ---
+  duration_ms: 0.5217
+  type: 'test'
+  ...
+# Subtest: elapsed time never fabricates zero for missing, invalid or reversed dates
+ok 272 - elapsed time never fabricates zero for missing, invalid or reversed dates
+  ---
+  duration_ms: 0.1636
+  type: 'test'
+  ...
+# Subtest: list has one row per submission, scoped search, empty state and bounded pagination
+ok 273 - list has one row per submission, scoped search, empty state and bounded pagination
+  ---
+  duration_ms: 10.1179
+  type: 'test'
+  ...
+# Subtest: homepage directs the user to the recorded COMPLETED front-end task
+ok 274 - homepage directs the user to the recorded COMPLETED front-end task
+  ---
+  duration_ms: 3.6167
+  type: 'test'
+  ...
+# Subtest: homepage directs the user to the recorded FAILED front-end task
+ok 275 - homepage directs the user to the recorded FAILED front-end task
+  ---
+  duration_ms: 0.924
+  type: 'test'
+  ...
+# Subtest: homepage directs the user to the recorded PARTIAL front-end task
+ok 276 - homepage directs the user to the recorded PARTIAL front-end task
+  ---
+  duration_ms: 0.8117
+  type: 'test'
+  ...
+# Subtest: homepage keeps an active task distinct from completion and empty or unavailable history
+ok 277 - homepage keeps an active task distinct from completion and empty or unavailable history
+  ---
+  duration_ms: 2.0671
+  type: 'test'
+  ...
+# Subtest: cancel editing returns to the original context and preserves the selected cases
+ok 278 - cancel editing returns to the original context and preserves the selected cases
+  ---
+  duration_ms: 1.9931
+  type: 'test'
+  ...
+# Subtest: declining to abandon unsaved edits keeps the form and confirms before navigation
+ok 279 - declining to abandon unsaved edits keeps the form and confirms before navigation
+  ---
+  duration_ms: 0.9921
+  type: 'test'
+  ...
+# Subtest: saving an edited case opens its new version without dropping the original selection
+ok 280 - saving an edited case opens its new version without dropping the original selection
+  ---
+  duration_ms: 1.264
+  type: 'test'
+  ...
+# Subtest: saving a new case version clears stale result and script identifiers
+ok 281 - saving a new case version clears stale result and script identifiers
+  ---
+  duration_ms: 1.2067
+  type: 'test'
+  ...
+# Subtest: BLOCKED rerun shows the disk budget and a collapsed technical code
+ok 282 - BLOCKED rerun shows the disk budget and a collapsed technical code
+  ---
+  duration_ms: 0.8287
+  type: 'test'
+  ...
+# Subtest: PARTIAL rerun shows the disk budget and a collapsed technical code
+ok 283 - PARTIAL rerun shows the disk budget and a collapsed technical code
+  ---
+  duration_ms: 0.2901
+  type: 'test'
+  ...
+# Subtest: all three catalogs defer a stalled target, refresh live, and reuse only a fresh exact identity
+ok 284 - all three catalogs defer a stalled target, refresh live, and reuse only a fresh exact identity
+  ---
+  duration_ms: 29.6191
+  type: 'test'
+  ...
+# Subtest: target, binding and login writes immediately invalidate displayed readiness
+ok 285 - target, binding and login writes immediately invalidate displayed readiness
+  ---
+  duration_ms: 250.9406
+  type: 'test'
+  ...
+# Subtest: ten frozen candidates share one target and role check per automation or generation preflight
+ok 286 - ten frozen candidates share one target and role check per automation or generation preflight
+  ---
+  duration_ms: 149.133
+  type: 'test'
+  ...
+# Subtest: terminal progress and task summaries read no frozen files and never display an unverified pass
+ok 287 - terminal progress and task summaries read no frozen files and never display an unverified pass
+  ---
+  duration_ms: 38.8111
+  type: 'test'
+  ...
+# Subtest: scoped drafts never inspect packages belonging to another case or version
+ok 288 - scoped drafts never inspect packages belonging to another case or version
+  ---
+  duration_ms: 0.4738
+  type: 'test'
+  ...
+# Subtest: navigation aborts combined reads before timeout and leaves the header transport independent
+ok 289 - navigation aborts combined reads before timeout and leaves the header transport independent
+  ---
+  duration_ms: 2.3479
+  type: 'test'
+  ...
+# Subtest: report preview shares one verified summary and snapshot creation requests full records again
+ok 290 - report preview shares one verified summary and snapshot creation requests full records again
+  ---
+  duration_ms: 78.644
+  type: 'test'
+  ...
+# Subtest: reports abort every initial read on route leave before render returns its disposer
+ok 291 - reports abort every initial read on route leave before render returns its disposer
+  ---
+  duration_ms: 2.4818
+  type: 'test'
+  ...
+# Subtest: same-project cache expires at five seconds and a write from another view immediately invalidates it
+ok 292 - same-project cache expires at five seconds and a write from another view immediately invalidates it
+  ---
+  duration_ms: 1.6767
+  type: 'test'
+  ...
+# Subtest: single-case review returns to the confirmed version 2 and drops stale run identities
+ok 293 - single-case review returns to the confirmed version 2 and drops stale run identities
+  ---
+  duration_ms: 7.4832
+  type: 'test'
+  ...
+# Subtest: single-case review returns to the confirmed version 9 and drops stale run identities
+ok 294 - single-case review returns to the confirmed version 9 and drops stale run identities
+  ---
+  duration_ms: 1.9136
+  type: 'test'
+  ...
+# Subtest: return to a different case does not replace its version with the reviewed case version
+ok 295 - return to a different case does not replace its version with the reviewed case version
+  ---
+  duration_ms: 3.1425
+  type: 'test'
+  ...
+# Subtest: review of multiple cases does not rewrite the return case version
+ok 296 - review of multiple cases does not rewrite the return case version
+  ---
+  duration_ms: 2.4189
+  type: 'test'
+  ...
+# Subtest: invalid returned current version 0 is not fabricated
+ok 297 - invalid returned current version 0 is not fabricated
+  ---
+  duration_ms: 2.0891
+  type: 'test'
+  ...
+# Subtest: invalid returned current version -1 is not fabricated
+ok 298 - invalid returned current version -1 is not fabricated
+  ---
+  duration_ms: 1.2877
+  type: 'test'
+  ...
+# Subtest: invalid returned current version null is not fabricated
+ok 299 - invalid returned current version null is not fabricated
+  ---
+  duration_ms: 1.4365
+  type: 'test'
+  ...
+# Subtest: invalid returned current version 9 is not fabricated
+ok 300 - invalid returned current version 9 is not fabricated
+  ---
+  duration_ms: 1.3258
+  type: 'test'
+  ...
+# Subtest: invalid returned current version 9007199254740992 is not fabricated
+ok 301 - invalid returned current version 9007199254740992 is not fabricated
+  ---
+  duration_ms: 2.7022
+  type: 'test'
+  ...
+# Subtest: a return route for a different project with a shared prefix is not accepted as this project
+ok 302 - a return route for a different project with a shared prefix is not accepted as this project
+  ---
+  duration_ms: 2.6263
+  type: 'test'
+  ...
+# Subtest: a return path containing %0A after decoding is rejected
+ok 303 - a return path containing %0A after decoding is rejected
+  ---
+  duration_ms: 1.6619
+  type: 'test'
+  ...
+# Subtest: a return path containing %00 after decoding is rejected
+ok 304 - a return path containing %00 after decoding is rejected
+  ---
+  duration_ms: 1.942
+  type: 'test'
+  ...
+# Subtest: a return path containing %7F after decoding is rejected
+ok 305 - a return path containing %7F after decoding is rejected
+  ---
+  duration_ms: 1.4645
+  type: 'test'
+  ...
+# Subtest: a return path containing % after decoding is rejected
+ok 306 - a return path containing % after decoding is rejected
+  ---
+  duration_ms: 1.4532
+  type: 'test'
+  ...
+# Subtest: a valid percent-encoded Chinese case return path stays within the project
+ok 307 - a valid percent-encoded Chinese case return path stays within the project
+  ---
+  duration_ms: 1.4124
+  type: 'test'
+  ...
+# Subtest: unverifiable confirmation response foreign-project keeps the previous project and tells user to check before retry
+ok 308 - unverifiable confirmation response foreign-project keeps the previous project and tells user to check before retry
+  ---
+  duration_ms: 1.3953
+  type: 'test'
+  ...
+# Subtest: unverifiable confirmation response missing-cases keeps the previous project and tells user to check before retry
+ok 309 - unverifiable confirmation response missing-cases keeps the previous project and tells user to check before retry
+  ---
+  duration_ms: 1.3501
+  type: 'test'
+  ...
+# Subtest: unverifiable confirmation response unsafe-version keeps the previous project and tells user to check before retry
+ok 310 - unverifiable confirmation response unsafe-version keeps the previous project and tells user to check before retry
+  ---
+  duration_ms: 1.3026
+  type: 'test'
+  ...
+# Subtest: unverifiable confirmation response missing-version keeps the previous project and tells user to check before retry
+ok 311 - unverifiable confirmation response missing-version keeps the previous project and tells user to check before retry
+  ---
+  duration_ms: 1.2792
+  type: 'test'
+  ...
+# Subtest: unverifiable confirmation response null-case keeps the previous project and tells user to check before retry
+ok 312 - unverifiable confirmation response null-case keeps the previous project and tells user to check before retry
+  ---
+  duration_ms: 1.2722
+  type: 'test'
+  ...
+# Subtest: unverifiable confirmation response null-version keeps the previous project and tells user to check before retry
+ok 313 - unverifiable confirmation response null-version keeps the previous project and tells user to check before retry
+  ---
+  duration_ms: 1.192
+  type: 'test'
+  ...
+# Subtest: unverifiable confirmation response null-case-with-target keeps the previous project and tells user to check before retry
+ok 314 - unverifiable confirmation response null-case-with-target keeps the previous project and tells user to check before retry
+  ---
+  duration_ms: 1.2414
+  type: 'test'
+  ...
+# Subtest: unverifiable confirmation response null-version-with-target keeps the previous project and tells user to check before retry
+ok 315 - unverifiable confirmation response null-version-with-target keeps the previous project and tells user to check before retry
+  ---
+  duration_ms: 1.1594
+  type: 'test'
+  ...
+# Subtest: unverifiable confirmation response null-version-in-sibling keeps the previous project and tells user to check before retry
+ok 316 - unverifiable confirmation response null-version-in-sibling keeps the previous project and tells user to check before retry
+  ---
+  duration_ms: 1.2822
+  type: 'test'
+  ...
+# Subtest: a confirmation payload from another project is never used for navigation or active project state
+ok 317 - a confirmation payload from another project is never used for navigation or active project state
+  ---
+  duration_ms: 2.3678
+  type: 'test'
+  ...
+# Subtest: a current version absent from returned case versions is not invented in the return URL
+ok 318 - a current version absent from returned case versions is not invented in the return URL
+  ---
+  duration_ms: 1.1834
+  type: 'test'
+  ...
+# Subtest: both compatible views share one sidebar entry and explicit selected-scope tabs
+ok 319 - both compatible views share one sidebar entry and explicit selected-scope tabs
+  ---
+  duration_ms: 1.6714
+  type: 'test'
+  ...
+# Subtest: the case view keeps editing, review and export without duplicate generation or execution actions
+ok 320 - the case view keeps editing, review and export without duplicate generation or execution actions
+  ---
+  duration_ms: 1.3313
+  type: 'test'
+  ...
+# Subtest: query selections replace stale cached IDs; check, uncheck and clear persist without reviving old scope
+ok 321 - query selections replace stale cached IDs; check, uncheck and clear persist without reviving old scope
+  ---
+  duration_ms: 2.9449
+  type: 'test'
+  ...
+# Subtest: confirmation without a return route preserves precisely the reviewed selection in the merged view
+ok 322 - confirmation without a return route preserves precisely the reviewed selection in the merged view
+  ---
+  duration_ms: 1.671
+  type: 'test'
+  ...
+# Subtest: confirmation adds the reviewed scope when the return route has no scope
+ok 323 - confirmation adds the reviewed scope when the return route has no scope
+  ---
+  duration_ms: 1.3784
+  type: 'test'
+  ...
+# Subtest: confirmation adds the reviewed scope when the return route has an empty scope
+ok 324 - confirmation adds the reviewed scope when the return route has an empty scope
+  ---
+  duration_ms: 1.4466
+  type: 'test'
+  ...
+# Subtest: confirmation restores the automation page selection (none)
+ok 325 - confirmation restores the automation page selection (none)
+  ---
+  duration_ms: 1.2167
+  type: 'test'
+  ...
+# Subtest: confirmation restores the automation page selection one,two
+ok 326 - confirmation restores the automation page selection one,two
+  ---
+  duration_ms: 1.259
+  type: 'test'
+  ...
+# Subtest: confirmation preserves a frozen return scope containing ready siblings as well as the blocked reviewed case
+ok 327 - confirmation preserves a frozen return scope containing ready siblings as well as the blocked reviewed case
+  ---
+  duration_ms: 1.2639
+  type: 'test'
+  ...
+# Subtest: review-all with no explicit selection seeds the current filter rather than a stale selection from another visit
+ok 328 - review-all with no explicit selection seeds the current filter rather than a stale selection from another visit
+  ---
+  duration_ms: 3.3215
+  type: 'test'
+  ...
+# Subtest: the scripts view receives the selected cases and updates the cases-tab destination as selection changes
+ok 329 - the scripts view receives the selected cases and updates the cases-tab destination as selection changes
+  ---
+  duration_ms: 17.0131
+  type: 'test'
+  ...
+1..329
+# tests 335
+# suites 0
+# pass 335
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 200362.3249

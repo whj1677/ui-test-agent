@@ -428,3 +428,56 @@ test('closeout without progress stops with an explicit incomplete result',async(
   const result=await clientFor(host,{cancelTimeoutMs:100}).run({workspace,prompt:'closeout',closeoutCheck:()=>ready?'NATIVE_DSH_CLOSEOUT_STALLED':null});
   assert.equal(result.error,'NATIVE_DSH_CLOSEOUT_STALLED');assert.equal(result.stop_confirmed,true);
 });
+
+test('empty snapshots expire after five idle minutes and cancel gets a fresh 15-second budget',async t=>{
+  let clock=100000, cancelAt, cancelBudget;
+  t.mock.method(Date,'now',()=>clock);
+  const host=mockHost({states:({requestId,count,cancelled})=>{
+    if(count && !cancelled)clock+=60000;
+    return turn(prior,requestId,{end:cancelled});
+  }});
+  const timeout=AbortSignal.timeout.bind(AbortSignal);
+  t.mock.method(AbortSignal,'timeout',ms=>{cancelBudget=ms;return timeout(ms);});
+  const fetchImpl=(url,options)=>{
+    if(url.endsWith('/session/cancel'))cancelAt=[clock,cancelBudget];
+    return host.fetchImpl(url,options);
+  };
+  const result=await clientFor(host,{fetchImpl,requestTimeoutMs:60000,cancelTimeoutMs:undefined}).run({workspace,prompt:'task'});
+  assert.equal(result.error,'NATIVE_DSH_NO_PROGRESS_TIMEOUT');
+  assert.equal(result.stop_confirmed,true);
+  assert.deepEqual(cancelAt,[400000,15000]);
+});
+
+test('approvals and controlled execution pause idle time; a registered reply refreshes it',async t=>{
+  let clock=100000,external=false,reply=0;
+  t.mock.method(Date,'now',()=>clock);
+  const host=mockHost({states:({requestId,count,cancelled})=>{
+    const state=turn(prior,requestId,{end:false});
+    const add=(type,data)=>state.events.push(e(state.events.length,type,data));
+    add('approval/asked',{id:'approval-1'});
+    if(count===1)clock+=60000;
+    if(count>=2)add('approval/decided',{id:'approval-1',outcome:'allowed-once'});
+    external=count>=2 && count<=4;
+    if(count===3 || count===4)clock+=60000;
+    if(count===6 || count===7) { clock+=80; reply++; }
+    if(count===8 || cancelled)add('turn/end',{turn:2,reason:{kind:'completed'}});
+    return state;
+  }});
+  const result=await clientFor(host,{idleTimeoutMs:100}).run({workspace,prompt:'task',
+    isExternallyActive:()=>external,progressToken:()=>reply});
+  assert.equal(result.error,null);
+  assert.equal(host.calls.some(c=>c.method==='session/cancel'),false);
+});
+
+test('absolute parent deadline survives group changes and expires during external activity',async t=>{
+  let clock=100000;
+  t.mock.method(Date,'now',()=>clock);
+  const deadline=clock+100;
+  const first=mockHost({states:({requestId})=>{clock+=80;return turn(prior,requestId);}});
+  assert.equal((await clientFor(first).run({workspace,prompt:'group one',deadline})).error,null);
+  const second=mockHost({states:({requestId,cancelled})=>{
+    clock+=25;return turn(prior,requestId,{end:cancelled});
+  }});
+  const result=await clientFor(second,{cancelTimeoutMs:15000}).run({workspace,prompt:'group two',deadline,isExternallyActive:()=>true});
+  assert.equal(result.error,'NATIVE_DSH_TASK_DEADLINE_EXCEEDED');assert.equal(result.stop_confirmed,true);
+});

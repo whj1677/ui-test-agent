@@ -101,7 +101,7 @@ test('a stalled Python process is stopped and reported as a timeout',async()=>{
   let killed=false;
   const spawnImpl=()=>{
     const child=new EventEmitter();child.stdout=new PassThrough();child.stdin=new PassThrough();
-    child.kill=()=>{killed=true;};return child;
+    child.kill=()=>{killed=true;queueMicrotask(()=>child.emit('close',null));};return child;
   };
   await assert.rejects(readPythonDocxSegments(input().body,{pythonPath:'synthetic',spawnImpl,timeoutMs:25}),/PYTHON_READ_TIMEOUT/);
   assert.equal(killed,true);

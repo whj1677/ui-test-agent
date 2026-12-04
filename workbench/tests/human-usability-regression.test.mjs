@@ -184,17 +184,20 @@ async function mountWorkflow(t, { selected = ['a'], draftOnly = false, holdPrefl
       const target = String(url), body = options.body ? JSON.parse(options.body) : null;
       window.fixtureRequests.push({ target, method: options.method || 'GET', body });
       let data = {};
-      if (target.endsWith('/environment')) data = { ui: { id: 'ui', ready: true, auth_required: false }, ui_environment_id: 'ui', backend: { id: 'be', ready: true } };
+      if (target.split('?')[0].endsWith('/environment')) data = { ui: { id: 'ui', ready: true, auth_required: false }, ui_environment_id: 'ui', backend: { id: 'be', ready: true } };
       else if (target.endsWith('/native-dsh')) data = { available: true, project_id: 'p', tasks: [] };
       else if (target.includes('/native-dsh/console')) {
+        data = { project_id: 'p', scripts: draftOnly ? [] : scripts, records: [], tasks: [], drafts: draftOnly ? [draft] : [] };
+      }
+      else if (target.endsWith('/native-dsh/tasks/mock-task?view=progress')) {
+        if (window.fixturePollFail) throw Error('模拟进度读取失败');
         let status = window.fixtureTaskState;
-        if (window.fixtureStarted && target.endsWith('/native-dsh/console') && window.fixturePollFail) throw Error('模拟进度读取失败');
-        if (reorderPolling && window.fixtureStarted && target.endsWith('/native-dsh/console')) {
+        if (reorderPolling) {
           const poll = ++window.fixturePollCount;
           if (poll === 2) await new Promise(resolve => { window.releaseOldPoll = resolve; });
           status = poll <= 2 ? 'RUNNING' : 'COMPLETED';
         }
-        data = { project_id: 'p', scripts: draftOnly ? [] : scripts, records: [], tasks: window.fixtureStarted ? [{ task_id: 'mock-task', status, model_calls: 0 }] : [], drafts: draftOnly ? [draft] : [] };
+        data = { project_id:'p', id:'mock-task', status, model_calls:0, counts:{passed:0,failed:0}, completed:0 };
       }
       else if (target.endsWith('/native-dsh/reruns/preflight')) {
         if (preflightTimeout) await new Promise((resolve, reject) => {
@@ -203,9 +206,18 @@ async function mountWorkflow(t, { selected = ['a'], draftOnly = false, holdPrefl
           options.signal.addEventListener('abort', () => reject(options.signal.reason), { once: true });
         });
         if (holdPreflight) await new Promise(resolve => { window.releasePreflight = resolve; });
-        data = { project_id: 'p', model_calls: 0, allowed: true, items: body.items };
+        const items=body.scope==='project'?scripts.map(row=>({source_task_id:row.task_id,source_run_id:row.latest_run_id,case_id:row.case_id,
+          case_version:row.case_version,content_sha256:row.content_sha256,script_sha256:row.script_sha256,bundle_sha256:row.bundle_sha256})):body.items;
+        data = { project_id: 'p', model_calls: 0, allowed: true, items, selection_sha256:'scope-digest',
+          environment_identity:{environment_id:'ui',configuration_sha256:'e'.repeat(64)} };
+      }
+      else if (target.includes('/native-dsh/requests/')) {
+        const status=window.receiptStatus || 'STARTING';
+        if(status==='FOUND')window.fixtureStarted=true;
+        data={status,task:status==='FOUND'?{id:'mock-task'}:null};
       }
       else if (target.endsWith('/native-dsh/reruns')) {
+        if(startOutcome==='reject')return {ok:false,status:409,json:async()=>({error:'NATIVE_DSH_CASE_CHANGED'})};
         if (startOutcome === 'unknown') throw Error('模拟网络中断，结果未知');
         if (startOutcome === 'timeout') await new Promise((resolve, reject) => {
           if (!options.signal) return reject(Error('missing abort signal'));
@@ -349,15 +361,34 @@ test('an unknown start result keeps the scope locked and does not automatically 
   await page.locator('[data-native-rerun-preview]').click();
   await page.locator('[data-native-rerun-review]').waitFor({ state: 'visible' });
   await page.locator('[data-native-rerun-start]').click();
-  await page.waitForFunction(() => document.querySelector('[data-native-rerun-progress]').textContent.includes('启动未确认'));
+  await page.waitForFunction(() => document.querySelector('[data-native-rerun-progress]').textContent.includes('启动回执待确认'));
   assert.equal(await page.getByLabel('复跑 TC-a').isDisabled(), true);
   assert.equal(await page.locator('[data-native-rerun-version]').first().isDisabled(), true);
   assert.equal(await page.locator('[data-native-rerun-preview]').isDisabled(), true);
-  assert.equal(await page.locator('[data-native-rerun-start]').isDisabled(), true);
-  assert.equal(await page.locator('[data-native-rerun-result]').isVisible(), true);
-  await page.locator('[data-native-rerun-start]').evaluate(element => element.click());
-  const requests = await page.evaluate(() => window.fixtureRequests);
-  assert.equal(requests.filter(request => request.target.endsWith('/native-dsh/reruns')).length, 1);
+  assert.equal(await page.getByRole('button',{name:'核对启动结果'}).isEnabled(), true);
+  assert.equal(await page.getByRole('button',{name:'离开页面'}).isEnabled(), true);
+  await page.getByRole('button',{name:'核对启动结果'}).click();
+  await page.getByText('服务仍在准备，请稍后核对。').waitFor();
+  await page.evaluate(()=>{window.receiptStatus='NOT_FOUND';});
+  await page.getByRole('button',{name:'核对启动结果'}).click();
+  await page.getByRole('button',{name:'按原范围重试'}).click();
+  await page.evaluate(()=>{window.receiptStatus='FOUND';});
+  await page.getByRole('button',{name:'核对启动结果'}).click();
+  await page.getByText('本次复跑已结束',{exact:true}).waitFor();
+  const requests=await page.evaluate(()=>window.fixtureRequests);
+  const posts=requests.filter(r=>r.target.endsWith('/native-dsh/reruns'));
+  assert.equal(posts.length,2);assert.deepEqual(posts[0].body,posts[1].body);
+  assert.ok(requests.filter(r=>r.target.includes('/requests/')).every(r=>r.method==='GET' && r.target.endsWith(posts[0].body.request_id)));
+});
+
+test('a definite native start rejection releases the selection and can be dismissed',async t=>{
+  const page=await mountWorkflow(t,{startOutcome:'reject'});
+  await page.locator('#pw-native-existing').click();
+  await page.locator('[data-native-rerun-preview]').click();
+  await page.locator('[data-native-rerun-start]').click();
+  await page.getByRole('button',{name:'关闭',exact:true}).last().click();
+  assert.equal(await page.locator('[data-native-rerun-preview]').isEnabled(),true);
+  assert.equal(await page.getByLabel('复跑 TC-a').isEnabled(),true);
 });
 
 test('a stalled start reports an unknown outcome, stays locked and is never retried automatically', async t => {
@@ -373,11 +404,11 @@ test('a stalled start reports an unknown outcome, stays locked and is never retr
   assert.equal(await page.getByLabel('复跑 TC-a').isDisabled(), true);
   assert.match(await page.locator('[data-native-rerun-progress]').innerText(), /正在启动|正在创建/);
   await page.waitForFunction(() => document.querySelector('[data-native-rerun-progress]').textContent.includes('超时'));
-  assert.match(await page.locator('[data-native-rerun-progress]').innerText(), /未确认|测试记录/);
+  assert.match(await page.locator('[data-native-rerun-progress]').innerText(), /待确认|测试记录/);
   assert.equal(await page.getByLabel('复跑 TC-a').isDisabled(), true);
   assert.equal(await page.locator('[data-native-rerun-preview]').isDisabled(), true);
-  assert.equal(await page.locator('[data-native-rerun-start]').isDisabled(), true);
-  assert.equal(await page.locator('[data-native-rerun-result]').isVisible(), true);
+  assert.equal(await page.getByRole('button',{name:'核对启动结果'}).isEnabled(), true);
+  assert.equal(await page.getByRole('button',{name:'离开页面'}).isEnabled(), true);
   const requests = await page.evaluate(() => window.fixtureRequests);
   assert.equal(requests.filter(request => request.target.endsWith('/native-dsh/reruns')).length, 1);
 });
@@ -545,7 +576,7 @@ test('unconfirmed task creation cannot apply changed workspace scope', async t =
   await page.locator('[data-native-rerun-preview]').click();
   await page.locator('[data-native-rerun-review]').waitFor({ state: 'visible' });
   await page.locator('[data-native-rerun-start]').click();
-  await page.waitForFunction(() => document.querySelector('[data-native-rerun-progress]').textContent.includes('启动未确认'));
+  await page.waitForFunction(() => document.querySelector('[data-native-rerun-progress]').textContent.includes('启动回执待确认'));
   await page.locator('#pw-case-picker > summary').click();
   await page.getByLabel('选择 TC-a').uncheck();
   await page.getByLabel('选择 TC-b').check();
@@ -597,4 +628,21 @@ test('out-of-order running poll cannot overwrite terminal status or a new prefli
   const requests = await page.evaluate(() => window.fixtureRequests);
   assert.equal(requests.filter(request => request.target.endsWith('/native-dsh/reruns')).length, 1);
   assert.equal(requests.filter(request => request.target.endsWith('/native-dsh/tasks/mock-task/stop')).length, 1);
+});
+
+test('review and submit all runnable project cases with a shared identity and the reviewed scope digest',async t=>{
+  const page=await mountWorkflow(t,{selected:['a','b','c']});
+  await page.locator('#pw-native-existing').click();
+  await page.locator('[data-native-rerun-preview]').click();
+  const review=page.locator('[data-native-rerun-review]');
+  await review.waitFor({state:'visible'});
+  assert.match(await review.innerText(),/已选 2 条，将逐条运行/);
+  assert.match(await review.innerText(),/已跳过.*1 条后端用例/);
+  await page.locator('[data-native-rerun-start]').click();
+  const requests=await page.evaluate(()=>window.fixtureRequests);
+  const preflight=requests.find(r=>r.target.endsWith('/reruns/preflight')).body;
+  const start=requests.find(r=>r.target.endsWith('/native-dsh/reruns')).body;
+  assert.deepEqual(preflight,{scope:'project'});
+  assert.equal(start.scope,'project');assert.equal(start.items,undefined);assert.equal(start.selection_sha256,'scope-digest');
+  assert.equal(start.environment_identity.environment_id,'ui');
 });

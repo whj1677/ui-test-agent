@@ -49,7 +49,7 @@ export class RequirementsStore {
       await fs.mkdir(directory, { recursive: false });
       await fs.writeFile(path.join(directory, 'original.bin'), bytes, { flag: 'wx' });
       if (source.reading_method === 'python-local-path') await fs.writeFile(path.join(directory, 'selected-original.bin'), originalBody, { flag: 'wx' });
-      await fs.writeFile(path.join(directory, 'snapshot.json'), `${JSON.stringify(source, null, 2)}\n`, { flag: 'wx' });
+      await writeAtomic(path.join(directory, 'snapshot.json'), source);
       return structuredClone(source);
     });
   }
@@ -156,7 +156,7 @@ export class RequirementsStore {
     if (design.project_id !== projectId || design.design_id !== designId) throw new Error('REQUIREMENT_DESIGN_CORRUPT');
     return structuredClone(design);
   }
-  async listDesigns(projectId) {
+  async listDesigns(projectId, { migration = false } = {}) {
     const directory = path.join(this.projectRoot(projectId), 'designs');
     let entries;
     try { entries = await fs.readdir(directory, { withFileTypes: true }); }
@@ -167,6 +167,7 @@ export class RequirementsStore {
       const design = await this.getDesign(projectId, entry.name);
       if (design) designs.push({
         design_id: design.design_id, project_id: design.project_id, revision: design.revision,
+        ...(migration ? { revision_basis: design.revision_basis } : {}),
         status: design.status, source_refs: design.source_refs, updated_at: design.updated_at,
       });
     }

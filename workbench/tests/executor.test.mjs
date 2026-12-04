@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { afterEach, test } from 'node:test';
-import { WorkbenchRunManager } from '../server/executor.mjs';
+import { WorkbenchRunManager, executorInternals } from '../server/executor.mjs';
 import { sha256File } from '../server/integrity.mjs';
 import { createPaths } from '../server/paths.mjs';
 import { buildApprovedAsset } from '../server/registry.mjs';
@@ -32,7 +32,7 @@ async function harness(overrides = {}) {
   const calls = [];
   const children = [];
   const manager = new WorkbenchRunManager({
-    store, paths,
+    ...overrides, store, paths,
     idFactory: overrides.idFactory || (() => `run-${String(children.length + 1).padStart(8, '0')}`),
     verifySite: overrides.verifySite || (async () => ({ site: 'heldout-lab', version: 1 })),
     spawnProcess: overrides.spawnProcess || ((command, args, options) => {
@@ -83,7 +83,8 @@ test('duplicate starts are rejected and stop targets only the owned process', as
   setup.children[0].emit('exit', 1, null);
   const finished = await setup.manager.waitFor(first.run_id);
   assert.equal(finished.execution_status, 'CANCELLED');
-  await assert.rejects(setup.manager.stop(first.run_id), /RUN_NOT_ACTIVE_OR_NOT_OWNED/);
+  assert.equal((await setup.manager.stop(first.run_id)).execution_status, 'CANCELLED');
+  assert.deepEqual(killed, [setup.children[0].pid]);
 });
 
 test('unapproved, wrong-hash, traversal and illegal environment records are refused', async () => {
@@ -178,3 +179,43 @@ test('限定首审资产使用PROBE_URL且正常入口不能越权运行受控�
   await manager.waitFor(acceptance.run_id);
   assert.equal(closed, 2);
 });
+
+test('outer deadline uses the registered test count or ten minutes when unknown', () => {
+  const configuration = { summary: { timeout_ms: 25000 } };
+  assert.equal(executorInternals.executionDeadlineMs({ configuration }), 600000);
+  assert.equal(executorInternals.executionDeadlineMs({ configuration, execution: { test_count: 3 } }), 135000);
+});
+
+test('outer deadline keeps the lock until the child actually exits', async () => {
+  let kills = 0;
+  const { manager, asset, children, store } = await harness({ deadlineMs: 25, exitConfirmationMs: 15,
+    killTree: async () => { kills++; } });
+  const run = await manager.start(asset.asset_id, 'normal');
+  assert.equal((await manager.waitFor(run.run_id)).execution_status, 'STOP_UNCONFIRMED');
+  assert.equal(kills, 1);
+  assert.equal(manager.active.runId, run.run_id);
+  const released = new Promise(resolve => manager.on('changed', () => { if (!manager.active) resolve(); }));
+  children[0].emit('exit', 1, null);
+  await released;
+  assert.equal((await store.getRun(run.run_id)).execution_status, 'TIMED_OUT');
+});
+
+for (const reason of ['EBUSY', 'FINALIZING_TIMEOUT']) {
+  test('confirmed exit releases ownership after directory cleanup: ' + reason, async () => {
+    const entered = Promise.withResolvers();
+    const { manager, asset, children, store } = await harness({ finalizeTimeoutMs: 50, removeRuntime: async () => {
+      entered.resolve();
+      if (reason === 'EBUSY') throw Object.assign(Error(reason), { code: reason });
+      return new Promise(() => {});
+    } });
+    const run = await manager.start(asset.asset_id, 'normal');
+    children[0].emit('exit', 0, null);
+    await entered.promise;
+    if (reason === 'FINALIZING_TIMEOUT') assert.equal((await store.getRun(run.run_id)).execution_status, 'FINALIZING');
+    const result = await manager.waitFor(run.run_id);
+    assert.equal(result.execution_status, 'PROCESS_ENDED');
+    assert.deepEqual(result.cleanup, [{ operation: 'runtime_removal', reason }]);
+    assert.equal(manager.active, null);
+    assert.equal(manager.storageFault, null);
+  });
+}

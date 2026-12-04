@@ -23,7 +23,7 @@ async function renderFixture(project,callback,configuration={}){
   globalThis.document={querySelector:node};globalThis.window={addEventListener(){},removeEventListener(){}};
   globalThis.fetch=async(path,options={})=>{
     calls.push({path,options});let body={};
-    if(path.endsWith('/environment'))body=environment;
+    if(path.split('?')[0].endsWith('/environment'))body=environment;
     else if(path.includes('/native-dsh/console?'))body={project_id:'project-test',scripts:[],records:[],tasks:[]};
     else if(path.includes('/preparation'))body={items:[],protocols:[]};
     else if(path.endsWith('/generation-batches'))body={batches:[]};

@@ -54,7 +54,7 @@ test('formal 4322 serves the static import graph for native-document entry views
 test('UI-D2A xlsx samples preserve exact source text and classifications through real parser', async (t) => {
   const { manager } = await setup(t); const project = await manager.createProject({ name:'样例核对', description:'' });
   const uploadA = await manager.upload({ fileName:encodeURIComponent('UI_D2A_CASES_A.xlsx'), contentType:xlsxType, body:await fs.readFile(sampleA) });
-  assert.deepEqual(uploadA.workbook.sheets, [{ name:'体验项目A', row_count:3, headers:Object.values(mapping) }]);
+  assert.deepEqual(uploadA.workbook.sheets, [{ name:'体验项目A', row_count:3, headers:Object.values(mapping), suggested_mapping:mapping, mapping_issues:[] }]);
   const previewA = await manager.preview(project.project_id, { upload_id:uploadA.upload_id, sheet_name:'体验项目A', mapping });
   assert.deepEqual(previewA.summary, { NEW:2, DUPLICATE:0, CONFLICT:0, PENDING_CLARIFICATION:1, UNIMPORTABLE:0 });
   assert.equal(previewA.items[0].content.external_id, 'UI-D2A-001');

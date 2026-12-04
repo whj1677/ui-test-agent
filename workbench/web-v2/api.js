@@ -1,22 +1,44 @@
+import { describeError, errorCode } from './error-messages.js';
+
 export class ApiError extends Error {
-  constructor(code, status) {
-    super(code || `HTTP_${status}`);
+  constructor(code, status, details = {}) {
+    const rawCode = code || `HTTP_${status}`;
+    super(describeError(rawCode, { ...details, status }));
     this.name = 'ApiError';
-    this.code = code || `HTTP_${status}`;
+    this.code = rawCode;
     this.status = status;
+    this.details = details;
+    for (const field of ['reader_owner', 'read_id', 'current_revision', 'current_epoch', 'blocking_task', 'error_code', 'disk_budget']) {
+      if (Object.hasOwn(details, field)) this[field] = details[field];
+    }
   }
 }
 
+const mutationListeners = new Set();
+export function onApiMutation(fn) {
+  mutationListeners.add(fn);
+  return () => mutationListeners.delete(fn);
+}
+
 async function decodeError(response) {
-  try { return (await response.json()).error || `HTTP_${response.status}`; }
-  catch { return `HTTP_${response.status}`; }
+  try { return await response.json() || {}; }
+  catch { return {}; }
 }
 
 async function request(path, options = {}) {
+  const method = (options.method || 'GET').toUpperCase();
   let response;
   try { response = await fetch(path, options); }
   catch { throw new ApiError('WORKBENCH_UNREACHABLE', 0); }
-  if (!response.ok) throw new ApiError(await decodeError(response), response.status);
+  finally {
+    if (method !== 'GET' && method !== 'HEAD') {
+      for (const listener of mutationListeners) listener({ path, method });
+    }
+  }
+  if (!response.ok) {
+    const details = await decodeError(response);
+    throw new ApiError(errorCode(details) || details.error, response.status, details);
+  }
   return response;
 }
 

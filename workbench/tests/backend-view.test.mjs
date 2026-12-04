@@ -120,11 +120,12 @@ test('edited DSH plan self-test hash rejection gives explicit recovery paths', (
   assert.match(backendReasons.BACKEND_HARNESS_SELF_TEST_REQUIRED, /空白人工计划（不调用模型）/);
 });
 
-async function renderScriptsPage(plan, { tab = 'scripts', caseStatus = 'CONFIRMED', currentVersion = 1, onEdit, returnTo, candidates = [], configured = true, modelAvailable = true, bindingsAvailable = true, exercise, records = [], generationLimits = { wall_ms: 900000, tool_calls: 80, harness_starts: 1, self_tests: 5, quality_reviews: 3, independent_validations: 2 } } = {}) {
+async function renderScriptsPage(plan, { tab = 'scripts', caseStatus = 'CONFIRMED', currentVersion = 1, onEdit, returnTo, candidates = [], configured = true, modelAvailable = true, bindingsAvailable = true, exercise, records = [], batch, generationLimits = { wall_ms: 900000, tool_calls: 80, harness_starts: 1, self_tests: 5, quality_reviews: 3, independent_validations: 2 } } = {}) {
   const htmlState = { value: '' };
   const nodes = new Map(), requests = [], notices = [], navigations = [], batchLaunches = [];
   const query = new URLSearchParams('version=1&plan_id=plan-1');
   query.set('tab', tab);
+  if(batch)query.set('batch_id',batch.batch_id);
   if (returnTo != null) query.set('return', returnTo);
   const root = {
     querySelector(selector) { if (!nodes.has(selector)) nodes.set(selector, { listeners: {}, addEventListener(name, handler) { this.listeners[name] = handler; }, toggleAttribute() {}, querySelector(child) { return root.querySelector(child); }, insertAdjacentHTML() {}, closest() { return {}; } }); return nodes.get(selector); },
@@ -143,7 +144,7 @@ async function renderScriptsPage(plan, { tab = 'scripts', caseStatus = 'CONFIRME
   const environment = { environment_id: 'env-1', name: '测试环境', base_url: 'http://127.0.0.1:4401', mode: 'http-json-readonly', allowed_path_prefixes: ['/api/books/'], reviewer: '核对人' };
   const binding = { version: 1, case_version: 1, case_content_sha256: 'case-hash', status: 'COMPLETE', confirmation_status: 'CONFIRMED', applicability: 'CURRENT' };
   const api = async (url, options) => {
-    if (options) {
+    if (options?.method) {
       const body = JSON.parse(options.body);
       requests.push({ url, method: options.method, body });
       if (url.endsWith('/confirm')) { plan = { ...plan, state: 'CONFIRMED', reviewer: body.reviewer }; return plan; }
@@ -154,7 +155,7 @@ async function renderScriptsPage(plan, { tab = 'scripts', caseStatus = 'CONFIRME
     if (url.includes('/automation?')) return { candidates };
     if (url.includes('/requirements/bindings?')) return { bindings: bindingsAvailable ? [binding] : [] };
     if (url.endsWith('/execution-records')) return { records };
-    if (url.endsWith('/batches')) return { batches: [] };
+    if (url.endsWith('/batches')) return { batches: batch ? [batch] : [] };
     throw Error(`Unexpected API request: ${url}`);
   };
   try {
@@ -520,4 +521,13 @@ test('editing pending backend content does not enable generation or plan confirm
   assert.doesNotMatch(html, /value="revise"|value="regenerate"/);
   assert.doesNotMatch(html, /id="backend-confirm-plan"/);
   assert.match(html, /id="backend-plan-json"[^>]*readonly/);
+});
+
+test('backend results stop the displayed batch through its stop endpoint',async()=>{
+  const batch={batch_id:'batch-1',state:'RUNNING',items:[{case_id:'case-1',case_version:1}]};
+  await renderScriptsPage({plan_id:'plan-1',version:1,case_version:1,state:'CONFIRMED'},{tab:'results',batch,
+    exercise:async({click,requests})=>{
+      await click('#backend-cancel-batch');
+      assert.deepEqual(requests.map(row=>[row.method,row.url]),[['POST','/api/case-library/projects/project-1/batches/batch-1/stop']]);
+    }});
 });

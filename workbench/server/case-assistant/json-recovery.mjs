@@ -25,7 +25,7 @@ export function applyJsonRecovery(ctx, { emit = writeStatus } = {}) {
     const notice = {
       id: `message-${randomUUID()}`,
       role: 'user',
-      source: { kind: 'plugin', plugin: 'workbench-case-assistant-guard', form: 'notice', summary },
+      source: { kind: 'plugin:workbench-case-assistant-guard', form: 'notice', summary },
       content: [{ type: 'text', text: `${summary}。这是工作台的格式纠错通知，不是新的业务需求。`
         + '刚才这次模型请求中的工具参数不是有效 JSON，工具尚未执行；此前已暂存的用例保持不变。'
         + '请只重新生成失败请求的工具参数，保持用例编号、业务含义、操作步骤和预期不变，不要重写已成功暂存的用例。'

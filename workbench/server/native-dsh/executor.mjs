@@ -2,6 +2,8 @@ import {diagnostics} from '../diagnostics.mjs';
 import fs from 'node:fs/promises';
 import { createReadStream } from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
+import { startCaseEvidenceMonitor } from '../build/evidence-budget.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { createRequire, isBuiltin } from 'node:module';
 import { openAccountChannel } from './account-channel.mjs';
@@ -10,8 +12,9 @@ import {MANUAL_WAIT_MS} from './manual-checks.mjs';
 import {manualCheckPlan} from '../../web-v2/manual-check-plan.js';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { runOwnedProcess } from '../../../harness-probe/src/process-control.mjs';
+import {ownedProcessPath, buildOwnedRunArgs, waitOwnedMeta, matchingOwnedMeta, stopOwnedJob} from '../windows/owned-process.mjs';
 import { prepareWindowRecorder } from '../build/window-recorder.mjs';
-import { assembleNativeEvidence, finalizeNativeEvidence } from './evidence-result.mjs';
+import { readNativeEvidence, generateNativeReplay, finalizeNativeEvidence } from './evidence-result.mjs';
 import {validateScriptPackages,scriptPath} from '../cases/script-package.mjs';
 import {formalEntry} from './execution-purpose.mjs';
 import { instrumentNativeSource } from './evidence-transform.mjs';
@@ -188,7 +191,7 @@ export async function collectArtifacts(root) {
   const artifacts = [];
   async function visit(directory) {
     for (const item of await fs.readdir(directory, { withFileTypes: true })) {
-      if (['.private', 'node_modules'].includes(item.name)) continue;
+      if (['.private', 'node_modules'].includes(item.name) || (directory === root && item.name === 'owned-process.json')) continue;
       const absolute = path.join(directory, item.name);
       if (item.isSymbolicLink()) throw Error('NATIVE_ARTIFACT_SYMLINK_NOT_ALLOWED');
       if (item.isDirectory()) { await visit(absolute); continue; }
@@ -205,9 +208,12 @@ export async function collectArtifacts(root) {
 }
 
 /** Owns one isolated execution. This is an execution boundary, not a hostile-code sandbox. */
-export async function executeNativeScript({ workspace, runDirectory, entry, purpose = 'case', caseId, baseUrl, storageState, accounts = [], readAccount, requestManualCheck, readManualChecks, browserExecutable, executionMode = 'FOREGROUND', signal, timeoutMs = 180_000, onProgress, identity, frozenCaseContent, frozenSource, recordingDisplay, recordingPresentation }, { execute = runOwnedProcess, renderReplay, prepareRecorder = prepareWindowRecorder, finalizeEvidence = finalizeNativeEvidence } = {}) {
+export async function executeNativeScript({ workspace, runDirectory, entry, purpose = 'case', caseId, baseUrl, storageState, accounts = [], readAccount, requestManualCheck, readManualChecks, browserExecutable, executionMode = 'FOREGROUND', signal, timeoutMs = 180_000, onProgress, onOwnedProcess, identity, frozenCaseContent, frozenSource, recordingDisplay, recordingPresentation }, { execute = runOwnedProcess, startMonitor = startCaseEvidenceMonitor, renderReplay, prepareRecorder = prepareWindowRecorder, finalizeEvidence = finalizeNativeEvidence } = {}) {
   const started_at = new Date().toISOString();
   const result = { entry, purpose, status: 'ERROR', error: null, execution_mode: executionMode, started_at, finished_at: null, script_sha256: null, bundle_sha256: null, artifacts: [], tests: [], report: null };
+  const budgetController = new AbortController();
+  signal = signal ? AbortSignal.any([signal, budgetController.signal]) : budgetController.signal;
+  let monitor, tempDirectory, replayOwner, businessVerdictSettled = false;
   let channel, manualChannel, manualPlan=[], root, privateDirectory, snapshot, manifest, created = false, dependencyLink, evidenceIdentity, observations = [];
   try {
     if (!['BACKGROUND','FOREGROUND'].includes(executionMode)) throw Error('NATIVE_DSH_EXECUTION_MODE_INVALID');
@@ -234,6 +240,9 @@ export async function executeNativeScript({ workspace, runDirectory, entry, purp
     result.entry = entry;
     await fs.mkdir(path.dirname(root), { recursive: true });
     await fs.mkdir(root); created = true;
+    tempDirectory = await fs.mkdtemp(path.join(os.tmpdir(), 'native-case-'));
+    monitor = await startMonitor({ dirs: [root, tempDirectory], volumePaths: [root, tempDirectory],
+      onBudgetExceeded: detail => { result.evidence_budget = detail; budgetController.abort(detail.code); } });
     privateDirectory = path.join(root, '.private'); snapshot = path.join(root, 'snapshot');
     await fs.mkdir(privateDirectory, { mode: 0o700 }); await fs.mkdir(snapshot);
     manifest = imported ? await copyImportedSource(frozenSource,snapshot,entry,frozenCaseContent) : frozenSource ? await copyFrozenSource(frozenSource, snapshot, entry) : await snapshotSources(workspace, snapshot, entry);
@@ -278,7 +287,7 @@ export async function executeNativeScript({ workspace, runDirectory, entry, purp
       reporter: [[path.join(here, 'reporter.mjs'), { outputFile: reportPath, caseId }]],
       use: { browserName: 'chromium', headless: background, video: 'on', trace: channel ? 'off' : 'on', screenshot: 'on', baseURL: baseUrl || undefined, launchOptions: browserExecutable ? { executablePath: browserExecutable } : {} },
     };
-    const childEnv = { ...processEnvironment(), ...channel?.env, ...manualChannel?.env, NO_COLOR: '1' };
+    const childEnv = { ...processEnvironment(), TEMP: tempDirectory, TMP: tempDirectory, TMPDIR: tempDirectory, ...channel?.env, ...manualChannel?.env, NO_COLOR: '1' };
     if (evidenceIdentity) {
       config.use.viewport = background ? {width:1280,height:800} : null;
       const evidenceConfigPath = path.join(privateDirectory, 'evidence-config.json');
@@ -291,14 +300,40 @@ export async function executeNativeScript({ workspace, runDirectory, entry, purp
     const configPath = path.join(privateDirectory, 'playwright.config.mjs');
     const accountRuntime = channel ? `import {getAccountState,installAccountSwitch} from ${JSON.stringify(pathToFileURL(path.join(here,'account-worker.mjs')).href)};\ninstallAccountSwitch(${JSON.stringify(accounts.map(row=>row.account))},${JSON.stringify(baseUrl)},${JSON.stringify(path.join(root,'artifacts','account-pages'))});\n` : '';
     await fs.writeFile(configPath, `${accountRuntime}const config=${JSON.stringify(config)};\n${channel ? "config.use.storageState=await getAccountState();" : ""}\nconfig.testMatch=new RegExp(${JSON.stringify('(?:^|[/\\\\])' + escapeRe(entry).replaceAll('/', '[/\\\\]') + '$')});\nconfig.grep=new RegExp(${JSON.stringify(escapeRe(caseId))});\nexport default config;\n`);
+    let command = process.execPath, args = [playwrightCli, 'test', '--config', configPath], owner;
+    if (process.platform === 'win32' && execute === runOwnedProcess) {
+      const wrapper = await ownedProcessPath().catch(error => {
+        if (error.code === 'ENOENT') return null;
+        throw error;
+      });
+      if (wrapper) {
+        owner = {stop_event: 'Local\\' + randomUUID(), meta_path: path.join(root, 'owned-process.json')};
+        args = buildOwnedRunArgs({stopEvent: owner.stop_event, metaPath: owner.meta_path, parentPid: process.pid}, command, args);
+        command = wrapper;
+        await onOwnedProcess?.(owner);
+      }
+    }
+    if (signal?.aborted) { result.status = 'CANCELLED'; result.error = 'NATIVE_CANCELLED_BEFORE_START'; return result; }
     onProgress?.({ type: 'execution_started', case_id: caseId, script_sha256: manifest.script_sha256, bundle_sha256: manifest.bundle_sha256 });
     void diagnostics.record('browser','execution.started',{case_id:caseId,run_id:identity?.run_id,browser_executable:browserExecutable,execution_mode:executionMode});
     if (result.evidence_preflight) result.evidence_preflight.business_execution_started = true;
-    const child = await execute(process.execPath, [playwrightCli, 'test', '--config', configPath], {
+    const child = await execute(command, args, {
+      ...(owner && {terminate: () => stopOwnedJob(owner), onLifecycle: async event => {
+        if (event.type !== 'process_spawn' || !event.pid) return;
+        owner.wrapper_pid = event.pid;
+        const meta = await waitOwnedMeta(owner, () => true);
+        if (!meta) throw Error('NATIVE_WRAPPER_IDENTITY_UNCONFIRMED');
+        owner.wrapper_started_utc_ticks = meta.wrapper_started_utc_ticks;
+        await onOwnedProcess?.(owner);
+      }}),
       cwd: snapshot, env: childEnv, signal, timeoutMs:timeoutMs+manualBudget,
       onStdoutLine: line => { if (line.startsWith('NATIVE_EXECUTION_EVENT ')) { try { const event = safeProgress(JSON.parse(line.slice(23)), caseId); if (event) onProgress?.(event); } catch {} } },
       maxCaptureBytes: 1024 * 1024,
     });
+    if (owner && child.pid) {
+      result.stop_unconfirmed = true;
+      if ((await matchingOwnedMeta(owner))?.job_cleared === true) delete result.stop_unconfirmed;
+    }
     const termination = ['cancelled', 'timeout'].includes(child.termination) ? child.termination : child.termination ? 'other' : null;
     result.exit_code = Number.isInteger(child.exitCode) ? child.exitCode : null;
     void diagnostics.record('browser','process.finished',{case_id:caseId,run_id:identity?.run_id,exit_code:result.exit_code,termination,error:child.error ? errorText(child.error) : null},child.exitCode===0?'info':'error');
@@ -307,7 +342,8 @@ export async function executeNativeScript({ workspace, runDirectory, entry, purp
     result.report = await fs.readFile(reportPath, 'utf8').then(JSON.parse).then(report => safeReport(report, caseId)).catch(() => null);
     if (result.report) await atomicJson(reportPath, result.report);
     result.tests = result.report?.tests || [];
-    if (child.pid && child.exitObserved === false && child.closeObserved === false) result.stop_unconfirmed = true;
+    if (!owner && child.pid && (child.exitObserved === false && child.closeObserved === false ||
+        process.platform === 'win32' && execute === runOwnedProcess && child.termination)) result.stop_unconfirmed = true;
     if (signal?.aborted || child.termination === 'cancelled') { result.status = 'CANCELLED'; result.error = 'NATIVE_EXECUTION_CANCELLED'; }
     else if (child.termination === 'timeout' || result.report?.status === 'timedout') { result.status = 'TIMED_OUT'; result.error = 'NATIVE_EXECUTION_TIMED_OUT'; }
     else if (child.error || child.termination || child.observerError || !result.report?.finished_at || child.outputComplete === false) { result.status = 'ERROR'; result.error = child.error ? errorText(child.error) : child.observerError ? errorText(child.observerError) : child.termination ? 'NATIVE_EXECUTION_TERMINATED' : 'NATIVE_EXECUTION_REPORT_INCOMPLETE'; }
@@ -315,23 +351,52 @@ export async function executeNativeScript({ workspace, runDirectory, entry, purp
     else if (result.tests.some(test => !test.title.includes(caseId) || test.status === 'skipped')) { result.status = 'FAILED'; result.error = 'NATIVE_CASE_SKIPPED_OR_MISMATCHED'; }
     else if (child.exitCode === 0 && result.report.status === 'passed' && result.tests.every(test => test.status === 'passed' && test.expected_status === 'passed')) result.status = 'PASSED';
     else { result.status = 'FAILED'; result.error = result.tests.flatMap(test => test.errors || []).join('\n').slice(0, 12000) || result.report.errors?.join('\n') || 'NATIVE_TEST_FAILED'; }
-    await verifySnapshot(snapshot, manifest);
+    const evidenceInput = { root, result, identity: evidenceIdentity, caseContent: frozenCaseContent };
+    let canReplay = false;
     if (evidenceIdentity && !result.stop_unconfirmed) {
-      try { observations = await assembleNativeEvidence({ root, result, identity: evidenceIdentity, caseContent: frozenCaseContent, browserExecutable, ...(renderReplay ? { renderReplay } : {}) }); }
-      catch (error) { result.evidence_status = 'INCOMPLETE'; result.evidence_errors = ['NATIVE_EVIDENCE_ASSEMBLY_FAILED: ' + errorText(error)]; }
+      ({ observations, canReplay } = await readNativeEvidence(evidenceInput));
     }
-  } catch (error) { result.status = signal?.aborted ? 'CANCELLED' : 'ERROR'; result.error = errorText(error); }
-  finally {
-    if(manualChannel)await manualChannel.close();
+    await verifySnapshot(snapshot, manifest);
     if(manualPlan.length && readManualChecks)try{
       result.manual_checks=await readManualChecks();
       const checks=result.manual_checks.filter(check=>check.phase==='OBSERVE');
       const autoFailed=observations.some(step=>(step.assertions||[]).some(a=>a.verification_source!=='MANUAL'&&a.status==='FAILED'));
       if(checks.some(check=>check.status==='FAILED')){result.status='FAILED';result.error='MANUAL_ASSERTION_FAILED';}
+      else if(autoFailed && result.status==='PASSED'){result.status='FAILED';result.error='NATIVE_TEST_FAILED';}
       else if(!autoFailed && result.manual_checks.some(check=>['UNABLE','TIMED_OUT','INTERRUPTED','CANCELLED'].includes(check.status)) && !['CANCELLED','ERROR','TIMED_OUT'].includes(result.status)){
         result.status='INCOMPLETE';result.error='MANUAL_ASSERTION_NOT_CONFIRMED';
       }else if(result.status==='PASSED' && manualPlan.some(step=>!checks.some(check=>check.order===step.order&&check.status==='PASSED'))){result.status='INCOMPLETE';result.error='MANUAL_ASSERTION_MISSING';}
     }catch{result.status='ERROR';result.error='MANUAL_CHECK_PERSISTENCE_UNCONFIRMED';}
+    if (budgetController.signal.aborted) {
+      result.status = 'ERROR';
+      result.error = result.evidence_budget.code;
+    }
+    businessVerdictSettled = true;
+    if (evidenceIdentity && !result.stop_unconfirmed) onProgress?.({ type: 'stage', stage: 'GENERATING_EVIDENCE' });
+    if (canReplay) {
+      replayOwner = await generateNativeReplay({ ...evidenceInput, browserExecutable, signal, tempDirectory, renderReplay });
+      if (replayOwner) { result.stop_unconfirmed = true; await onOwnedProcess?.(replayOwner); }
+    }
+  } catch (error) {
+    if (businessVerdictSettled) {
+      result.evidence_status = 'INCOMPLETE';
+      const reason = signal.aborted ? 'STEP_REPLAY_CANCELLED' : error.name === 'TimeoutError' ? 'STEP_REPLAY_TIMEOUT' :
+        ['STEP_REPLAY_TIMEOUT', 'REPLAY_SIZE_LIMIT_EXCEEDED'].includes(error.message) ? error.message : 'NATIVE_EVIDENCE_ASSEMBLY_FAILED';
+      result.step_replay = { ...result.step_replay, status: 'UNAVAILABLE', reason };
+      (result.evidence_errors ||= []).push(reason);
+    } else {
+      result.status = signal.aborted && !budgetController.signal.aborted ? 'CANCELLED' : 'ERROR';
+      result.error = result.evidence_budget?.code ?? errorText(error);
+    }
+  } finally {
+    monitor?.stop();
+    if (result.evidence_budget) {
+      result.evidence_status = 'INCOMPLETE';
+      (result.evidence_errors ||= []).push(result.evidence_budget.code);
+      if (!businessVerdictSettled) { result.status = 'ERROR'; result.error = result.evidence_budget.code; }
+    }
+    if (tempDirectory && !replayOwner) await fs.rm(tempDirectory, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }).catch(error => { result.temp_cleanup_error = error.code; });
+    if (manualChannel) await manualChannel.close();
     if (channel) await channel.close();
     if (dependencyLink) await fs.unlink(dependencyLink).catch(() => {});
     if (privateDirectory) await fs.rm(privateDirectory, { recursive: true, force: true }).catch(error => { result.status = 'ERROR'; result.error = `NATIVE_PRIVATE_INPUT_CLEANUP_FAILED: ${error.code}`; });
@@ -348,7 +413,11 @@ export async function executeNativeScript({ workspace, runDirectory, entry, purp
         }
       }
       catch (error) {
-        result.status = 'ERROR'; result.error = errorText(error);
+        if (!businessVerdictSettled || error.message === 'NATIVE_ARTIFACT_SYMLINK_NOT_ALLOWED') {
+          result.status = 'ERROR'; result.error = errorText(error);
+        }
+        result.evidence_status = 'INCOMPLETE';
+        (result.evidence_errors ||= []).push('NATIVE_ARTIFACT_COLLECTION_FAILED');
         await atomicJson(path.join(root, 'execution-result.json'), { ...result, artifacts: undefined }).catch(() => {});
       }
     }

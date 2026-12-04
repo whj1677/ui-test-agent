@@ -86,7 +86,7 @@ test('loading a zero-event stopped draft keeps Confirm disabled after request cl
     }
     if (pathname === `${base}/${id}/confirm`) { confirmRequests++; return json(recording); }
     if (pathname === '/') { response.writeHead(200, { 'content-type': 'text/html' }); response.end('<!doctype html><html><body><button id="opener">人工示范</button><button id="background">更多</button><div id="modal-root"></div></body></html>'); return; }
-    const script = { '/web-v2/demonstrations.js': 'demonstrations.js', '/web-v2/api.js': 'api.js', '/web-v2/workflow.js': 'workflow.js' }[pathname];
+    const script = { '/web-v2/demonstrations.js': 'demonstrations.js', '/web-v2/api.js': 'api.js', '/web-v2/error-messages.js': 'error-messages.js', '/web-v2/workflow.js': 'workflow.js' }[pathname];
     if (script) { response.writeHead(200, { 'content-type': 'text/javascript' }); response.end(await fs.readFile(path.join(webRoot, script))); return; }
     response.writeHead(404); response.end();
   });
@@ -188,7 +188,7 @@ test('login waits without recording, pick modes and multiple targets remain expl
     }
     if (pathname === `${base}/${id}/confirm`) { let body = ''; for await (const chunk of request) body += chunk; calls.push(JSON.parse(body)); return json({ ...recording, status: 'CONFIRMED' }); }
     if (pathname === '/') { response.writeHead(200, { 'content-type': 'text/html' }); response.end('<!doctype html><html><body><div id="modal-root"></div></body></html>'); return; }
-    const script = { '/web-v2/demonstrations.js': 'demonstrations.js', '/web-v2/api.js': 'api.js', '/web-v2/workflow.js': 'workflow.js' }[pathname];
+    const script = { '/web-v2/demonstrations.js': 'demonstrations.js', '/web-v2/api.js': 'api.js', '/web-v2/error-messages.js': 'error-messages.js', '/web-v2/workflow.js': 'workflow.js' }[pathname];
     if (script) { response.writeHead(200, { 'content-type': 'text/javascript' }); response.end(await fs.readFile(path.join(webRoot, script))); return; }
     response.writeHead(404); response.end();
   });
@@ -212,7 +212,11 @@ test('login waits without recording, pick modes and multiple targets remain expl
     await page.getByRole('button', { name: '检查登录' }).click();
     await page.getByRole('button', { name: '开始记录' }).click();
     await page.getByRole('button', { name: '断言框选' }).click();
-    await page.getByText('PAUSE_FAILED').waitFor();
+    const errorBox = page.locator('#demonstration-error');
+    await errorBox.locator('.error-primary-text').filter({ hasText: '暂停' }).waitFor();
+    assert.doesNotMatch(await errorBox.innerText(), /PAUSE_FAILED/);
+    await errorBox.getByText('查看技术详情').click();
+    await errorBox.getByText('PAUSE_FAILED', { exact: true }).waitFor();
     assert.equal(calls.some(call => call.action === 'pick'), false, 'failed pause must not start selection');
     failPause = false;
     await page.getByRole('button', { name: '断言框选' }).click();
@@ -286,7 +290,7 @@ test('compact control window shows frozen step and pauses before explicit close'
       }
       response.writeHead(200, { 'content-type': 'application/json' }); response.end(JSON.stringify(recording)); return;
     }
-    const file = { '/workspace/demonstration-control.html': 'demonstration-control.html', '/workspace/demonstration-control.js': 'demonstration-control.js', '/workspace/demonstration-control.css': 'demonstration-control.css' }[pathname];
+    const file = { '/workspace/error-messages.js': 'error-messages.js', '/workspace/demonstration-control.html': 'demonstration-control.html', '/workspace/demonstration-control.js': 'demonstration-control.js', '/workspace/demonstration-control.css': 'demonstration-control.css' }[pathname];
     if (file) { response.writeHead(200, { 'content-type': file.endsWith('.html') ? 'text/html' : file.endsWith('.css') ? 'text/css' : 'text/javascript' }); response.end(await fs.readFile(path.join(webRoot, file))); return; }
     response.writeHead(404); response.end();
   });
@@ -301,7 +305,11 @@ test('compact control window shows frozen step and pauses before explicit close'
     assert.equal(await page.locator('#notice').textContent(), '检查对象已记录。');
     assert.equal(await page.locator('#next-step').textContent(), '下一步 2：查看结果');
     await page.getByRole('button', { name: '断言点选' }).click();
-    await page.getByText('操作失败：PAUSE_FAILED').waitFor();
+    const errorBox = page.locator('#error');
+    await errorBox.locator('.error-primary-text').filter({ hasText: '暂停' }).waitFor();
+    assert.doesNotMatch(await errorBox.innerText(), /PAUSE_FAILED/);
+    await errorBox.getByText('查看技术详情').click();
+    await errorBox.getByText('PAUSE_FAILED', { exact: true }).waitFor();
     assert.deepEqual(calls, ['pause'], 'popup failed pause must not call pick');
     failPause = false;
     await page.getByRole('button', { name: '断言点选' }).click();

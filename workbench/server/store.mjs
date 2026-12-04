@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { resolveInside } from './integrity.mjs';
 import { readList } from './read-list.mjs';
 
-const ACTIVE_STATES = new Set(['QUEUED', 'STARTING', 'RUNNING', 'STOPPING']);
+const ACTIVE_STATES = new Set(['QUEUED', 'STARTING', 'RUNNING', 'STOPPING', 'FINALIZING']);
 
 async function readJson(file, fallback) {
   try {
@@ -99,6 +99,12 @@ export class WorkbenchStore {
   }
 
   async createRun(run) {
+    if (this.codegate && run.project_id && run.executed_case_id) {
+      const frozen = await this.codegate.freeze(run.project_id, [{case_id: run.executed_case_id, external_id: run.executed_external_id}],
+        {build_label: run.software_version, environment: run.environment_binding?.environment_name || run.environment_binding?.name || run.selection?.environment_id,
+          executed_at: run.started_at ?? run.created_at});
+      if (frozen) run = {...run, codegate: frozen};
+    }
     if (this.serviceIdentity) run = { ...run, service_identity: this.serviceIdentity };
     return this.serial(async () => {
       const directory = this.runDirectory(run.run_id);
