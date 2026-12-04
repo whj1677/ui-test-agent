@@ -268,10 +268,11 @@ export class CaseAssistantManager {
   async process(active, frozen, sources) {
     let lastStage = '';
     try {
-      const previousTurn = frozen.turns.slice(0, -1).findLast(turn => turn.status === 'COMPLETED');
+      const currentTurn = frozen.turns.at(-1);
+      const previousTurn = currentTurn?.codegate ? null : frozen.turns.slice(0, -1).findLast(turn => turn.status === 'COMPLETED');
       const previous = previousTurn ? checkedTurn(frozen, previousTurn) : null;
       const result = await this.client.generate({ taskId: active.turnId, projectId: active.projectId, turnId: active.turnId,
-        messages: frozen.messages, sources, previous, codegateContext: frozen.turns.at(-1)?.codegate ?? null, signal: active.controller.signal,
+        messages: frozen.messages, sources, previous, codegateContext: currentTurn?.codegate ?? null, signal: active.controller.signal,
         onProgress: event => {
           const stage = typeof event === 'string' ? event : event?.stage;
           if (typeof stage !== 'string' || stage === lastStage) return;

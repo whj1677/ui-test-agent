@@ -445,21 +445,29 @@ export async function renderCaseAssistant({ project, query = new URLSearchParams
     const transfer = find('[data-ca-transfer]');
     const status = find('[data-ca-result-status]');
     const checks = [...all('[data-ca-select]')];
+    const singleSelection = turn.codegate?.mode === 'prd_diff_revision';
     const updateSelection = () => {
+      for (const checkbox of checks) checkbox.checked = selectedDrafts.has(Number(checkbox.dataset.caSelect));
       transfer.disabled = !selectedDrafts.size || editingCase != null;
       transfer.textContent = `转入用例库（${selectedDrafts.size}）`;
     };
     for (const checkbox of checks) checkbox.addEventListener('change', () => {
       const index = Number(checkbox.dataset.caSelect);
-      if (checkbox.checked) selectedDrafts.add(index);
+      if (checkbox.checked) {
+        if (singleSelection) selectedDrafts.clear();
+        selectedDrafts.add(index);
+      }
       else selectedDrafts.delete(index);
       updateSelection(); saveSelection();
     });
     find('[data-ca-select-ready]')?.addEventListener('click', () => {
-      for (const checkbox of checks.filter(node => !node.disabled)) {
-        checkbox.checked = true;
-        selectedDrafts.add(Number(checkbox.dataset.caSelect));
-      }
+      const ready = checks.filter(node => !node.disabled).map(node => Number(node.dataset.caSelect));
+      if (singleSelection) {
+        const targetId = turn.codegate.old_content?.external_id;
+        const target = ready.find(index => turn.cases[index].external_id === targetId) ?? ready[0];
+        selectedDrafts.clear();
+        if (target !== undefined) selectedDrafts.add(target);
+      } else for (const index of ready) selectedDrafts.add(index);
       updateSelection(); saveSelection();
     });
 

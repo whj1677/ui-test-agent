@@ -123,6 +123,27 @@ test('empty chat waits for input; text-only dialogue can clarify and reuse prior
   assert.equal(workbook.worksheets[0].getCell('H2').value, '待确认');
 });
 
+test('a CodeGate revision turn receives its linkage context without the previous turn’s drafts', async t => {
+  const context = { mode: 'prd_diff_revision', source_id: sourceId, old_content: { external_id: 'UI-01' },
+    target_req_ids: ['REQ-A'], items: [{ req_id: 'REQ-A', title: '查询设备' }] };
+  const { manager, conversation, client } = await setup(t);
+  manager.codegate = { assistantContext: async () => context };
+  await manager.send(projectId, conversation.id, { request_id: 'first-request', text: '查询设备 A 只显示匹配编号的设备。' });
+  const original = messageCase(client.calls[0].input);
+  client.calls[0].resolve(answer([original, { ...original, case_id: 'draft-2', external_id: 'UI-02' }]));
+  await manager.completion;
+  const [first] = (await manager.get(projectId, conversation.id)).turns;
+  assert.equal(first.status, 'COMPLETED');
+  assert.equal(first.cases.length, 2);
+
+  await manager.send(projectId, conversation.id, { request_id: 'revision-request', text: '修订查询设备用例。', mode: context.mode, source_id: sourceId });
+  const second = client.calls[1];
+  second.resolve(answer([original]));
+  await manager.completion;
+  assert.equal(second.input.previous, null);
+  assert.deepEqual(second.input.codegateContext, context);
+});
+
 test('simultaneous duplicate request is idempotent while conflicting payload and another request are rejected', async t => {
   const { manager, conversation, client } = await setup(t);
   const input = { request_id: 'same-request', text: '查询设备。' };
