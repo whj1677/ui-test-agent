@@ -114,11 +114,11 @@ async function editRefs(id, key) {
   const s = await api(base(id) + 'state');
   open('关联 PRD 条目', s.binding.synced_items.map(i => `<label><input type="checkbox" name="ref" value="${esc(i.req_id)}" ${s.cases[key]?.prd_refs.includes(i.req_id) ? 'checked' : ''}>${esc(i.req_id)} · ${esc(itemText(i))}</label>`).join('') + button('refs-save','确认关联',key), id);
 }
-async function reportDialog(id, reportId, buildLabel) {
+async function reportDialog(id, reportId, buildLabel, environment) {
   const [pkg, s] = await Promise.all([api(base(id) + 'package'), api(base(id) + 'state')]);
   open('一键回传到 CodeGate', `${Object.values(s.cases).some(c => c.remote_sync_status === 'needs_review') ? '<p class="cg-review">仍有旧 PRD 用例待复核。报告将按执行时冻结的版本核验。</p>' : ''}
     ${select('batch', [...pkg.batches.filter(b => b.writable).map(b => [b.id,b.build_label + ' · ' + b.environment]), ['new','新建批次']], '目标批次')}
-    <fieldset id="cg-new-batch"><label>构建号<input name="build" value="${esc(buildLabel || '')}"></label><label>环境<input name="environment"></label></fieldset>
+    <fieldset id="cg-new-batch"><label>构建号<input name="build" value="${esc(buildLabel || '')}"></label><label>环境<input name="environment" value="${esc(environment || '')}"></label></fieldset>
     ${button('upload','回传冻结报告',reportId)}<pre id="cg-acceptance"></pre>`, id);
   dialog.querySelector('#cg-new-batch').hidden = val('batch') !== 'new';
 }
@@ -149,7 +149,7 @@ async function act(el) {
   if (key === 'logout') { await post(root + 'logout'); dialog.close(); return refresh(); }
   if (key === 'bind') return binding(id);
   if (key === 'edit-refs') return editRefs(id, value);
-  if (key === 'report') return reportDialog(id, value, el.dataset.build);
+  if (key === 'report') return reportDialog(id, value, el.dataset.build, el.dataset.env);
   if (key === 'report-mixed') throw Error('请从单次运行或测试批次推送，避免混合多版本执行结果');
   if (key === 'upload') {
     const create = val('batch') === 'new';

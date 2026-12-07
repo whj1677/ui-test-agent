@@ -519,6 +519,40 @@ if (process.env.CODEGATE_TEST_OFFICIAL === '1') test('正式 4322 工作台连�
   assert.deepEqual(errors,[]);
 });
 
+test('report push dialog prefills the frozen build and environment', async t => {
+  const project = {project_id:'project-test'}, reportId = 'report-test';
+  const base = '/api/case-library/projects/' + project.project_id;
+  const snapshot = {report_id:reportId, scope:'native_task', codegate_context:{build_label:'build-172', environment:'QA "华东"'}};
+  const responses = new Map([
+    [base + '/reports/' + reportId, snapshot], [base + '/codegate/package', {batches:[]}],
+    [base + '/codegate/state', {cases:{}}], ['/api/codegate/config', {}], ['/api/codegate/alerts', []],
+  ]);
+  t.mock.method(globalThis, 'fetch', async url => Response.json(responses.get(url)));
+  t.mock.method(globalThis, 'setInterval', () => {});
+  const listeners = new Map(), fieldset = {};
+  const dialog = {contains:() => false, addEventListener() {}, showModal() { this.open = true; },
+    querySelector:selector => selector === '#cg-new-batch' ? fieldset : {value:'new'}};
+  const nodes = new Map([['#codegate-dialog', dialog], ['#codegate-project', {}], ['#codegate-connection', {}], ['#codegate-alert', {}]]);
+  globalThis.document = {querySelector:selector => nodes.get(selector), querySelectorAll:() => [],
+    addEventListener:(event, listener) => listeners.set(event, listener)};
+  globalThis.window = {addEventListener() {}};
+  globalThis.location = {hash:`#/projects/${project.project_id}/reports`};
+  t.after(() => { delete globalThis.document; delete globalThis.window; delete globalThis.location; });
+
+  const {renderReports} = await import('../web-v2/reports.js');
+  await import('../web-v2/codegate.js');
+  let html;
+  const dispose = await renderReports({project, query:new URLSearchParams({report_id:reportId}), showPage:value => { html = value; }});
+  dispose();
+  const reportButton = html.match(/<button[^>]+data-cg="report"[^>]*>/)?.[0];
+  const data = Object.fromEntries(Array.from(reportButton.matchAll(/data-([\w-]+)="([^"]*)"/g),
+    ([, key, value]) => [key, value.replaceAll('&quot;', '"')]));
+  assert.equal(data.env, snapshot.codegate_context.environment);
+  await listeners.get('click')({target:{closest:() => ({dataset:data})}});
+  assert.match(dialog.innerHTML, /name="build" value="build-172"/);
+  assert.match(dialog.innerHTML, /name="environment" value="QA &quot;华东&quot;"/);
+});
+
 
 test('T-TA-01 原生任务聚合各次执行的冻结上下文，相同 PRD 可回传，混版被拒', async t => {
   const f = await fixture(t);

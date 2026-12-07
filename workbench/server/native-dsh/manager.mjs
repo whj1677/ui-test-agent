@@ -708,7 +708,7 @@ export class NativeDshManager {
       let result, codegate;
       try {
         codegate = await this.codegate?.freeze(projectId, [item], {build_label: task.software_version,
-          environment: task.environment_identity?.environment_name || task.environment_id, executed_at: now()});
+          environment: task.environment_snapshot?.name || task.environment_id, executed_at: now()});
         const binding = await this.projectEnvironments.assert(projectId, 'ui', task.environment_id);
         if (hash(binding.ui_identity) !== hash(task.environment_identity)) throw Error('NATIVE_DSH_ENVIRONMENT_CHANGED');
         const accounts = item.account_plan?.accounts || [];

@@ -225,6 +225,19 @@ test('task creation persists frozen environment display facts without changing i
   assert.deepEqual(Object.keys(saved.environment_identity).sort(), ['configuration_sha256', 'environment_id']);
 });
 
+test('native task runs freeze the task environment name for CodeGate', async t => {
+  const f = await fixture(t);
+  f.manager.codegate = { freeze: async (_projectId, _items, context) => ({ codegate_context: context }) };
+  f.manager.buildManager.developmentEnvironments[0].name = 'QA 环境';
+  const task = await f.manager.create(f.p1, taskInput());
+  const control = await f.ready(1);
+  const run = await f.manager.executeRequest(f.p1, task.id,
+    { request_id: 'execute-codegate', case_id: 'one', entry: 'specs/TC-one.spec.mjs' }, f.bearer());
+  control.finish();
+  await f.manager.completion;
+  assert.equal(run.codegate.codegate_context.environment, 'QA 环境');
+});
+
 test('environment snapshot stays bound to the original configuration while login check is pending', async t => {
   const f = await fixture(t);
   f.manager.process = async () => {};
