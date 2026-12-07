@@ -19,9 +19,9 @@ const observation = object({ source_id: string, image_id: string,
   uncertainties: strings }, ['source_id', 'observations', 'uncertainties']);
 export const CASE_ASSISTANT_TOOLS = [
   { name: 'read_context', description: 'Read the saved conversation, current source manifest, previous complete draft and workbook check findings. Assistant text is not a business source.', inputSchema: object({}) },
-  { name: 'read_source', description: 'Read original extracted document segments, in pages of up to 80. Cite the returned short reference_id; the workbench resolves it to the frozen source. No paths or URLs.',
-    inputSchema: object({ source_id: string, offset: { type: 'integer', minimum: 0 } }, ['source_id']) },
-  { name: 'read_image', description: 'Read the actual selected screenshot or an embedded Word image. Returns real image content and its frozen source identity. Read every image in the manifest.',
+  { name: 'read_source', description: 'Read original extracted document segments, in pages of up to 300. Cite the returned short reference_id; the workbench resolves it to the frozen source. No paths or URLs.',
+    inputSchema: object({ source_id: string, offset: { type: 'integer', minimum: 0 }, limit: { type: 'integer', minimum: 1, maximum: 300 } }, ['source_id']) },
+  { name: 'read_image', description: 'Read the actual selected screenshot or an embedded Word image. Returns real image content and its frozen source identity. Read selected screenshots and relevant embedded images.',
     inputSchema: object({ source_id: string, image_id: string }, ['source_id']) },
   { name: 'stage_cases', description: 'Save up to 20 complete cases by stable case_id. Existing IDs are replaced; all other staged cases remain. This is an atomic batch: a format error saves none of this batch and retains all earlier batches. Inspect findings and resubmit only affected cases. This is not final submission.',
     inputSchema: object({ cases: { type: 'array', maxItems: 20, items: { ...testCase, required: [...testCase.required, 'case_id'] } } }, ['cases']) },
@@ -67,6 +67,7 @@ function invalid(value, schema, field = '$') {
   const type = value === null ? 'null' : Array.isArray(value) ? 'array' : typeof value;
   if (schema.type && schema.type !== type && !(schema.type === 'integer' && Number.isInteger(value))) return { field, rule: 'TYPE', expected: schema.type };
   if (schema.enum && !schema.enum.includes(value)) return { field, rule: 'ENUM', allowed: schema.enum };
+  if (schema.maximum !== undefined && value > schema.maximum) return { field, rule: 'MAXIMUM', maximum: schema.maximum };
   if (schema.minimum !== undefined && value < schema.minimum) return { field, rule: 'MINIMUM', minimum: schema.minimum };
   if (typeof value === 'string' && value.includes('\uFFFD')) return { field, rule: 'NO_REPLACEMENT_CHARACTER',
     next: 'Rewrite this field as valid readable text from the source. It contains the Unicode replacement character U+FFFD; do not remove it blindly or change the business meaning.' };
@@ -96,7 +97,8 @@ function invalid(value, schema, field = '$') {
 export class CaseAssistantMcpSession {
   constructor({ projectId, messages = [], sources = [], previous = null, codegateContext = null, signal, onProgress = async () => {} }) {
     this.signal = signal;
-    this.onProgress = onProgress;
+    this.onProgress = event => onProgress({...event, source_segments_read: this.readSegments.size,
+      source_segments_total: sources.reduce((sum, source) => sum + (source.segments?.length || 0), 0), staged_case_count: this.stagedCases.size});
     this.messages = clone(messages);
     this.previous = clone(previous);
     this.codegateContext = clone(codegateContext);
@@ -104,6 +106,7 @@ export class CaseAssistantMcpSession {
     this.images = new Map();
     this.readSegments = new Set();
     this.readImages = new Set();
+    this.imageWarnings = [];
     this.references = new Map();
     this.referenceIds = new Map();
     this.stagedCases = new Map();
@@ -112,6 +115,8 @@ export class CaseAssistantMcpSession {
     this.toolCalls = 0;
     this.toolErrors = [];
     let imageBytes = 0;
+    let wordImageSlots = 20 - sources.filter(source => source.kind === 'IMAGE').length;
+    if (wordImageSlots < 0) fail('CASE_ASSISTANT_IMAGE_LIMIT_EXCEEDED');
     for (const source of sources) {
       if (!source?.snapshot_id || this.sources.has(source.snapshot_id) || source.project_id && source.project_id !== projectId) fail('CASE_ASSISTANT_SOURCE_INVALID');
       if (!Buffer.isBuffer(source.body) || source.sha256 && digest(source.body) !== source.sha256 || source.bytes != null && source.bytes !== source.body.length) fail('CASE_ASSISTANT_SOURCE_INTEGRITY_FAILED');
@@ -125,6 +130,14 @@ export class CaseAssistantMcpSession {
       const images = source.kind === 'IMAGE' ? [{ body, image_id: null,
         mime_type: /\.png$/i.test(source.file_name) ? 'image/png' : 'image/jpeg', sha256: digest(body) }]
         : source.extension === '.docx' && !officeTextOnly ? extractDocxImages(body) : [];
+      if (source.extension === '.docx' && images.length > wordImageSlots) {
+        const saved = this.sources.get(source.snapshot_id);
+        saved.issues = [...(saved.issues || []), {code: 'WORD_IMAGE_LIMIT', severity: 'WARNING',
+          message: `本轮最多读取 20 张图片，此文档保留前 ${wordImageSlots} 张，跳过 ${images.length - wordImageSlots} 张插图。`}];
+        this.imageWarnings.push(saved.file_name + '：' + saved.issues.at(-1).message);
+        images.length = wordImageSlots;
+      }
+      if (source.extension === '.docx') wordImageSlots -= images.length;
       for (const image of images) {
         if (source.extension === '.docx') {
           const saved = source.embedded_images?.find(item => item.image_id === image.image_id);
@@ -161,7 +174,7 @@ export class CaseAssistantMcpSession {
   }
   evidence() {
     return { tool_calls: this.toolCalls, context_read: this.contextRead,
-      tool_errors: clone(this.toolErrors),
+      tool_errors: clone(this.toolErrors), ...(this.imageWarnings.length && {image_warnings: [...this.imageWarnings]}),
       source_segments_read: this.readSegments.size, staged_case_count: this.stagedCases.size,
       images_read: [...this.readImages].map(key => {
         const { body, ...metadata } = this.images.get(key);
@@ -202,7 +215,7 @@ export class CaseAssistantMcpSession {
       const offset = args.offset || 0;
       const segments = source.segments || [];
       if (offset > segments.length) fail('CASE_ASSISTANT_SOURCE_OFFSET_INVALID');
-      const page = segments.slice(offset, offset + 80);
+      const page = segments.slice(offset, offset + (args.limit ?? 300));
       for (const segment of page) this.readSegments.add(`${source.snapshot_id}#${segment.segment_id}`);
       await this.onProgress({ stage: 'READING_MATERIALS', tool: toolName, source_id: source.snapshot_id });
       return { source_id: source.snapshot_id, sha256: source.sha256, file_name: source.file_name,
@@ -236,9 +249,8 @@ export class CaseAssistantMcpSession {
         field: '$.cases', rule: 'STAGED_DRAFT_LIMIT', max_items: 200, max_bytes: 750000 });
       const checked = checkAssistantOutput({ cases: [...next.values()], questions: [] }, { sources: [...this.sources.values()], messages: this.messages });
       this.check();
-      await this.onProgress({ stage: 'CHECKING_DRAFT', tool: toolName });
-      this.check();
       this.stagedCases = next;
+      await this.onProgress({ stage: 'CHECKING_DRAFT', tool: toolName });
       return { staged: true, final: false, staged_case_count: next.size, staged_case_ids: [...next.keys()],
         checks: checked.checks, human_approved: false, next: 'Repair only affected complete cases with stage_cases, or finalize using use_staged_cases:true.' };
     }
@@ -313,8 +325,8 @@ export class CaseAssistantMcpSession {
         observations: item.observations.map(value => ({ description: text(value.description, 1500), location: text(value.location, 500) })),
         uncertainties: textList(item.uncertainties) };
     });
-    if (seen.size !== this.images.size) fail('CASE_ASSISTANT_IMAGES_REQUIRE_READING', { field: '$.image_observations',
-      rule: 'READ_AND_REPORT_EACH_SELECTED_IMAGE', missing: [...this.images.entries()].filter(([key]) => !seen.has(key))
+    if ([...this.images].some(([key, image]) => !image.image_id && !seen.has(key))) fail('CASE_ASSISTANT_IMAGES_REQUIRE_READING', { field: '$.image_observations',
+      rule: 'READ_AND_REPORT_EACH_SELECTED_IMAGE', missing: [...this.images.entries()].filter(([key, image]) => !image.image_id && !seen.has(key))
         .map(([, image]) => ({ source_id: image.source_id, ...(image.image_id ? { image_id: image.image_id } : {}) })) });
     return { reply, questions, cases, image_observations };
   }

@@ -5,10 +5,10 @@
   "metadata": {
     "requirement_status": "已实现，工程验证完成，真实环境验收待确认",
     "governance_level": "G2",
-    "version": 2,
-    "last_updated": "2026-12-04"
+    "version": 3,
+    "last_updated": "2026-12-07"
   },
-  "original_input": "任务目标：在 `d:\\01_项目\\ui-test-agent\\workbench` 实施「形态 B 全链路联动」的 **阶段 C（本机测试 Agent 与 CodeGate 双向联动、PRD 变更 30 秒监测、用例统一托管同步、携 Diff 修订/补例、执行时冻结报告一键回传）**，并编写完整自动化单测与集成测试验证。",
+  "original_input": "任务目标：在 `d:\\01_项目\\ui-test-agent\\workbench` 实施「形态 B 全链路联动」的 **阶段 C（本机测试 Agent 与 CodeGate 双向联动、PRD 变更 30 秒监测、用例统一托管同步、携 Diff 修订/补例、执行时冻结报告一键回传）**，并编写完整自动化单测与集成测试验证。 2026-12-07 追加 M3、M4，要求实现并验证原生任务报告回传、PRD 无需修改确认、执行证据与登录、助手草稿和高频界面。",
   "user_requirements": [
     {
       "id": "UN-0046-01",
@@ -37,28 +37,28 @@
       "id": "DR-0046-02",
       "status": "已实现",
       "requirement": "项目内单独记录需求绑定、条目索引、乐观锁与提醒。",
-      "acceptance_criteria": "上传 UTF-8 需求快照。按来源片段反推引用。冲突保留双方内容。",
+      "acceptance_criteria": "上传 UTF-8 需求快照。按来源片段反推引用。冲突保留双方内容。 PRD 拉取挂入工作区。单条和批量确认先校验版本，只有 aligned 回执更新本地基准。无待复核和缺口时立即撤去提醒。",
       "constraints": "定时检查只写 Sidecar，拉取产生的本地变更静默处理。"
     },
     {
       "id": "DR-0046-03",
       "status": "已实现",
       "requirement": "发送旧用例、条目差异和当前确认版资料，沿用草稿检查与人工确认。",
-      "acceptance_criteria": "原地升版保留历史，补例按目标条目登记，自动同步后恢复对齐。缺失条目排除 PRD-GLOBAL、已删除和已停用用例的覆盖。批量补例按有效步骤引用关联目标条目，无法映射时沿用本轮目标。原地修订保留原条目关联。",
+      "acceptance_criteria": "原地升版保留历史，补例按目标条目登记，自动同步后恢复对齐。缺失条目排除 PRD-GLOBAL、已删除和已停用用例的覆盖。批量补例按有效步骤引用关联目标条目，无法映射时沿用本轮目标。原地修订保留原条目关联。 Word 表格按行引用，读取默认 300 段，超过 20 张插图提示截断。一般暂存 5–8 条，差异修订仍限一条。失败轮次保留合格暂存草稿；草稿编辑保留来源。",
       "constraints": "工作区单例对话保留当前轮次来源，确认时核对版本。"
     },
     {
       "id": "DR-0046-04",
       "status": "已实现",
       "requirement": "执行时冻结需求、用例版本与条目关联，上传轻量结构化快照。",
-      "acceptance_criteria": "可选择已有批次或新建批次，拒绝混合项目快照并传递旧 PRD 冲突。",
+      "acceptance_criteria": "可选择已有批次或新建批次，拒绝混合项目快照并传递旧 PRD 冲突。 前端任务与复跑记录被测版本。与批次共用冻结 PRD 混版检查。同一 PRD 的任务快照支持回传。动作步骤无需实测值；步骤覆盖完整、断言有实测值且有原始媒体时回放降级不改变通过统计。",
       "constraints": "回传路径只使用落盘的执行身份，覆盖审查按批次查询。"
     },
     {
       "id": "DR-0046-05",
       "status": "已实现",
       "requirement": "顶栏连接、项目卡片、影响处理、用例徽章和报告详情接入正式工作台。",
-      "acceptance_criteria": "4322 真实浏览器测试连接并登录到 Mock 服务，项目卡片可打开。",
+      "acceptance_criteria": "4322 真实浏览器测试连接并登录到 Mock 服务，项目卡片可打开。 专用登录会话验证后停留在入口，支持配置的后端 API 与 WebSocket。审批提示内可打开 DSH。1440×900 首屏可见用例，核对人可复用，助手支持按原指令重试。",
       "constraints": "本次正式浏览器检查保留既有工作台配置和项目内容。"
     }
   ],
@@ -222,15 +222,15 @@
       ],
       "confirmation_status": "用户明确确认",
       "execution_status": "集成测试通过",
-      "item": "上传 UTF-8 需求快照。按来源片段反推引用。冲突保留双方内容。",
+      "item": "上传 UTF-8 需求快照。按来源片段反推引用。冲突保留双方内容。 PRD 拉取挂入工作区。单条和批量确认先校验版本，只有 aligned 回执更新本地基准。无待复核和缺口时立即撤去提醒。",
       "evidence_standard": "共用同一份 TAP 日志。各行测试数量不累加。",
       "current_evidence": {
-        "command": "node --test --test-reporter=tap workbench/tests/codegate-linkage.test.mjs workbench/tests/api.test.mjs workbench/tests/batches.test.mjs workbench/tests/case-review-lifecycle.test.mjs workbench/tests/case-assistant-manager.test.mjs workbench/tests/report.test.mjs workbench/tests/native-report.test.mjs workbench/tests/native-console-view.test.mjs workbench/tests/report-navigation.test.mjs",
+        "command": "运行 verification_environment.commands 中的 M3/M4 核心套件命令",
         "exit_code": 0,
-        "test_count": 133,
+        "test_count": 562,
         "failure_count": 0,
         "skipped_count": 0,
-        "log_path": "docs/requirements/REQ-0046-codegate-linkage/verification.log"
+        "log_path": "docs/requirements/REQ-0046-codegate-linkage/m3-m4-verification.log"
       }
     },
     {
@@ -240,15 +240,15 @@
       ],
       "confirmation_status": "用户明确确认",
       "execution_status": "集成测试通过",
-      "item": "原地升版保留历史，补例按目标条目登记，自动同步后恢复对齐。缺失条目排除 PRD-GLOBAL、已删除和已停用用例的覆盖。批量补例按有效步骤引用关联目标条目，无法映射时沿用本轮目标。原地修订保留原条目关联。",
+      "item": "原地升版保留历史，补例按目标条目登记，自动同步后恢复对齐。缺失条目排除 PRD-GLOBAL、已删除和已停用用例的覆盖。批量补例按有效步骤引用关联目标条目，无法映射时沿用本轮目标。原地修订保留原条目关联。 Word 表格按行引用，读取默认 300 段，超过 20 张插图提示截断。一般暂存 5–8 条，差异修订仍限一条。失败轮次保留合格暂存草稿；草稿编辑保留来源。",
       "evidence_standard": "六个指定测试文件合计计数一次。",
       "current_evidence": {
-        "command": "node --test workbench/tests/codegate-linkage.test.mjs workbench/tests/case-assistant-dsh.test.mjs workbench/tests/case-assistant-manager.test.mjs workbench/tests/case-assistant-view.test.mjs workbench/tests/case-assistant-output.test.mjs workbench/tests/case-assistant-json-recovery.test.mjs",
+        "command": "运行 verification_environment.commands 中的 M3/M4 核心套件命令",
         "exit_code": 0,
-        "test_count": 121,
+        "test_count": 562,
         "failure_count": 0,
         "skipped_count": 0,
-        "log_path": "docs/requirements/REQ-0046-codegate-linkage/assistant-linkage-verification.log"
+        "log_path": "docs/requirements/REQ-0046-codegate-linkage/m3-m4-verification.log"
       }
     },
     {
@@ -258,15 +258,15 @@
       ],
       "confirmation_status": "用户明确确认",
       "execution_status": "集成测试通过",
-      "item": "可选择已有批次或新建批次，拒绝混合项目快照并传递旧 PRD 冲突。",
+      "item": "可选择已有批次或新建批次，拒绝混合项目快照并传递旧 PRD 冲突。 前端任务与复跑记录被测版本。与批次共用冻结 PRD 混版检查。同一 PRD 的任务快照支持回传。动作步骤无需实测值；步骤覆盖完整、断言有实测值且有原始媒体时回放降级不改变通过统计。",
       "evidence_standard": "共用同一份 TAP 日志。各行测试数量不累加。",
       "current_evidence": {
-        "command": "node --test --test-reporter=tap workbench/tests/codegate-linkage.test.mjs workbench/tests/api.test.mjs workbench/tests/batches.test.mjs workbench/tests/case-review-lifecycle.test.mjs workbench/tests/case-assistant-manager.test.mjs workbench/tests/report.test.mjs workbench/tests/native-report.test.mjs workbench/tests/native-console-view.test.mjs workbench/tests/report-navigation.test.mjs",
+        "command": "运行 verification_environment.commands 中的 M3/M4 核心套件命令",
         "exit_code": 0,
-        "test_count": 133,
+        "test_count": 562,
         "failure_count": 0,
         "skipped_count": 0,
-        "log_path": "docs/requirements/REQ-0046-codegate-linkage/verification.log"
+        "log_path": "docs/requirements/REQ-0046-codegate-linkage/m3-m4-verification.log"
       }
     },
     {
@@ -276,22 +276,25 @@
       ],
       "confirmation_status": "用户明确确认",
       "execution_status": "集成测试通过",
-      "item": "4322 真实浏览器测试连接并登录到 Mock 服务，项目卡片可打开。",
+      "item": "4322 真实浏览器测试连接并登录到 Mock 服务，项目卡片可打开。 专用登录会话验证后停留在入口，支持配置的后端 API 与 WebSocket。审批提示内可打开 DSH。1440×900 首屏可见用例，核对人可复用，助手支持按原指令重试。",
       "evidence_standard": "共用同一份 TAP 日志。各行测试数量不累加。",
       "current_evidence": {
-        "command": "node --test --test-reporter=tap workbench/tests/codegate-linkage.test.mjs workbench/tests/api.test.mjs workbench/tests/batches.test.mjs workbench/tests/case-review-lifecycle.test.mjs workbench/tests/case-assistant-manager.test.mjs workbench/tests/report.test.mjs workbench/tests/native-report.test.mjs workbench/tests/native-console-view.test.mjs workbench/tests/report-navigation.test.mjs",
+        "command": "运行 verification_environment.commands 中的 M3/M4 核心套件命令",
         "exit_code": 0,
-        "test_count": 133,
+        "test_count": 562,
         "failure_count": 0,
         "skipped_count": 0,
-        "log_path": "docs/requirements/REQ-0046-codegate-linkage/verification.log"
+        "log_path": "docs/requirements/REQ-0046-codegate-linkage/m3-m4-verification.log"
       }
     }
   ],
   "verification_environment": {
     "working_directory": "D:\\01_项目\\ui-test-agent",
     "commands": [
-      "node --test --test-reporter=tap workbench/tests/codegate-linkage.test.mjs workbench/tests/api.test.mjs workbench/tests/batches.test.mjs workbench/tests/case-review-lifecycle.test.mjs workbench/tests/case-assistant-manager.test.mjs workbench/tests/report.test.mjs workbench/tests/native-report.test.mjs workbench/tests/native-console-view.test.mjs workbench/tests/report-navigation.test.mjs"
+      "node --test --test-reporter=tap workbench/tests/codegate-linkage.test.mjs workbench/tests/api.test.mjs workbench/tests/batches.test.mjs workbench/tests/case-review-lifecycle.test.mjs workbench/tests/case-assistant-manager.test.mjs workbench/tests/report.test.mjs workbench/tests/native-report.test.mjs workbench/tests/native-console-view.test.mjs workbench/tests/report-navigation.test.mjs",
+      "node --test --test-concurrency=1 --test-reporter=tap workbench/tests/auth-browser-page.test.mjs workbench/tests/auth-concurrency.test.mjs workbench/tests/auth-login-preflight.test.mjs workbench/tests/auth-session-request-policy.test.mjs workbench/tests/auth-session.test.mjs workbench/tests/case-assistant-dsh.test.mjs workbench/tests/case-assistant-json-recovery.test.mjs workbench/tests/case-assistant-manager.test.mjs workbench/tests/case-assistant-output.test.mjs workbench/tests/case-assistant-source-support.test.mjs workbench/tests/case-assistant-view.test.mjs workbench/tests/case-review-lifecycle.test.mjs workbench/tests/codegate-linkage.test.mjs workbench/tests/native-console-view.test.mjs workbench/tests/native-dsh-browser-bridge.test.mjs workbench/tests/native-dsh-client.test.mjs workbench/tests/native-dsh-console.test.mjs workbench/tests/native-dsh-drafts.test.mjs workbench/tests/native-dsh-evidence.test.mjs workbench/tests/native-dsh-executor.test.mjs workbench/tests/native-dsh-host-lock.test.mjs workbench/tests/native-dsh-log-safety.test.mjs workbench/tests/native-dsh-manager.test.mjs workbench/tests/native-dsh-registration-mode.test.mjs workbench/tests/native-dsh-reruns.test.mjs workbench/tests/native-dsh-runtime.test.mjs workbench/tests/native-dsh-transcript.test.mjs workbench/tests/native-dsh-ui-routes.test.mjs workbench/tests/native-dsh-workspace-runtime.test.mjs workbench/tests/native-report.test.mjs workbench/tests/native-task-report-classification.test.mjs workbench/tests/project-test-progress.test.mjs workbench/tests/python-docx-reader.test.mjs workbench/tests/report-context-usability.test.mjs workbench/tests/report-layout.test.mjs workbench/tests/report-navigation.test.mjs workbench/tests/report-preview-csp.test.mjs workbench/tests/report-project-latest-view.test.mjs workbench/tests/report-project-latest.test.mjs workbench/tests/report-record-readability.test.mjs workbench/tests/requirements-documents.test.mjs",
+      "node --test --test-concurrency=1 workbench/tests/report.test.mjs workbench/tests/office-reader.test.mjs workbench/tests/project-auth-targets.test.mjs workbench/tests/project-target-access.test.mjs workbench/tests/development-auth-binding.test.mjs workbench/tests/requirements-embedded-images.test.mjs workbench/tests/requirements-images.test.mjs",
+      "cd workbench && npm run test:official"
     ],
     "environment": [
       "Windows，Node.js 26，CODEGATE_TEST_OFFICIAL=1。Mock CodeGate HTTP 服务使用回环地址；工作台仅在 4322 监听。"
@@ -300,7 +303,9 @@
       "133 项通过，0 失败、0 跳过。",
       "当前进程的 Windows CurrentUser DPAPI 系统探针失败。原生凭据拒绝保存且无密码落盘已验证，真实用户配置文件下的加解密成功往返待验证。",
       "正式浏览器验证范围为连接设置、Mock 登录和项目联动入口。助手生成使用受控模型替身，业务服务使用 Mock CodeGate。",
-      "状态同步成功。仓库级证据采集和上下文检查受既有 delivery_scope.json 所选旧需求及其缺失基线阻塞，未通过正式交付门禁。"
+      "状态同步成功。仓库级证据采集和上下文检查受既有 delivery_scope.json 所选旧需求及其缺失基线阻塞，未通过正式交付门禁。",
+      "2026-12-07，M3/M4 核心及相关套件 41 个文件、562 项全部通过。另 7 个文件补测报告、Office、项目授权与资料图片，61 项全部通过。合计 623 项，0 失败、0 跳过。单独运行 CodeGate 的 17 项已计入核心套件。",
+      "正式 4322 实例通过 4 项只读检查。Edge 在 1440×900 下首条用例底部为 889.83 px。原生单用例报告正确预选对应运行；已绑定项目的影响弹窗可打开。通过正式前端与模拟响应验证旧 PRD 禁确认、批量按钮数量及横幅消隐。CodeGate 写入与模型异常通过受控替身验证。"
     ]
   },
   "trace_current": [
@@ -351,6 +356,12 @@
       "link": "verification.log",
       "status": "已记录",
       "notes": "阶段 C 首次实现与自动化验收。"
+    },
+    {
+      "version": 2,
+      "link": "assistant-linkage-verification.log",
+      "status": "已记录",
+      "notes": "按条目补例和单条修订的回归基线。"
     }
   ],
   "open_questions": [
@@ -374,6 +385,14 @@
       "type": "优化",
       "description": "按本地覆盖补例，逐例绑定 PRD 条目，助手分离聊天摘要与模型上下文。正式 4322 浏览器使用模拟联动响应验证批量入口、版本拦截、页面跳转和两种转入回执。",
       "impact": "DR-0046-02 / 03 / 05",
+      "confirmed_by": "用户任务说明"
+    },
+    {
+      "date": "2026-12-07",
+      "version": 3,
+      "type": "优化",
+      "description": "M3/M4 完成 CodeGate 确认与回传、执行证据与登录、助手保存与重试、项目首屏布局。",
+      "impact": "DR-0046-02 / 03 / 04 / 05",
       "confirmed_by": "用户任务说明"
     }
   ]

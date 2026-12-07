@@ -7,6 +7,12 @@ import { randomUUID, createHash } from 'node:crypto';
 import { artifactsFor, bindingFor, frozenSource } from './console.mjs';
 import { importedRerunSource } from './imported-source.mjs';
 
+export function softwareVersion(input) {
+  if (input === undefined) return null;
+  if (typeof input !== 'string' || input.length > 160) throw Error('NATIVE_DSH_REQUEST_INVALID');
+  return input.trim() || null;
+}
+
 const now = () => new Date().toISOString();
 const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const sameSha = (a, b) => typeof a === 'string' && typeof b === 'string' && /^[a-f0-9]{64}$/i.test(a) && a.toLowerCase() === b.toLowerCase();
@@ -202,6 +208,7 @@ export function createNativeRerun(manager, projectId, input = {}) {
   return manager.startingRequests.track(projectId, input.request_id, manager.serial(async () => {
     if (!/^[a-zA-Z0-9-]{8,100}$/.test(input.request_id || '')) throw Error('NATIVE_DSH_REQUEST_INVALID');
     if (input.allow_execution !== true || input.allow_model === true) throw Error('NATIVE_DSH_EXECUTION_NOT_AUTHORIZED');
+    const version = softwareVersion(input.software_version);
     const executionMode=input.execution_mode ?? 'BACKGROUND';
     if(!['BACKGROUND','FOREGROUND'].includes(executionMode))throw Error('NATIVE_DSH_EXECUTION_MODE_INVALID');
     const project = await manager.caseStore.getProject(projectId);
@@ -219,7 +226,7 @@ export function createNativeRerun(manager, projectId, input = {}) {
       const { preview, selected, binding, environmentSnapshot, defaultSession } = await resolveSelection(manager, projectId, input, {project, stored, requireEnvironmentIdentity:true});
       if (!preview.allowed) throw Error(preview.reason);
       const task = { id: `native-${randomUUID()}`, project_id: projectId, request_id: input.request_id, request_sha256: requestSha,
-        kind: 'FROZEN_SCRIPT_RERUN', model_calls: 0, status: 'RUNNING', stage: '正在准备冻结脚本复跑（无模型）', created_at: now(),
+        kind: 'FROZEN_SCRIPT_RERUN', software_version: version, model_calls: 0, status: 'RUNNING', stage: '正在准备冻结脚本复跑（无模型）', created_at: now(),
         session_id: stored.session_id, environment_id: binding.ui_identity.environment_id, environment_identity: binding.ui_identity, completion_policy: 'FROZEN_RUNS_FINISHED', execution_mode: executionMode,
         environment_snapshot: environmentSnapshot,
         items: selected.map(({selection, source, account_plan}) => ({case_id: selection.case_id, case_version: selection.case_version,

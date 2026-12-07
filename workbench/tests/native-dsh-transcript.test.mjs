@@ -66,15 +66,14 @@ function fixture() {
   return { root, workspace, logFile, frames, manager };
 }
 
-test('multi-frame zstd session log is fully decoded while the single-frame reader silently truncates', () => {
-  const { logFile, frames } = fixture();
-  const naive = zlib.zstdDecompressSync(fs.readFileSync(logFile));
+test('multi-frame zstd session log decodes every frozen record in order', t => {
+  const { logFile, frames, root } = fixture();
+  t.after(() => fs.rmSync(root, {recursive:true,force:true}));
   const multi = readMultiFrameZstd(logFile);
   assert.equal(multi.frames, frames);
   assert.equal(multi.framesDecoded, frames);
   assert.equal(multi.truncated, false);
-  assert.ok(multi.text.length > naive.length * 5, '逐帧读取必须显著多于标准库单帧结果');
-  assert.equal(parseJsonLines(multi.text).records.length, sessionRecords().length);
+  assert.deepEqual(parseJsonLines(multi.text).records, sessionRecords());
 });
 
 test('transcript renders operator input, assistant text and tool results without leaking reasoning', () => {

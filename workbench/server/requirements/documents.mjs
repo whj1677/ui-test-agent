@@ -184,6 +184,18 @@ function wordSegments(xml, { metadataOnly = false } = {}) {
   return { segments, unsupported: [...unsupported], imageRefs };
 }
 
+export function groupWordRows(input) {
+  const segments = [];
+  for (const segment of input) {
+    if (segment.kind !== 'table_cell' || !segment.location.row) { segments.push(segment); continue; }
+    const {table, row} = segment.location;
+    const last = segments.at(-1);
+    if (last?.kind === 'table_row' && last.location.table === table && last.location.row === row) last.text += ' | ' + segment.text;
+    else segments.push({kind: 'table_row', location: {table, row}, text: segment.text});
+  }
+  return segments;
+}
+
 function imageMime(body, extension) {
   const png = extension === '.png' && body.length >= 24 && body.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
   const jpeg = ['.jpg', '.jpeg'].includes(extension) && body.length >= 4 && body[0] === 0xff && body[1] === 0xd8 && body.at(-2) === 0xff && body.at(-1) === 0xd9;
@@ -301,7 +313,7 @@ export function inspectDocument({ kind, fileName, body }, { docxParsed } = {}) {
     // scans only XML structure for coverage and image references when provided.
     const parsed = wordSegments(xml, {metadataOnly: Boolean(docxParsed)});
     if (docxParsed) parsed.segments = docxParsed.segments;
-    segments = parsed.segments;
+    segments = groupWordRows(parsed.segments);
     issues = parsed.unsupported.map((code) => ({ code, severity: 'COVERAGE_GAP' }));
     const embedded = docxImages(body, entries, parsed.imageRefs);
     embeddedImages = embedded.images.map(({ body: _body, ...metadata }) => metadata);

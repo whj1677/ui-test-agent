@@ -189,3 +189,11 @@ test('an actual child-process timeout retains the last native stage and complete
   for(const forbidden of ['PRIVATE_TIMEOUT_DOCUMENT_TEXT','SYNTHETIC_TIMEOUT_SECRET','PRIVATE_TIMEOUT_SOURCE','E:/private/'])assert.ok(!serialized.includes(forbidden),forbidden);
   t.diagnostic(JSON.stringify({timeout_ms:timeoutMs,elapsed_ms:elapsed,killed:failure.killed,last_phase:failure.last_phase,cleanup:'SUCCEEDED'}));
 });
+
+test('Office 读取的同一行单元格共用一段可引用正文', () => {
+  const input={fileName:'table.docx',body:protectedBytes};
+  const segments=['编号','预期','下一行'].map((text,i)=>({kind:'table_cell',location:{table:1,row:i<2?1:2,cell:i+1},text}));
+  const source=normalizeOfficeResult(input,{provider:'wps',segments});
+  assert.deepEqual(source.segments.map(s=>[s.location.row,s.text]),[[1,'编号 | 预期'],[2,'下一行']]);
+  assert.equal(source.segments[0].quote_sha256,sha256('编号 | 预期'));
+});

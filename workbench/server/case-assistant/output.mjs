@@ -117,11 +117,11 @@ export function checkAssistantOutput(raw, { sources = [], messages = [] } = {}) 
           add('SOURCE_REF_INVALID', '来源未核实：不存在、未读取、引文不符，或不是文档片段/用户补充。', order, 'WARNING');
         }
       }
-      if (!references.some(ref => { try { return sourceReference(ref, sources, messages); } catch { return false; } })) add('EXPECTED_SOURCE_REQUIRED', '本步骤缺少可核对的文档或用户补充来源，请测试工程师核对。', order, 'WARNING');
       const evidence = supportEvidence(references, sources, messages);
+      if (!evidence.length) add('EXPECTED_SOURCE_REQUIRED', '本步骤缺少可核对的文档或用户补充来源，请测试工程师核对。', order, 'WARNING');
       const source_support = { action: sourceTextSupport(action, evidence), expected: sourceTextSupport(expected, evidence), semantic_status: 'NOT_REVIEWED' };
       for (const [field, label, content] of [['action', '动作', action], ['expected', '预期', expected]]) {
-        if (content && source_support[field].status === 'UNVERIFIED') issues.push({
+        if (content && !evidence.length) issues.push({
           ...issue('STEP_SOURCE_SUPPORT_UNVERIFIED', `${label}完整表述未核对为所引来源原句，请人工核对（改写不等于错误）：${content.slice(0, 100)}`, id, order, 'WARNING'), field,
         });
       }

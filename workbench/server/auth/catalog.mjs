@@ -45,7 +45,7 @@ export function configuredAuthEnvironments(value, baseUrl) {
     }
     const browserPage = item.verification_mode === 'browser-page';
     if (item.verification_mode && !['browser-page', 'identity-api'].includes(item.verification_mode)) throw new Error('AUTH_ENVIRONMENTS_INVALID');
-    for (const field of browserPage ? ['login_url', 'entry_url'] : ['login_url', 'identity_url']) {
+    for (const field of browserPage ? ['login_url', 'entry_url'] : ['login_url', 'identity_url', ...(item.entry_url ? ['entry_url'] : [])]) {
       let target;
       try { target = new URL(item[field]); } catch { throw new Error('AUTH_ENVIRONMENTS_INVALID'); }
       if (target.origin !== origin.origin || target.username || target.password || target.hash) throw new Error('AUTH_ENVIRONMENTS_INVALID');
@@ -53,7 +53,7 @@ export function configuredAuthEnvironments(value, baseUrl) {
     const session_termination_endpoints = validateSessionTerminationEndpoints(item.session_termination_endpoints);
     environments.push({ environment_id: item.environment_id, name: String(item.name || item.environment_id),
       origin: origin.origin, login_url: item.login_url, identity_url: item.identity_url, roles: [...item.roles], session_termination_endpoints,
-      ...(browserPage ? { verification_mode: 'browser-page', entry_url: item.entry_url } : {}) });
+      ...(item.entry_url && {entry_url: item.entry_url}), ...(browserPage && { verification_mode: 'browser-page' }) });
     ids.add(item.environment_id);
   }
   return environments;

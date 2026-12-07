@@ -64,10 +64,10 @@ export async function openCaseContentReview({ project, ids, onConfirmed, onError
   const items = pendingReviewItems(project, ids);
   if (!items.length) { onError(Error('当前范围没有待确认用例。')); return; }
   const review = items.filter(item => !item.issue).slice(0, 200), blocked = items.filter(item => item.issue);
-  const reviewer = '';
+  const reviewer = globalThis.localStorage?.getItem('workbench.caseReviewer') || '';
   if (!isCurrent()) return;
   const root = document.querySelector('#modal-root');
-  root.innerHTML = `<div class="modal-backdrop"><section class="modal case-review-dialog" role="dialog" aria-modal="true" aria-label="批量核对用例正文"><header><h2>批量核对用例正文</h2><button class="icon-button" data-review-close aria-label="关闭">×</button></header><div class="modal-body"><p>所选 ${items.length} 条 · 可确认 ${review.length} 条${blocked.length ? ` · ${blocked.length} 条需先补充` : ''}。确认后可返回工作台批量生成脚本。</p>${items.length - blocked.length > 200 ? '<p class="notice warning">单次核对前 200 条，其余保持待确认。</p>' : ''}${blocked.map(item => `<p class="notice warning">${esc(item.content.external_id)}：${esc(item.issue)} · <a data-nav href="#/projects/${project.project_id}/cases/${item.case_id}?tab=content">编辑用例</a></p>`).join('')}<div class="case-review-list">${review.map(item => `<details><summary>${esc(item.content.external_id)} · ${esc(item.content.title)} · v${item.case_version}</summary><p><strong>前置条件：</strong>${esc(item.content.preconditions || '无')}</p><p><strong>测试数据：</strong>${esc(item.content.test_data || '无')}</p><ol>${item.content.steps.map(step => `<li><strong>操作：</strong>${esc(step.action)}<br><strong>预期：</strong>${esc(step.expected)}</li>`).join('')}</ol></details>`).join('')}</div><label class="field"><span>核对人（必填）</span><input data-review-person maxlength="100" required aria-required="true" aria-describedby="case-review-submit-help" value="${esc(reviewer)}"></label><label class="backend-check"><input type="checkbox" data-review-ack aria-describedby="case-review-submit-help"> 我已核对本次 ${review.length} 条用例的步骤与预期，确认作为测试依据。</label><p class="muted" id="case-review-submit-help" data-review-submit-help role="status" aria-live="polite" aria-atomic="true"></p><p class="muted">确认仅更新内容状态并保留旧版本，不生成脚本、不运行测试。</p><div role="alert" data-review-error></div></div><footer><button class="button" data-review-close>取消</button><button class="button primary" data-review-submit disabled aria-describedby="case-review-submit-help">确认 ${review.length} 条用例</button></footer></section></div>`;
+  root.innerHTML = `<div class="modal-backdrop"><section class="modal case-review-dialog" role="dialog" aria-modal="true" aria-label="批量核对用例正文"><header><h2>批量核对用例正文</h2><button class="icon-button" data-review-close aria-label="关闭">×</button></header><div class="modal-body"><p>所选 ${items.length} 条 · 可确认 ${review.length} 条${blocked.length ? ` · ${blocked.length} 条需先补充` : ''}。确认后可返回工作台批量生成脚本。</p>${items.length - blocked.length > 200 ? '<p class="notice warning">单次核对前 200 条，其余保持待确认。</p>' : ''}${blocked.map(item => `<p class="notice warning">${esc(item.content.external_id)}：${esc(item.issue)} · <a data-nav href="#/projects/${project.project_id}/cases/${item.case_id}?tab=content">编辑用例</a></p>`).join('')}<div class="case-review-list">${review.map(item => `<details><summary>${esc(item.content.external_id)} · ${esc(item.content.title)} · v${item.case_version}</summary><p><strong>前置条件：</strong>${esc(item.content.preconditions || '无')}</p><p><strong>测试数据：</strong>${esc(item.content.test_data || '无')}</p><ol>${item.content.steps.map(step => `<li><strong>操作：</strong>${esc(step.action)}<br><strong>预期：</strong>${esc(step.expected)}</li>`).join('')}</ol></details>`).join('')}</div><label class="field"><span>核对人（必填）</span><input data-review-person maxlength="100" required aria-required="true" aria-describedby="case-review-submit-help" value="${esc(reviewer)}"></label><label class="backend-check"><input type="checkbox" data-review-ack aria-describedby="case-review-submit-help"> 我已核对本次 ${review.length} 条用例的步骤与预期，确认作为测试依据。</label><p class="muted" id="case-review-submit-help" data-review-submit-help role="status" aria-live="polite" aria-atomic="true"></p><p class="muted">确认仅更新内容状态并保留旧版本，不生成脚本、不运行测试。</p><div role="alert" data-review-error></div><button type="button" class="button" data-review-refresh hidden>刷新核对状态</button></div><footer><button class="button" data-review-close>取消</button><button class="button primary" data-review-submit disabled aria-describedby="case-review-submit-help">确认 ${review.length} 条用例</button></footer></section></div>`;
   const dialog = root.firstElementChild, find = selector => dialog.querySelector(selector);
   let sending = false, closed = false, unknown = false, reviewerTouched = false;
   const dispose = (restoreFocus = true) => { closed = true; window.removeEventListener('hashchange', navigated); focus.dispose({ restoreFocus }); dialog.remove(); };
@@ -77,12 +77,14 @@ export async function openCaseContentReview({ project, ids, onConfirmed, onError
   const live = () => !closed && dialog.isConnected && isCurrent();
   window.addEventListener('hashchange', navigated);
   dialog.querySelectorAll('[data-review-close]').forEach(button => button.onclick = close);
+  find('[data-review-refresh]').onclick = () => location.reload();
   const valid = () => Boolean(review.length && find('[data-review-person]').value.trim() && find('[data-review-ack]').checked);
   const update = () => {
     const hasReviewer = Boolean(find('[data-review-person]').value.trim());
     const acknowledged = find('[data-review-ack]').checked;
     const submit = find('[data-review-submit]');
     const help = find('[data-review-submit-help]');
+    find('[data-review-refresh]').hidden = !unknown;
     submit.disabled = sending || unknown || !valid();
     help.textContent = sending ? '正在确认用例，请稍候。' :
       unknown ? unknownMessage :
@@ -106,6 +108,7 @@ export async function openCaseContentReview({ project, ids, onConfirmed, onError
     update();
     let updated, confirmed = false;
     const submittedReviewer = find('[data-review-person]').value.trim();
+    globalThis.localStorage?.setItem('workbench.caseReviewer', submittedReviewer);
     try {
       updated = await boundedApi(`/api/case-library/projects/${project.project_id}/cases/confirm-content`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({
         revision: project.revision, reviewer: submittedReviewer, confirm_content: true,

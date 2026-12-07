@@ -116,7 +116,7 @@ export function nativeDshProcessHtml(task, { historyOpen = false } = {}) {
   }));
   const rows = values => values.map(event => `<li class="${event.is_error ? 'notice danger' : event.type === 'approval/asked' ? 'notice warning' : ''}"><p><time datetime="${esc(event.at)}">${esc(eventTime(event.at))}</time> · <strong>${esc(event.is_error ? '工具错误' : eventLabels[event.type])}</strong>${event.tool_name ? ` · ${esc(event.tool_name)}` : ''}</p>${event.summary ? `<p class="preserve-text">${esc(event.is_error || isErrorCode(event.summary) ? describeError(event.summary) : event.summary)}</p>` : ''}</li>`).join('');
   return `<h3>执行过程</h3><p role="status"><strong>当前阶段：</strong>${esc(taskStage(task, activeStates.has(task.status) ? '等待运行进度' : statusLabel(task.status)))}</p>
-    ${approvals.length ? `<aside class="notice warning" role="status"><strong>等待权限操作（${approvals.length} 项）</strong>${approvals.map(item => `<p>${esc(item.tool_name || '工具操作')} · ${esc(item.purpose || '需要你确认后继续')}</p>`).join('')}<p>请在原生 dsh 窗口处理权限请求。已有记录会继续保留。</p></aside>` : ''}
+    ${approvals.length ? `<aside class="notice warning" role="status"><strong>等待权限操作（${approvals.length} 项）</strong>${approvals.map(item => `<p>${esc(item.tool_name || '工具操作')} · ${esc(item.purpose || '需要你确认后继续')}</p>`).join('')}<p>请在原生 dsh 窗口处理权限请求。</p><button type="button" class="button primary" data-native-approval>打开 DSH 处理审批</button></aside>` : ''}
     <p class="muted">工具动作 ${events.filter(event => event.type === 'tool/call').length} 次 · ${toolErrors} · 脚本修订后自测 ${nativeDshRevisionCount(task)} 次</p>
     ${recent.length ? `<ol aria-label="最近执行过程">${rows(recent)}</ol>` : '<p class="muted">尚未收到过程记录。</p>'}
     ${earlier.length ? `<details data-native-events-history${historyOpen ? ' open' : ''}><summary>展开更早过程（${earlier.length} 条）</summary><ol aria-label="更早执行过程">${rows(earlier)}</ol></details>` : ''}
@@ -144,7 +144,7 @@ export function nativeDshCaseItems(project) {
   });
 }
 
-export function nativeDshTaskInput({ items, selected, environmentId, requestId, revisionNotes = '', executionMode = 'BACKGROUND', kind = 'DSH_GENERATION_SELF_TEST' }) {
+export function nativeDshTaskInput({ items, selected, environmentId, requestId, revisionNotes = '', softwareVersion = '', executionMode = 'BACKGROUND', kind = 'DSH_GENERATION_SELF_TEST' }) {
   if (!['DSH_GENERATION_SELF_TEST', 'REGISTER_EXISTING_DRAFT'].includes(kind)) throw Error('任务模式无效。');
   if (!['BACKGROUND','FOREGROUND'].includes(executionMode)) throw Error('请选择后台或前台执行。');
   const registrationOnly = kind === 'REGISTER_EXISTING_DRAFT';
@@ -159,6 +159,7 @@ export function nativeDshTaskInput({ items, selected, environmentId, requestId, 
   if (notes.length > 8000) throw Error('本批修订说明最多 8000 字符。');
   return { request_id: requestId, items: scope.map(({ case_id, case_version, content_sha256 }) => ({ case_id, case_version, content_sha256 })),
     ...(registrationOnly ? { kind, allow_execution: false } : { environment_id: environmentId, allow_execution: true }), allow_model: true, execution_mode: executionMode,
+    ...(softwareVersion.trim() && {software_version: softwareVersion.trim()}),
     ...(notes ? { revision_notes: notes } : {}) };
 }
 
@@ -451,7 +452,7 @@ export async function renderNativeDsh({ project, signal, query = new URLSearchPa
       <section class="native-launch-section" aria-labelledby="native-scope-title"><div class="native-section-heading"><div><span>1</span><h2 id="native-scope-title">选择测试范围</h2></div><strong id="native-selection-count">符合条件 ${items.length} 条 · 本次所选 ${selected.size} 条</strong></div><p id="native-mode-description">生成或修订脚本，并在真实浏览器中自测。</p><div class="actions native-scope-actions"><button class="button small" id="native-select-all" type="button">选择全部（${items.length}）</button><button class="button small" id="native-select-none" type="button">清空选择</button></div>
       <p id="native-scope-warning" class="notice warning" hidden></p><details class="native-case-selector" open><summary>已确认的前端用例（${items.length} 条）</summary><div class="table-wrap"><table class="pw-table"><thead><tr><th>选择</th><th>测试用例</th><th>版本</th></tr></thead><tbody>${items.map(item => `<tr><td><input type="checkbox" data-native-case="${esc(item.case_id)}" aria-label="选择 ${esc(item.external_id || item.title)}"${selected.has(item.case_id) ? ' checked' : ''}></td><td><small>${esc(item.external_id)}</small><strong>${esc(item.title)}</strong></td><td>v${esc(item.case_version)}</td></tr>`).join('')}</tbody></table></div></details>
       ${items.length ? '' : '<p>暂无已确认的前端用例。请先导入并确认用例正文。</p>'}</section>
-      <section class="native-launch-section native-execution-section" aria-labelledby="native-execution-title"><div class="native-section-heading"><div><span>2</span><h2 id="native-execution-title">确认执行方式</h2></div></div><div class="native-execution-options"><label class="field"><span>浏览器执行方式</span><select id="native-execution-mode"><option value="BACKGROUND" selected>后台执行（推荐）</option><option value="FOREGROUND">前台执行（可观看浏览器）</option></select></label><p>后台尝试保存页面录像；前台尝试保存整窗录像。录像采集可能失败，实际状态以结果页面为准。任务完成后自动结束。</p></div><details class="native-advanced-options"><summary>高级设置</summary><label class="field"><span>任务模式</span><select id="native-task-kind"><option value="DSH_GENERATION_SELF_TEST">生成脚本并自测</option><option value="REGISTER_EXISTING_DRAFT">仅登记现有稿件</option></select></label><label class="field"><span>本批修订说明（可选）</span><textarea id="native-revision-notes" rows="4" maxlength="8000" placeholder="写明本批需要修订的用例与要求"></textarea></label><p class="muted">修订说明最多 8000 字符，将随本批任务保存。</p><p class="muted">任务运行上限由实际任务配置与执行状态决定，此处不预设数值。</p></details></section>
+      <section class="native-launch-section native-execution-section" aria-labelledby="native-execution-title"><div class="native-section-heading"><div><span>2</span><h2 id="native-execution-title">确认执行方式</h2></div></div><div class="native-execution-options"><label class="field"><span>浏览器执行方式</span><select id="native-execution-mode"><option value="BACKGROUND" selected>后台执行（推荐）</option><option value="FOREGROUND">前台执行（可观看浏览器）</option></select></label><label class="field">被测版本（可选，回传 CodeGate 作为构建号）<input id="native-software-version" maxlength="160"></label><p>后台尝试保存页面录像；前台尝试保存整窗录像。录像采集可能失败，实际状态以结果页面为准。任务完成后自动结束。</p></div><details class="native-advanced-options"><summary>高级设置</summary><label class="field"><span>任务模式</span><select id="native-task-kind"><option value="DSH_GENERATION_SELF_TEST">生成脚本并自测</option><option value="REGISTER_EXISTING_DRAFT">仅登记现有稿件</option></select></label><label class="field"><span>本批修订说明（可选）</span><textarea id="native-revision-notes" rows="4" maxlength="8000" placeholder="写明本批需要修订的用例与要求"></textarea></label><p class="muted">修订说明最多 8000 字符，将随本批任务保存。</p><p class="muted">任务运行上限由实际任务配置与执行状态决定，此处不预设数值。</p></details></section>
       <div id="native-data-reminder" class="notice warning" hidden></div>
       <section class="native-launch-section" aria-labelledby="native-confirm-title"><div class="native-section-heading"><div><span>3</span><h2 id="native-confirm-title">提交前审阅</h2></div></div><p id="native-submit-review">请核对所选范围与执行方式。</p><label class="setup-consent"><input type="checkbox" id="native-submit-confirm"> 我已核对所选范围、执行方式与模型费用提示，确认提交。</label></section>
     </div><footer class="native-launch-footer"><div><strong id="native-start-summary">已选择 ${selected.size} 条用例</strong><p id="native-start-blocker" class="native-start-blocker" role="status" hidden></p><button type="button" class="button small" id="native-fix-account" hidden>去处理待准备账号</button><span id="native-start-note">开始后${modelCostNotice}随后访问已配置的测试环境执行自测。</span></div><button class="button primary" id="native-start" aria-describedby="native-start-blocker native-start-note" disabled>开始测试</button><button class="button" id="native-start-all" disabled hidden>全部开始</button></footer></section>
@@ -504,6 +505,7 @@ export async function renderNativeDsh({ project, signal, query = new URLSearchPa
     selected:[...selected].sort(),
     scope:items.filter(item=>selected.has(item.case_id)).map(({case_id,case_version,content_sha256})=>({case_id,case_version,content_sha256})),
     environment,
+    softwareVersion:node('#native-software-version').value,
     executionMode:node('#native-execution-mode').value || 'BACKGROUND',
     kind:taskKind(),
     revisionNotes:node('#native-revision-notes').value,
@@ -613,6 +615,7 @@ export async function renderNativeDsh({ project, signal, query = new URLSearchPa
     node('#native-task-kind').disabled = sending || busy();
     node('#native-mode-description').textContent = registrationOnly ? '仅登记已有脚本，不登录、不访问测试目标，不执行、不计通过；每次选择一条，由 DSH 在独立会话核对冻结副本。' : '将调用模型生成或修订脚本，并访问已配置的测试环境执行自测；超过 20 条会自动连续分批。用例所需数据经查询确认缺失时，该条记为不通过。';
     node('#native-execution-mode').disabled = sending || busy();
+    node('#native-software-version').disabled = sending || busy();
     node('#native-revision-notes').disabled = sending;
     node('#native-select-all').disabled = sending; node('#native-select-none').disabled = sending;
     document.querySelectorAll('[data-native-case]').forEach(input => { input.checked = selected.has(input.dataset.nativeCase); input.disabled = sending; });
@@ -668,6 +671,7 @@ export async function renderNativeDsh({ project, signal, query = new URLSearchPa
   node('#native-select-all').onclick = () => { selected.clear(); for (const item of items) selected.add(item.case_id); update(); };
   node('#native-select-none').onclick = () => { selected.clear(); update(); };
   node('#native-task-kind').onchange = () => update();
+  node('#native-software-version').oninput = () => update();
   node('#native-execution-mode').onchange = () => update();
   node('#native-revision-notes').oninput = () => update();
   node('#native-account-list').oninput = event => {
@@ -713,6 +717,9 @@ export async function renderNativeDsh({ project, signal, query = new URLSearchPa
    * 因此改为：由同源服务端解析出目标地址（服务端不受上述两条限制），前端只负责导航。
    * 真正的跳转与一次性 cookie 仍由浏览器完成。
    */
+  node('#native-current').onclick = event => {
+    if (event.target.closest('[data-native-approval]')) node('#native-open-session').click();
+  };
   node('#native-open-session').onclick = async () => {
     const button = node('#native-open-session');
     if (button.disabled || !live()) return;
@@ -766,7 +773,7 @@ export async function renderNativeDsh({ project, signal, query = new URLSearchPa
     if(node('#native-start').disabled){node('#native-error').textContent='请先检查登录与环境，并确认当前范围和执行方式。';return;}
     let input;
     try {
-      input = nativeDshTaskInput({ items, selected, environmentId: environment?.ui_environment_id || environment?.ui?.id, requestId: '', revisionNotes: node('#native-revision-notes').value, executionMode: node('#native-execution-mode').value || 'BACKGROUND', kind: taskKind() });
+      input = nativeDshTaskInput({ items, selected, environmentId: environment?.ui_environment_id || environment?.ui?.id, requestId: '', softwareVersion: node('#native-software-version').value, revisionNotes: node('#native-revision-notes').value, executionMode: node('#native-execution-mode').value || 'BACKGROUND', kind: taskKind() });
       if (taskKind() !== 'REGISTER_EXISTING_DRAFT' && environment?.ui?.auth_required && plan().length) input.accounts=preparedAccounts();
       if(!node('#native-submit-confirm').checked||confirmedIdentity!==reviewIdentity()){
         confirmedIdentity=null;node('#native-submit-confirm').checked=false;

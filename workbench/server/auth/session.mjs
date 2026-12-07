@@ -39,7 +39,7 @@ function publicState(item) {
 
 export class TargetAuthSessions {
   constructor({ environments, browserExecutable, browserType = chromium, headless = false,
-    loginPageProbe = probeLoginPage, browserPageProbe = probeAuthenticatedPage, now = () => Date.now() }) {
+    backendForProject = async () => null, loginPageProbe = probeLoginPage, browserPageProbe = probeAuthenticatedPage, now = () => Date.now() }) {
     this.environments = new Map(environments.map((item) => [item.environment_id, item]));
     this.browserExecutable = browserExecutable;
     this.browserType = browserType;
@@ -47,6 +47,7 @@ export class TargetAuthSessions {
     this.now = now;
     this.loginPageProbe = loginPageProbe;
     this.browserPageProbe = browserPageProbe;
+    this.backendForProject = backendForProject;
     this.sessions = new Map();
     this.operations = new Map();
     this.opening = new Map();
@@ -169,12 +170,22 @@ export class TargetAuthSessions {
       // newContext is off-the-record; no persistent profile is reused.
       const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, serviceWorkers: 'block' });
       let item;
-      if (environment.path_prefix && typeof context.routeWebSocket === 'function') await context.routeWebSocket('**/*', socket => socket.close());
-      await context.route('**/*', route => {
+      const backendAllowed = async url => {
+        const backend = await this.backendForProject(scope.project_id);
+        return backend?.allowed_path_prefixes.some(prefix =>
+          targetRequestAllowed({origin: backend.base_url, path_prefix: prefix.replace(/\/$/, '') || '/'}, url));
+      };
+      const sameOrigin = url => targetRequestAllowed({origin: environment.origin, path_prefix: '/'}, url);
+      if (context.routeWebSocket) await context.routeWebSocket('**/*', async socket => {
+        if (sameOrigin(socket.url()) || await backendAllowed(socket.url())) socket.connectToServer();
+        else socket.close();
+      });
+      await context.route('**/*', async route => {
         let target;
         try { target = new URL(route.request().url()); } catch { return route.abort(); }
-        if (target.origin !== environment.origin) return route.abort();
-        if (item?.protectionLeases?.size && environment.path_prefix && !targetRequestAllowed(environment, target.href)) return route.abort('blockedbyclient');
+        const api = ['xhr','fetch'].includes(route.request().resourceType?.());
+        if (!sameOrigin(target.href) && !(api && await backendAllowed(target.href))) return route.abort();
+        if (!api && item?.protectionLeases?.size && environment.path_prefix && !targetRequestAllowed(environment, target.href)) return route.abort('blockedbyclient');
         if (item?.protectionLeases?.size && sessionTerminationRequest(target.href, route.request().method(),
           environment.origin, environment.session_termination_endpoints)) return route.abort('blockedbyclient');
         return route.continue();
@@ -228,7 +239,10 @@ export class TargetAuthSessions {
       checked = !(passive && !confirmLogin);
       const reason = passive && !confirmLogin
         ? await inspectAuthenticatedPages(item.context, environment)
-        : await this.browserPageProbe(item.context, environment);
+        : await this.browserPageProbe(item.context, environment, wasValid ? null : async page => {
+          if (!item.page.isClosed()) await item.page.close();
+          item.page = page;
+        });
       if (!item.browser.isConnected()) {
         item.status = 'BROWSER_CLOSED'; item.identity = null; item.reason = 'BROWSER_CLOSED';
         return finish();
@@ -244,10 +258,6 @@ export class TargetAuthSessions {
       // Account and role remain unknown in this mode. Only the confirmed
       // browser session and the configured entry's accessibility are checked.
       item.identity = null;
-      if (!wasValid && item.page && !item.page.isClosed()) {
-        await item.page.close();
-        item.page = await item.context.newPage();
-      }
       return finish();
     }
     let response;
@@ -315,6 +325,7 @@ export class TargetAuthSessions {
       // handled the password/MFA form, retaining only its in-memory context.
       await item.page.close();
       item.page = await item.context.newPage();
+      if (environment.entry_url) await item.page.goto(environment.entry_url, {waitUntil: 'domcontentloaded', timeout: 15000});
     }
     return finish();
   }

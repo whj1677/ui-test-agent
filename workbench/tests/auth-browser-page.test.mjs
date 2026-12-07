@@ -18,7 +18,7 @@ test('auth origin accepts only HTTPS, loopback and explicit private IPv4 HTTP', 
 
 for (const mode of ['cookie', 'local-storage']) test(`manual page login with ${mode} verifies access, transfers session and rejects expiry`, async () => {
   let expired = false, broken = false, identityRequests = 0, entryRequests = 0, now = Date.UTC(2026, 9, 31, 2, 30);
-  const protectedHtml = mode === 'cookie' ? '<main>Protected price configuration</main>' :
+  const protectedHtml = mode === 'cookie' ? '<main>Protected price configuration<form><label>登录账号<input></label><button>筛选</button></form><input type="password" aria-label="修改密码"></main>' :
     `<main>Loading</main><script>
       const token=localStorage.getItem('fixture_token');
       if(!token)location.replace('/login');
@@ -72,6 +72,7 @@ for (const mode of ['cookie', 'local-storage']) test(`manual page login with ${m
     assert.equal(valid.account_verified, false);
     assert.equal(valid.role_verified, false);
     assert.notEqual(valid.session_version, opened.session_version);
+    assert.equal(item.page.url(), origin + '/app');
     const state = await sessions.stateForExecution(scope, valid.session_version);
     await item.page.goto(`${origin}/app`);
     await item.page.getByText('Protected price configuration').waitFor();

@@ -214,7 +214,7 @@ export class ProjectTargetAccess {
       if (!this.buildManager.authSessions) throw Error('PROJECT_TARGET_AUTH_SESSIONS_UNAVAILABLE');
       this.buildManager.authSessions.registerEnvironment({ environment_id: target.environment_id, project_id: target.project_id,
         name: target.name, origin: target.origin, login_url: target.login_url, identity_url: target.identity_url, roles: [target.role],
-        ...(target.verification_mode === 'browser-page' ? { verification_mode: 'browser-page', entry_url: target.entry_url } : {}),
+        entry_url: target.entry_url, verification_mode: target.verification_mode,
         path_prefix: target.path_prefix });
     }
     const development = this.buildManager.developmentEnvironments;

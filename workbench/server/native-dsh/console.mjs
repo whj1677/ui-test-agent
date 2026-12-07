@@ -20,7 +20,7 @@ function relativeSource(value) {
 }
 
 // Read only registered frozen files. Never resolve a mutable workspace or follow a link.
-export async function readFrozenNativeFile(projectDirectory, runId, relative, store = 'runs') {
+async function frozenFileInfo(projectDirectory, runId, relative, store) {
   if (!(store === 'runs' ? /^run-[a-f0-9-]{36}$/ : store === 'drafts' ? /^draft-[a-f0-9-]{36}$/ : /$a/).test(runId)) throw Error('SOURCE_PATH_INVALID');
   let file = projectDirectory;
   const paths = [];
@@ -34,9 +34,20 @@ export async function readFrozenNativeFile(projectDirectory, runId, relative, st
   if (infos.some(info => info.isSymbolicLink())) throw Error('SOURCE_PATH_INVALID');
   const info = infos.at(-1);
   if (!info.isFile() || info.size > 2 * 1024 * 1024) throw Error('SOURCE_PATH_INVALID');
+  return { file, info };
+}
+export async function readFrozenNativeFile(projectDirectory, runId, relative, store = 'runs') {
+  const {file} = await frozenFileInfo(projectDirectory, runId, relative, store);
   return fs.readFile(file);
 }
-const frozenFile = readFrozenNativeFile;
+const frozenHashes = new Map();
+async function snapshotDigest(file, info, cache) {
+  const hit = cache && frozenHashes.get(file);
+  if (hit && hit.mtimeMs === info.mtimeMs && hit.size === info.size) return hit.hash;
+  const hash = digest(await fs.readFile(file));
+  if (cache) frozenHashes.set(file, {mtimeMs: info.mtimeMs, size: info.size, hash});
+  return hash;
+}
 
 export function artifactsFor(projectId, taskId, run) {
   return (run.artifacts || []).flatMap(file => {
@@ -87,10 +98,10 @@ function mediaProjection(run, artifacts) {
   return { ...evidence, files, evidence_status: run.evidence_status || 'NOT_CAPTURED' };
 }
 
-export async function frozenSource(manager, projectId, run, artifacts, store = 'runs') {
+export async function frozenSource(manager, projectId, run, artifacts, store = 'runs', cache = false) {
   const unavailable = reason => ({ available: false, reason, script_url: null, manifest_url: null });
   let manifestBytes;
-  try { manifestBytes = await frozenFile(manager.directory(projectId), run.id, 'source-manifest.json', store); }
+  try { manifestBytes = await readFrozenNativeFile(manager.directory(projectId), run.id, 'source-manifest.json', store); }
   catch (error) { return unavailable(error.code === 'ENOENT' ? 'SOURCE_MANIFEST_MISSING' : 'SOURCE_MANIFEST_UNREADABLE'); }
   let manifest;
   try { manifest = JSON.parse(manifestBytes); } catch { return unavailable('SOURCE_MANIFEST_INVALID'); }
@@ -108,9 +119,9 @@ export async function frozenSource(manager, projectId, run, artifacts, store = '
       relativeSource(file.path);
       if (seen.has(file.path)) return unavailable('SOURCE_MANIFEST_MISMATCH');
       seen.add(file.path);
-      const content = await frozenFile(manager.directory(projectId), run.id, `snapshot/${file.path}`, store);
-      bytes += content.length;
-      if (bytes > 20 * 1024 * 1024 || digest(content) !== sha(file.sha256)) return unavailable('SOURCE_FILE_MISMATCH');
+      const snapshot = await frozenFileInfo(manager.directory(projectId), run.id, `snapshot/${file.path}`, store);
+      bytes += snapshot.info.size;
+      if (bytes > 20 * 1024 * 1024 || await snapshotDigest(snapshot.file, snapshot.info, cache) !== sha(file.sha256)) return unavailable('SOURCE_FILE_MISMATCH');
     }
     const script = artifacts.find(file => file.relative_path === `snapshot/${entry}` && file.sha256 === sha(run.script_sha256));
     const manifestArtifact = artifacts.find(file => file.relative_path === 'source-manifest.json' && file.sha256 === digest(manifestBytes));
@@ -149,8 +160,7 @@ export async function nativeDshConsole(manager, projectId, { caseId, caseVersion
     items: (task.items || []).filter(item => (!caseId || item.case_id === caseId) && (caseVersion == null || item.case_version === caseVersion) && (!runId || task.runs.some(run => run.case_id === item.case_id))),
   }));
   session.tasks = await Promise.all((session.tasks || []).map(task => manager.projectResults(projectId, task)));
-  // Independent frozen bundles are verified with bounded I/O concurrency. No hash,
-  // path/link, version or binding check is cached or omitted by the summary view.
+  // History reuses content hashes after checking every path component and file signature.
   const sourceJobs = (session.tasks || []).flatMap(task => [
     ...(task.drafts || []).map(run => ({ task, run, store: 'drafts' })),
     ...(task.runs || []).map(run => ({ task, run, store: 'runs' })),
@@ -160,7 +170,7 @@ export async function nativeDshConsole(manager, projectId, { caseId, caseVersion
     while (cursor < sourceJobs.length) {
       const { task, run, store } = sourceJobs[cursor++];
       const bound = store === 'drafts' ? { ...run, purpose: 'draft' } : { ...run, external_id: bindingFor(project, task, run).external_id };
-      sources.set(`${store}/${run.id}`, await frozenSource(manager, projectId, bound, artifactsFor(projectId, task.id, run), store));
+      sources.set(`${store}/${run.id}`, await frozenSource(manager, projectId, bound, artifactsFor(projectId, task.id, run), store, true));
     }
   }));
   const records = [], drafts = runId ? [] : importedScriptDrafts(project, { caseId, caseVersion });
@@ -189,6 +199,7 @@ export async function nativeDshConsole(manager, projectId, { caseId, caseVersion
       records.push({ origin: 'NATIVE_DSH', project_id: projectId, task_id: task.id, run_id: run.id, ...binding,
         execution_kind: run.execution_kind || task.kind || 'DSH_GENERATION_SELF_TEST', source_task_id: run.source_task_id || null, source_run_id: run.source_run_id || null,
         ...(run.source_kind==='IMPORTED_SCRIPT'?{source_kind:'IMPORTED_SCRIPT',source_draft_id:run.source_draft_id}:{}),
+        software_version: run.software_version ?? task.software_version ?? null,
         ...(run.codegate && {codegate: run.codegate}), status: run.status, purpose: run.purpose || 'unclassified', recorded_counts_for_case: counted, ...(item?.account_plan?.accounts?.length ? { prepared_accounts: item.account_plan.accounts.map(({ account, confirmation }) => ({ account, confirmation })) } : {}),
         counts_for_case: Boolean(counted && binding.binding_status !== 'UNBOUND' && source.available), is_latest_for_case: false,
         started_at: run.started_at || null, finished_at: run.finished_at || null, created_at: task.created_at || null,

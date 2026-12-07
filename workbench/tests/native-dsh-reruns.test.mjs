@@ -85,10 +85,11 @@ test('preflight and frozen rerun require no model, preserve source, append actua
   const preview = await f.manager.previewRerun(f.projectId, { items: [f.selection] });
   assert.equal(preview.allowed, true); assert.equal(preview.model_calls, 0); assert.equal(f.executions.length, 0);
   assert.deepEqual(await fs.readFile(f.sessionFile), before);
-  const input = f.input(), task = await f.manager.createRerun(f.projectId, input);
+  const input = {...f.input(), software_version:'release-12'}, task = await f.manager.createRerun(f.projectId, input);
   await f.manager.completion;
   const saved = await f.manager.get(f.projectId, task.id);
   assert.equal(saved.kind, 'FROZEN_SCRIPT_RERUN'); assert.equal(saved.model_calls, 0); assert.equal(saved.status, 'PARTIAL');
+  assert.equal(saved.software_version, 'release-12'); assert.equal(saved.runs[0].software_version, 'release-12');
   assert.equal(saved.environment_snapshot.base_url, 'http://sut.invalid/');
   assert.equal(saved.environment_snapshot.project_id, f.projectId);
   assert.equal(saved.runs[0].status, 'FAILED'); assert.equal(saved.runs[0].source_run_id, f.selection.source_run_id);

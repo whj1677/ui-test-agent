@@ -608,3 +608,35 @@ test('availability requires a real configured runtime and task paths cannot esca
   const client = createCaseAssistantClient({ ...options, probeConfig, runHarness: async () => completed });
   await assert.rejects(client.generate(input({ taskId: '../outside' })), /ID_INVALID/);
 });
+
+test('T-TA-03 native timeout propagates staged drafts and caches only the verified binary/patch', async t => {
+  const options = await setup(t);
+  let probes = 0;
+  const client = createCaseAssistantClient({...options, probeConfig: async () => { probes++; return probeConfig(); },
+    runHarness: async ({env}) => {
+      const url = env.WORKBENCH_CASE_ASSISTANT_ENDPOINT;
+      await call(url,'read_context');
+      await call(url,'read_source',{source_id:'source-doc'});
+      await call(url,'stage_cases',{cases:response().cases});
+      return {processResult:{termination:'timeout'},events:[]};
+    }});
+  for (const turnId of ['first','second']) {
+    const events = [];
+    await assert.rejects(client.generate(input({turnId,onProgress:event=>events.push(event)})), error =>
+      error.message === 'CASE_ASSISTANT_TIMED_OUT' && error.stagedCases[0].case_id === 'case-draft-1');
+    assert.ok(events.some(e => e.source_segments_read === 1 && e.source_segments_total === 1 && e.staged_case_count === 1));
+  }
+  assert.equal(probes,1);
+});
+
+test('21 embedded Word images retain the first 20, expose truncation and allow text-only drafts', async () => {
+  const {PNG} = await import('./fixtures/docx-image-fixture.mjs');
+  const body = docxFixture({images:Array.from({length:21},(_,i)=>({name:`figure-${i}.png`,body:PNG}))});
+  const doc = {...inspectDocument({kind:'PRD',fileName:'figures.docx',body}),snapshot_id:'figures',body};
+  const session = new CaseAssistantMcpSession(input({sources:[doc]}));
+  const manifest = (await session.invoke('read_context')).sources[0];
+  assert.equal(manifest.images.length,20);
+  assert.equal(manifest.images.at(-1).image_id,'image-20');
+  assert.match(manifest.issues.find(issue => issue.code === 'WORD_IMAGE_LIMIT').message,/跳过 1 张/);
+  assert.equal((await session.invoke('submit_response',{...response(),cases:[]})).accepted,true);
+});

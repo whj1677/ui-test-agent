@@ -11,6 +11,9 @@ import {CodeGateSync} from '../server/codegate-sync.mjs';
 import {codegateRoute} from '../server/codegate-routes.mjs';
 import {CaseLibraryStore} from '../server/cases/store.mjs';
 import {CaseLibraryManager} from '../server/cases/manager.mjs';
+import {RequirementsStore} from '../server/requirements/store.mjs';
+import {WorkspaceStore} from '../server/requirements/workspace-store.mjs';
+import {CaseAssistantStore} from '../server/case-assistant/store.mjs';
 import {RequirementsManager} from '../server/requirements/manager.mjs';
 import {CaseAssistantManager} from '../server/case-assistant/manager.mjs';
 import {CaseAssistantMcpSession} from '../server/case-assistant/mcp-session.mjs';
@@ -111,7 +114,9 @@ async function fixture(t) {
   const store = new CaseLibraryStore(path.join(root,'cases')); await store.init();
   const id = (await store.createProject({name:'联动验证'})).project_id;
   const cases = new CaseLibraryManager(store);
-  const requirements = new RequirementsManager({root:path.join(root,'requirements'), projectStore:store});
+  const workspaceStore = new WorkspaceStore({requirementsStore:new RequirementsStore(path.join(root,'requirements')),
+    assistantStore:new CaseAssistantStore(path.join(root,'assistant'))});
+  const requirements = new RequirementsManager({workspaceStore,projectStore:store});
   await requirements.init();
   const runStore = new WorkbenchStore(root); await runStore.init();
   const reports = new ReportSnapshots({root:path.join(root,'reports'), caseStore:store, store:runStore, records:()=>runStore.listRuns()});
@@ -292,13 +297,14 @@ test('多条目补例逐例按步骤来源关联，无法映射到目标的用�
   assert.deepEqual(result.imported_case_ids.map(id=>state.cases[id].prd_refs),expected);
 });
 
-test('联动上下文计入大小限制，每次读取 80 段并保留未读标记',async ()=>{
-  const segments=Array.from({length:81},(_,i)=>({segment_id:'s'+i,text:String(i)}));
+test('联动上下文计入大小限制，默认每次读取 300 段并保留未读标记',async ()=>{
+  const segments=Array.from({length:301},(_,i)=>({segment_id:'s'+i,text:String(i)}));
   const session=new CaseAssistantMcpSession({sources:[{snapshot_id:'doc',body:Buffer.alloc(0),segments}]});
   assert.equal(Object.hasOwn(await session.invoke('read_context'),'codegate_context'),false);
   const page=await session.invoke('read_source',{source_id:'doc'});
-  assert.equal(page.segments.length,80); assert.equal(page.next_offset,80);
-  const ref={source_id:'doc',segment_id:'s80'};
+  assert.equal(page.segments.length,300); assert.equal(page.next_offset,300);
+  assert.equal((await session.invoke('read_source',{source_id:'doc',limit:80})).segments.length,80);
+  const ref={source_id:'doc',segment_id:'s300'};
   assert.equal(session.normalizeReference(ref).issue,'REFERENCE_NOT_READ');
   assert.equal((await session.invoke('read_source',{source_id:'doc',offset:page.next_offset})).next_offset,null);
   assert.deepEqual(session.normalizeReference(ref),ref);
@@ -513,3 +519,95 @@ if (process.env.CODEGATE_TEST_OFFICIAL === '1') test('正式 4322 工作台连�
   assert.deepEqual(errors,[]);
 });
 
+
+test('T-TA-01 原生任务聚合各次执行的冻结上下文，相同 PRD 可回传，混版被拒', async t => {
+  const f = await fixture(t);
+  await f.bind();
+  f.remote.seed('one');
+  await f.sync.pullCases(f.id);
+  const [local] = (await f.store.getProject(f.id)).cases;
+  const ver = versionOf(local), taskId = 'native-' + randomUUID();
+  const item = {case_id: local.case_id, case_version: 1, external_id: local.external_id, content: ver.content, content_sha256: ver.content_sha256};
+  const build = 'build-172', at = new Date().toISOString();
+  const codegate = await f.sync.freeze(f.id, [item], {build_label: build, environment:'qa', executed_at:at});
+  const run = {id:'run-' + randomUUID(), purpose:'case', counts_for_case:true, case_id:local.case_id, status:'PASSED', codegate};
+  const task = {id:taskId, project_id:f.id, status:'COMPLETED', software_version:build, items:[item], runs:[run]};
+  f.reports.nativeTask = async () => task;
+  f.reports.nativeRecords = async () => [{schema:'workbench/native-dsh-report-run-v1', run_id:run.id, task_id:taskId, project_id:f.id,
+    executed_case_id:local.case_id, executed_case_version:1, executed_content_sha256:ver.content_sha256, execution_status:'FINISHED', status:'PASSED', files:[], codegate}];
+  const snapshot = () => f.reports.create(f.id, {request_id:randomUUID(), scope:'native_task', task_id:taskId});
+  const report = await snapshot();
+  assert.equal(report.codegate_server_url,f.remote.url);
+  assert.deepEqual(report.codegate_context,codegate.codegate_context);
+  assert.equal(report.entries[0].software_version,build);
+  const push = report_id => f.request('POST', f.base+'push-report', {report_id,create_batch:true,build_label:build,environment:'qa'});
+  assert.equal((await push(report.report_id)).status,200);
+  assert.equal(f.remote.reports[0].report.entries[0].sync_key,'one');
+  task.runs.unshift({...run, id:'run-'+randomUUID(),codegate:{...codegate,codegate_context:{...codegate.codegate_context,prd_id:999}}});
+  const mixed = await snapshot();
+  assert.equal(mixed.codegate_mixed_prd,true);
+  assert.equal((await push(mixed.report_id)).status,409);
+  assert.equal(f.remote.batches.length,1);
+});
+
+test('T-TA-02 确认无需修改按回执更新基准，拒绝旧版，排除冲突并即时消隐', async t => {
+  const f = await fixture(t);
+  await f.bind();
+  const bound = await f.sync.read(f.id);
+  assert.ok((await f.requirements.workspace(f.id)).workspace.selected_source_ids.includes(bound.binding.synced_source_id));
+  const first = f.remote.seed('a'), second = f.remote.seed('b',content('TC-2'));
+  second.prd_item_ids = ['REQ-B'];
+  await f.sync.pullCases(f.id);
+  const [a,b] = (await f.store.getProject(f.id)).cases;
+  f.remote.prd = prd(2);
+  for (const row of [first,second]) { row.sync_status='needs_review'; row.server_revision++; }
+  await f.sync.poll();
+  const post = (action, input = {}) => f.request('POST', f.base+action, input);
+  for (const action of ['acknowledge','acknowledge-all']) assert.equal((await post(action,{case_id:a.case_id})).status,409);
+  await f.bind();
+  first.server_revision++;
+  assert.equal((await post('acknowledge',{case_id:a.case_id})).status,409);
+  let state = await f.sync.read(f.id);
+  assert.equal(state.cases[a.case_id].prd_sync_basis.reviewed_prd_id,11);
+  assert.ok(state.cases[a.case_id].pending_sync_error.conflict);
+  assert.equal((await post('acknowledge-all')).status,200);
+  state = await f.sync.read(f.id);
+  assert.equal(state.cases[b.case_id].prd_sync_basis.reviewed_prd_id,12);
+  assert.deepEqual(f.remote.posts.at(-1).cases.map(c => c.sync_key),['b']);
+  assert.equal(state.watch.unread_alert,true);
+  await post('resolve',{case_id:a.case_id,choice:'cloud',server_revision:first.server_revision});
+  assert.equal((await post('acknowledge',{case_id:a.case_id})).status,200);
+  state = await f.sync.read(f.id);
+  assert.equal(state.cases[a.case_id].prd_sync_basis.reviewed_prd_id,12);
+  assert.equal(state.watch.remote_state.case_summary.needs_review,0);
+  assert.equal(state.watch.unread_alert,false);
+});
+
+test('T-TA-02 批量回执仅推进 aligned，响应不完整时两条基准都保留', async t => {
+  const f = await fixture(t);
+  await f.bind();
+  const rows = [f.remote.seed('a'), f.remote.seed('b',content('TC-2'))];
+  await f.sync.pullCases(f.id);
+  f.remote.prd = prd(2);
+  for (const row of rows) { row.sync_status='needs_review'; row.server_revision++; }
+  await f.sync.poll();
+  await f.bind();
+  let partial = false;
+  f.client.syncTestCases = async (_, {cases}) => {
+    const before = Object.values((await f.sync.read(f.id)).cases);
+    assert.deepEqual(before.map(m=>m.prd_sync_basis.reviewed_prd_id), [11,11]);
+    assert.deepEqual(cases.map(c=>c.reviewed_prd_id), [12,12]);
+    const receipts = cases.map((c,i)=>({sync_key:c.sync_key, server_revision:c.base_server_revision+1, sync_status:i?'needs_review':'aligned'}));
+    return {receipts: partial ? receipts : receipts.slice(0,1)};
+  };
+  const acknowledge = () => f.request('POST', f.base+'acknowledge-all', {});
+  assert.equal((await acknowledge()).status,502);
+  partial = true;
+  assert.equal((await acknowledge()).status,200);
+  const state = await f.sync.read(f.id);
+  const meta = Object.fromEntries(Object.values(state.cases).map(m=>[m.sync_key,m]));
+  assert.equal(meta.a.prd_sync_basis.reviewed_prd_id,12);
+  assert.equal(meta.b.prd_sync_basis.reviewed_prd_id,11);
+  assert.equal(state.watch.remote_state.case_summary.needs_review,1);
+  assert.equal(state.watch.unread_alert,true);
+});

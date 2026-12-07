@@ -1,4 +1,4 @@
-// A literal source check, never a natural-language entailment or business verdict.
+// Literal matching describes wording only. A paraphrase can retain its verified citation.
 // Keep negation, conditions, object names and values. Do not match fragments inside a sentence.
 // Line wrapping is formatting; semicolons join clauses that may share a condition or negation.
 const sentences = text => String(text).replace(/\s+/gu, ' ').split(/[。！？!?]+/u).map(part => part.trim()).filter(Boolean);

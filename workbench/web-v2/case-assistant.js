@@ -115,7 +115,7 @@ export function assistantProgressHtml(turn, now = Date.now()) {
   const stage = ({ PREPARING: '正在整理资料与对话', STARTING: '正在连接用例助手', THINKING: '正在分析资料与业务规则', REPAIRING_FORMAT: '正在修正数据格式，已暂存用例保留', READING: '正在阅读资料', READING_MATERIALS: '正在阅读需求文档', READING_IMAGES: '正在查看原型截图', GENERATING: '正在设计测试用例', CHECKING: '正在检查步骤、预期和文件格式', CHECKING_DRAFT: '正在检查用例草稿', EXPORTING: '正在准备 Excel', CANCELLING: '正在停止本轮处理' })[turn.stage] || '正在阅读资料、整理问题与测试用例';
   const start = Date.parse(turn.created_at || '');
   const seconds = Number.isFinite(start) ? Math.max(0, Math.floor((now - start) / 1000)) : null;
-  return `<strong>${esc(turn.status === 'CANCEL_REQUESTED' ? '正在停止' : stage)}</strong><p>${seconds === null ? '' : `已用 ${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒 · `}状态自动更新，离开页面后仍会继续。</p><progress aria-label="AI 正在处理，尚无可计算的完成百分比"></progress><div class="actions"><button class="button small" type="button" data-ca-cancel ${turn.status === 'CANCEL_REQUESTED' ? 'disabled' : ''}>停止本轮</button></div>`;
+  return `<strong>${esc(turn.status === 'CANCEL_REQUESTED' ? '正在停止' : stage)}</strong><p>${seconds === null ? '' : `已用 ${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒 · `}${turn.progress ? esc(turn.progress) + ' · ' : ''}状态自动更新，离开页面后仍会继续。</p><progress aria-label="AI 正在处理，尚无可计算的完成百分比"></progress><div class="actions"><button class="button small" type="button" data-ca-cancel ${turn.status === 'CANCEL_REQUESTED' ? 'disabled' : ''}>停止本轮</button></div>`;
 }
 
 function contentWarningCount(item) {
@@ -134,7 +134,7 @@ function casePreviewHtml(item) {
 }
 
 function caseStepEditor(step, index) {
-  return `<fieldset class="ca-step" data-ca-edit-step><legend>步骤 ${index + 1}</legend>
+  return `<fieldset class="ca-step" data-ca-edit-step data-source-order="${Number(step.source_order ?? step.order ?? index + 1)}"><legend>步骤 ${index + 1}</legend>
     <label class="field"><span>操作</span><input name="action" maxlength="3000" value="${esc(step.action)}"></label>
     <label class="field"><span>预期结果</span><input name="expected" maxlength="3000" value="${esc(step.expected)}"></label>
     <button class="button small" type="button" data-ca-remove-step>移除步骤</button></fieldset>`;
@@ -218,12 +218,13 @@ export function assistantResultHtml(turn, { heading = '本轮用例', notice = '
   const pending = cases.filter(item => item.checks?.ready !== true).length;
   const contentWarnings = cases.filter(item => contentWarningCount(item) > 0).length;
   const failed = ['FAILED', 'INTERRUPTED', 'CANCELLED'].includes(turn.status);
-  const terminalNotice = failed ? `<div class="notice warning"><strong>${turn.status === 'CANCELLED' ? '本轮已停止' : turn.status === 'INTERRUPTED' ? '本轮处理已中断' : '本轮未完成'}</strong><p>${esc(turn.status === 'CANCELLED' ? '已保存的对话和资料保留，可以继续补充。' : assistantErrorText(turn.error))}</p>${turn.error ? `<details><summary>查看原因</summary><p>${esc(assistantFailureReason(turn))}</p></details>` : ''}</div>` : '';
-  if (!cases.length && !issues.length) return terminalNotice;
-  const canExport = turn.status === 'COMPLETED';
+  const terminalNotice = failed ? `<div class="notice warning"><strong>${turn.status === 'CANCELLED' ? '本轮已停止' : turn.status === 'INTERRUPTED' ? '本轮处理已中断' : '本轮未完成'}</strong><p>${esc(turn.status === 'CANCELLED' ? '已保存的对话和资料保留，可以继续补充。' : assistantErrorText(turn.error))}</p>${turn.partial_draft ? `<p>已保留 ${cases.length} 条暂存草稿，可核对后转入。</p>` : ''}${allowEdit && turn.status !== 'CANCELLED' ? '<button class="button" type="button" data-ca-retry-turn>重试本轮</button>' : ''}${turn.error ? `<details><summary>查看原因</summary><p>${esc(assistantFailureReason(turn))}</p></details>` : ''}</div>` : '';
+  const imageWarnings = rows(turn.execution?.image_warnings).map(message => `<p class="notice warning">${esc(message)}</p>`).join('');
+  if (!cases.length && !issues.length) return terminalNotice + imageWarnings;
+  const canExport = turn.status === 'COMPLETED' || turn.partial_draft;
   const editable = allowEdit && canExport;
   const eligible = cases.filter(transferable).length;
-  return `${terminalNotice}<div class="ca-result-header"><div><h2>${esc(heading)}</h2>${notice ? `<p>${esc(notice)}</p>` : ''}<p>可下载草稿 ${ui + backend} 条${pending ? ` · 格式待修正 ${pending} 条` : ''}${contentWarnings ? ` · 含内容提示 ${contentWarnings} 条` : ''}</p></div></div>
+  return `${terminalNotice}${imageWarnings}<div class="ca-result-header"><div><h2>${esc(heading)}</h2>${notice ? `<p>${esc(notice)}</p>` : ''}<p>可下载草稿 ${ui + backend} 条${pending ? ` · 格式待修正 ${pending} 条` : ''}${contentWarnings ? ` · 含内容提示 ${contentWarnings} 条` : ''}</p></div></div>
     <div class="ca-downloads">
       ${editable && cases.length ? `<button class="button primary" type="button" data-ca-transfer disabled>转入用例库（${selected.size}）</button>
         <button class="button" type="button" data-ca-select-ready ${!eligible || editing != null ? 'disabled' : ''}>选择可转入（${eligible}）</button>` : ''}
@@ -421,7 +422,8 @@ export async function renderCaseAssistant({ project, query = new URLSearchParams
       ...assistantResultContext(conversation, selectedTurnId), allowEdit: !readOnly && !activeTurn(), editing: editingCase, selected: selectedDrafts, opened, projectId,
     })}`;
     find('[data-ca-turn]')?.addEventListener('change', event => { selectedTurnId = event.target.value; selectedDrafts.clear(); if (!readOnly) saveSelection(); paintConversation(); });
-    if (selected?.status === 'COMPLETED' && !activeTurn() && !readOnly) bindDraftActions(selected, resultNode);
+    find('[data-ca-retry-turn]')?.addEventListener('click', event => send(event, selected));
+    if ((selected?.status === 'COMPLETED' || selected?.partial_draft) && !activeTurn() && !readOnly) bindDraftActions(selected, resultNode);
     if (!readOnly) find('[data-ca-cancel]')?.addEventListener('click', async event => {
       event.target.disabled = true;
       try { const next = await assistantApi.cancel(projectId, conversationId); if (!current()) return; conversation = next; paintConversation(); }
@@ -526,7 +528,7 @@ export async function renderCaseAssistant({ project, query = new URLSearchParams
       const data = new FormData(form);
       const content = Object.fromEntries(['case_type', 'external_id', 'title', 'module', 'preconditions', 'test_data'].map(key => [key, data.get(key)]));
       content.steps = [...list.querySelectorAll('[data-ca-edit-step]')].map(step => ({
-        action: step.querySelector('[name="action"]').value, expected: step.querySelector('[name="expected"]').value,
+        source_order: Number(step.dataset.sourceOrder), action: step.querySelector('[name="action"]').value, expected: step.querySelector('[name="expected"]').value,
       }));
       return content;
     };
@@ -534,7 +536,7 @@ export async function renderCaseAssistant({ project, query = new URLSearchParams
       [key]: { ...collect(), base_draft_revision: baseRevision } } } }, immediate);
     form.addEventListener('input', () => stash(false));
     addStep.addEventListener('click', () => {
-      list.insertAdjacentHTML('beforeend', caseStepEditor({}, list.children.length));
+      list.insertAdjacentHTML('beforeend', caseStepEditor({source_order:0}, list.children.length));
       updateSteps(); stash(true);
       list.lastElementChild.querySelector('[name="action"]').focus();
     });
@@ -584,7 +586,7 @@ export async function renderCaseAssistant({ project, query = new URLSearchParams
     });
   }
 
-  async function send(event) {
+  async function send(event, retryTurn = null) {
     event.preventDefault();
     if (!current() || materialsDisabled() || draft.sourceIds.size > 20 || editingCase != null || rows(conversation?.turns).length >= 40) return;
     if (draft.files.length) { paintLocalFiles('尚有未上传资料，请移除并重新选择。'); return; }
@@ -593,10 +595,12 @@ export async function renderCaseAssistant({ project, query = new URLSearchParams
     const originalPath=assistantLocalWordPath(draft.text);
     if (originalPath) { setError(new Error('REQUIREMENT_LOCAL_SELECTION_REQUIRED')); return; }
     if (!capability) { setError(new Error('CASE_ASSISTANT_UNAVAILABLE')); return; }
-    if (!draft.text.trim() && !draft.files.length && !draft.sourceIds.size) { find('[data-ca-compose-hint]').textContent = '请先输入测试范围或添加资料，再发送。'; find('[data-ca-text]').focus(); return; }
+    if (!retryTurn && !draft.text.trim() && !draft.files.length && !draft.sourceIds.size) { find('[data-ca-compose-hint]').textContent = '请先输入测试范围或添加资料，再发送。'; find('[data-ca-text]').focus(); return; }
     find('[data-ca-compose-hint]').textContent = '';
-    const text = draft.text;
-    const source_ids = [...draft.sourceIds].sort();
+    const text = retryTurn ? retryTurn.user_instruction ?? conversation.messages.find(m => m.id === retryTurn.user_message_id).text : draft.text;
+    const source_ids = retryTurn ? retryTurn.source_ids : [...draft.sourceIds].sort();
+    const link = retryTurn?.codegate;
+    const linkage = link ? {mode:link.mode, source_id:link.source_id, target_req_ids:link.target_req_ids, target_case_id:link.target_case_id} : {};
     busy = true; setError(null); paintControls(); paintFiles();
     try {
       await sync.beforeMutation();
@@ -610,13 +614,13 @@ export async function renderCaseAssistant({ project, query = new URLSearchParams
         }
         await sync.refresh();
       }
-      const fingerprint = JSON.stringify({ text, source_ids });
+      const fingerprint = JSON.stringify({ text, source_ids, ...linkage });
       if (draft.request?.fingerprint !== fingerprint) draft.request = { fingerprint, request_id: crypto.randomUUID() };
       const requestId = draft.request.request_id;
       sync.change({ assistant: { pending_send: draft.request } });
       if (!current()) return;
       conversation = await sync.sendMessage(text, requestId, () => assistantApi.send(projectId, conversationId,
-        { request_id: requestId, text, source_ids }));
+        { request_id: requestId, text, source_ids, ...linkage }));
       draft.text = sync.workspace.assistant.input_text;
       draft.request = null;
       selectedTurnId = '';

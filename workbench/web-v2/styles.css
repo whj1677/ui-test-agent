@@ -121,3 +121,11 @@ input,select,textarea{min-height:38px;padding:8px 10px;border:1px solid #d7ddd9;
 .error-tech-details > summary { width: fit-content; max-width: 100%; cursor: pointer; text-decoration: underline; }
 .error-tech-body > p { margin: 4px 0 0; }
 .error-tech-body code { white-space: pre-wrap; overflow-wrap: anywhere; }
+
+#project-test-progress:not([hidden]):has(.is-idle, .is-done) { margin-bottom: 4px; }
+#project-test-progress :is(.is-idle, .is-done) { display:flex; align-items:center; gap:12px; min-height:32px; padding:4px 10px; }
+#project-test-progress :is(.is-idle, .is-done) .test-progress-bar__copy { flex-direction:row; align-items:baseline; gap:8px; }
+#project-test-progress :is(.is-idle, .is-done) .test-progress-bar__headline { font-size:14px; }
+#project-test-progress :is(.is-idle, .is-done) .test-progress-bar__detail,
+#project-test-progress .is-idle .test-progress-bar__count { display:none; }
+#project-test-progress :is(.is-idle, .is-done) .test-progress-bar__action { margin-left:auto; min-height:24px; padding:1px 7px; }

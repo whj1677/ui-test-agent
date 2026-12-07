@@ -29,7 +29,7 @@ const publicConversation = (value, project) => ({ ...value, sources: value.sourc
   turns: value.turns.map(turn => {
     const { source_snapshots, edited_cases, ...visible } = turn;
     // Recheck older drafts with today's export rules without overwriting their history.
-    if (turn.status === 'COMPLETED') {
+    if (turn.status === 'COMPLETED' || turn.partial_draft) {
       const checked = checkedTurn(value, turn);
       const imported = new Map();
       for (const item of [...project?.cases ?? [], ...project?.deleted_cases ?? []]) {
@@ -53,7 +53,7 @@ const safeError = error => /^CASE_ASSISTANT_[A-Z0-9_]{1,100}$/.test(error?.messa
 function completedTurn(value, turnId, revision) {
   const turn = value.turns.find(item => item.id === turnId);
   if (!turn) throw Error('CASE_ASSISTANT_TURN_NOT_FOUND');
-  if (turn.status !== 'COMPLETED') throw Error('CASE_ASSISTANT_DRAFT_NOT_READY');
+  if (turn.status !== 'COMPLETED' && !turn.partial_draft) throw Error('CASE_ASSISTANT_DRAFT_NOT_READY');
   if (!Number.isSafeInteger(revision) || revision !== (turn.draft_revision ?? 0)) throw Error('CASE_ASSISTANT_DRAFT_REVISION_CONFLICT');
   return turn;
 }
@@ -68,9 +68,8 @@ function editCase(original, input, caseId) {
   const content = Object.fromEntries(Object.entries(fields).map(([key, max]) => [key, field(input[key], max)]));
   const steps = input.steps.map((step, index) => {
     const action = field(step?.action, 3000), expected = field(step?.expected, 3000);
-    const old = original.steps?.[index];
-    // Evidence belongs to the original wording. Recheck edited steps as human additions.
-    const source_refs = old?.action === action && old.expected === expected ? old.source_refs : [];
+    const old = original.steps[step.source_order === undefined ? index : step.source_order - 1];
+    const source_refs = old?.source_refs ?? [];
     return { order: index + 1, action, expected, source_refs };
   });
   return { ...content, case_id: caseId, steps, pending_questions: original.pending_questions ?? [] };
@@ -148,7 +147,7 @@ export class CaseAssistantManager {
       const stableId = draftSourceId(id, turnId, index);
       if ([...project.cases, ...project.deleted_cases ?? []].some(item => item.root_source?.stable_id === stableId || item.root_source?.assistant_revision_id === stableId))
         throw Error('CASE_ASSISTANT_DRAFT_TRANSFERRED_CONFLICT');
-      const edited = editCase(original, content, `${turnId}-case-${index + 1}`);
+      const edited = editCase(turn.edited_cases?.[index] ?? original, content, `${turnId}-case-${index + 1}`);
       turn.edited_cases = { ...turn.edited_cases, [index]: edited };
       turn.draft_revision = revision + 1;
       value.updated_at = now();
@@ -241,7 +240,7 @@ export class CaseAssistantManager {
         const message = { id: `message-${randomUUID()}`, role: 'user', text: linked?.text || text.trim() || '请结合本轮资料，帮助我设计测试用例。',
           source_ids: [...sourceIds], created_at: now() };
         const turn = { id: `turn-${randomUUID()}`, request_id: requestId, request_sha256: requestHash,
-          ...(linkage && {codegate: linkage}), user_message_id: message.id, status: 'RUNNING', stage: '正在读取资料并准备对话', source_ids: ids,
+          ...(linkage && {codegate: linkage, user_instruction: text}), user_message_id: message.id, status: 'RUNNING', stage: '正在读取资料并准备对话', source_ids: ids,
           source_snapshots: sources.map(({ body, ...source }) => source),
           created_at: now(), reply: '', questions: [], cases: [], checks: { issues: [], ready_count: 0, pending_count: 0 } };
         value.messages.push(message);
@@ -275,13 +274,15 @@ export class CaseAssistantManager {
         messages: frozen.messages, sources, previous, codegateContext: currentTurn?.codegate ?? null, signal: active.controller.signal,
         onProgress: event => {
           const stage = typeof event === 'string' ? event : event?.stage;
-          if (typeof stage !== 'string' || stage === lastStage) return;
-          lastStage = stage;
+          const progress = event?.source_segments_total != null ? `已读 ${event.source_segments_read}/${event.source_segments_total} 段 · 已暂存 ${event.staged_case_count} 条草稿` : '';
+          if (typeof stage !== 'string' || stage + progress === lastStage) return;
+          lastStage = stage + progress;
           void this.#updateTurn(active.projectId, async () => {
             const value = await this.store.get(active.projectId, active.conversationId);
             const turn = value.turns.find(turn => turn.id === active.turnId);
             if (turn.status !== 'RUNNING') return;
             turn.stage = stage.slice(0, 160);
+            if (progress) turn.progress = progress;
             await this.store.write(value);
           }).catch(() => { this.storageFault = true; active.controller.abort(); });
         } });
@@ -303,6 +304,11 @@ export class CaseAssistantManager {
       await this.#updateTurn(active.projectId, async () => {
         const value = await this.store.get(active.projectId, active.conversationId);
         const turn = value.turns.find(turn => turn.id === active.turnId);
+        if (error.stagedCases?.length) {
+          const partial = checkAssistantOutput({cases: error.stagedCases, questions: [], reply: ''}, {sources: frozen.sources, messages: frozen.messages});
+          const cases = partial.cases.filter(item => item.checks.ready);
+          if (cases.length) Object.assign(turn, {cases, partial_draft: true});
+        }
         Object.assign(turn, { status: active.controller.signal.aborted ? 'CANCELLED' : 'FAILED',
           stage: active.controller.signal.aborted ? '本轮已停止' : '本轮未完成，资料和对话已保留',
           error: safeError(error), execution: error.execution || null, finished_at: now() });
@@ -323,7 +329,7 @@ export class CaseAssistantManager {
     const conversation = await this.#serial(projectId, () => this.store.get(projectId, id));
     const turn = conversation.turns.find(turn => turn.id === turnId);
     if (!turn) throw Error('CASE_ASSISTANT_TURN_NOT_FOUND');
-    if (turn.status !== 'COMPLETED') throw Error('CASE_ASSISTANT_EXPORT_NOT_READY');
+    if (turn.status !== 'COMPLETED' && !turn.partial_draft) throw Error('CASE_ASSISTANT_EXPORT_NOT_READY');
     const lastMessage = conversation.messages.findIndex(message => message.id === turn.user_message_id);
     const frozen = { ...conversation, sources: turn.source_snapshots, messages: conversation.messages.slice(0, lastMessage + 1) };
     return exportAssistantWorkbook({ conversation: frozen, turn: effectiveTurn(turn), caseType });

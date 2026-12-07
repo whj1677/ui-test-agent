@@ -50,7 +50,8 @@ test('draft edits survive reload, export the saved version and transfer once wit
   const edited = (await reloaded.get(id, conversation.id)).turns[0].cases[0];
   assert.equal(edited.title, '人工修改后的查询');
   assert.equal(edited.original.title, original.title);
-  assert.deepEqual(edited.steps[0].source_refs, []);
+  assert.deepEqual(edited.steps[0].source_refs, original.steps[0].source_refs);
+  assert.ok(!edited.checks.issues.some(i => i.code === 'STEP_SOURCE_SUPPORT_UNVERIFIED'));
   const workbook = new ExcelJS.Workbook();
   await workbook.xlsx.load(await reloaded.export(id, conversation.id, turnId, 'UI'));
   assert.equal(workbook.worksheets[0].getCell('B2').value, edited.title);
@@ -331,7 +332,7 @@ test('public historical checks match export without overwriting the accepted ori
   const visible = await manager.get(projectId, conversation.id);
   assert.equal(visible.turns[0].checks.ready_count, 1);
   assert(visible.turns[0].checks.issues.some(item => item.code === 'GLOBAL_QUESTIONS_UNRESOLVED' && item.severity === 'WARNING'));
-  assert(visible.turns[0].checks.issues.some(item => item.code === 'STEP_SOURCE_SUPPORT_UNVERIFIED' && item.field === 'expected'));
+  assert(!visible.turns[0].checks.issues.some(item => item.code === 'STEP_SOURCE_SUPPORT_UNVERIFIED' && item.field === 'expected'));
   assert.equal(visible.turns[0].checks.semantic_status, 'NOT_REVIEWED');
   assert.deepEqual(visible.turns[0].questions, turn.questions);
   assert.equal(Object.hasOwn(visible.turns[0], 'source_snapshots'), false);
@@ -341,4 +342,22 @@ test('public historical checks match export without overwriting the accepted ori
   assert.match(workbook.worksheets[0].getCell('K2').value, /编号大小写是否敏感/);
   assert.deepEqual(await fs.readFile(file), before);
   assert.equal((await manager.store.get(projectId, conversation.id)).turns[0].checks.ready_count, 1);
+});
+
+test('T-TA-03 timeout preserves valid staged drafts for editing and transfer', async t => {
+  const {manager, conversation, client} = await setup(t);
+  await manager.send(projectId, conversation.id, {request_id:'partial-timeout', text:'查询设备'});
+  const draft = messageCase(client.calls[0].input);
+  client.calls[0].reject(Object.assign(Error('CASE_ASSISTANT_TIMED_OUT'), {stagedCases:[draft, {...draft, case_id:'invalid', external_id:'UI-2', steps:[]}]}));
+  await manager.completion;
+  const [turn] = (await manager.get(projectId, conversation.id)).turns;
+  assert.equal(turn.status,'FAILED');
+  assert.equal(turn.partial_draft,true);
+  assert.equal(turn.cases.length,1);
+  assert.equal(turn.checks.ready_count,1);
+  assert.ok((await manager.export(projectId,conversation.id,turn.id,'UI')).length);
+  manager.caseLibrary = {transferAssistantCases: async (_id, _batch, candidates) => candidates};
+  const [imported] = await manager.transferDrafts(projectId,conversation.id,turn.id,{revision:0,indices:[0]});
+  assert.equal(imported.content.title,draft.title);
+  assert.deepEqual(imported.root_source.step_sources[0].source_refs,draft.steps[0].source_refs);
 });

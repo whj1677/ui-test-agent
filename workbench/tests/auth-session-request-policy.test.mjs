@@ -30,20 +30,22 @@ test('termination policy validates exact canonical paths and preserves ordinary 
 });
 
 test('active scope and version lease blocks termination requests, then releases for manual actions', async () => {
-  let routeHandler;
+  let routeHandler, socketHandler;
   const context = {
     route: async (_pattern, handler) => { routeHandler = handler; },
+    routeWebSocket: async (_pattern, handler) => { socketHandler = handler; },
     request: { get: async () => ({ status: () => 200, ok: () => true,
       json: async () => ({ authenticated: true, account_id: 'inspector-1', role: 'inspector' }) }) },
     newPage: async () => ({ goto: async () => {}, bringToFront: async () => {}, isClosed: () => false, close: async () => {} }),
   };
   const browser = { isConnected: () => true, on: () => {}, close: async () => {}, newContext: async () => context };
-  const sessions = new TargetAuthSessions({ environments: [declared], browserExecutable: 'fake',
+  const sessions = new TargetAuthSessions({ environments: [{...declared, path_prefix:'/app'}], browserExecutable: 'fake',
+    backendForProject: async () => ({base_url:'https://backend.test',allowed_path_prefixes:['/api/']}),
     browserType: { launch: async () => browser }, loginPageProbe: async () => {}, headless: true });
   const opened = await sessions.open(scope);
   const actions = [];
   const send = async (path, method = 'POST') => routeHandler({
-    request: () => ({ url: () => `${origin}${path}`, method: () => method }),
+    request: () => ({ url: () => new URL(path,origin).href, resourceType: () => 'xhr', method: () => method }),
     continue: () => actions.push('allow'), abort: () => actions.push('block'),
   });
   await send('/api/logout');
@@ -59,6 +61,14 @@ test('active scope and version lease blocks termination requests, then releases 
   await send('/api/search');
   await send('/api/logout', 'GET');
   assert.deepEqual(actions, ['allow', 'block', 'block', 'allow', 'allow']);
+  await send('https://backend.test/api/profile');
+  await send('https://backend.test/unregistered');
+  await send('https://other.test/api/profile');
+  assert.deepEqual(actions.slice(-3),['allow','block','block']);
+  for (const url of [origin.replace('http:', 'ws:') + '/events', 'wss://backend.test/api/events', 'wss://other.test/api/events']) {
+    await socketHandler({url:()=>url,connectToServer:()=>actions.push('allow'),close:()=>actions.push('block')});
+  }
+  assert.deepEqual(actions.slice(-3),['allow','allow','block']);
   release(); release();
   await send('/api/logout');
   assert.equal(actions.at(-1), 'allow', 'manual logout is restored after finally release');

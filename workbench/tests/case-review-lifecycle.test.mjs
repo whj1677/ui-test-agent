@@ -63,6 +63,7 @@ function fixture(t, { environmentNeverResolves = false } = {}) {
         ['[data-review-submit]', control({ disabled: true })],
         ['[data-review-submit-help]', control()],
         ['[data-review-error]', control()],
+        ['[data-review-refresh]', control()],
       ]);
       const closers = [control(), control()];
       const inputsAndButtons = [controls.get('[data-review-person]'), controls.get('[data-review-ack]'),

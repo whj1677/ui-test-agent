@@ -143,7 +143,9 @@ test('capture shutdown backpressure and slow release preserve clock and reject e
     const recording=result.window_recording;
     if(delay>1500){
       assert.notEqual(recording.status,'COMPLETE');assert.equal(recording.native_reason,'WINDOW_CAPTURE_GAP');
-      assert.equal(result.evidence_status,'INCOMPLETE');assert.notEqual(result.window_timeline.status,'VERIFIED');continue;
+      assert.notEqual(result.window_timeline.status,'VERIFIED');
+      assert.ok(result.files.some(file => ['trial_video','trial_screenshot'].includes(file.kind)));
+      assert.equal(result.evidence_status,'COMPLETE');continue;
     }
     assert.equal(recording.status,'COMPLETE');
     const captured=(Date.parse(recording.ended_at)-Date.parse(recording.started_at))/1000;
@@ -478,4 +480,19 @@ test('replay cancellation, deadline, and size caps preserve all settled native v
     assert.ok(result.evidence_errors.includes(reason), JSON.stringify(result.evidence_errors));
     assert.deepEqual(stages, ['GENERATING_EVIDENCE']);
   }
+});
+
+test('T-TA-03 pure navigation and a covered assertion retain COMPLETE when replay is unavailable', async () => {
+  const {finalizeNativeEvidence} = await import('../server/native-dsh/evidence-result.mjs');
+  const assertion = {status:'PASSED',actual_present:true,actual_recorded:true,actual:'Ready'};
+  const run = {status:'PASSED',execution_mode:'BACKGROUND',step_coverage:{status:'COMPLETE'},
+    step_replay:{status:'UNAVAILABLE',reason:'STEP_REPLAY_TIMEOUT',steps:[{assertions:[]},{assertions:[assertion]}]},
+    evidence_errors:['STEP_REPLAY_TIMEOUT'],artifacts:[{id:'shot',kind:'screenshot',name:'ready.png',relative_path:'artifacts/ready.png'}]};
+  finalizeNativeEvidence(run,identity,[]);
+  assert.equal(run.status,'PASSED');
+  assert.equal(run.evidence_status,'COMPLETE');
+  assert.deepEqual(run.assertion_coverage,{total:1,actual:1,missing:0,status:'COMPLETE'});
+  assertion.actual_present=false;
+  finalizeNativeEvidence(run,identity,[]);
+  assert.equal(run.evidence_status,'INCOMPLETE');
 });

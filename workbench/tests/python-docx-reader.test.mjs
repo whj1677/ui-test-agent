@@ -31,7 +31,7 @@ test('unsafe ZIP paths and XML entities are rejected without invoking Office',as
   }
 });
 
-test('paragraphs, table cells, empty paragraphs, tabs and line breaks retain their citations',async()=>{
+test('paragraphs, table rows, empty paragraphs, tabs and line breaks retain their citations',async()=>{
   const xml=`<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>
     <w:p><w:r><w:t> 第一段 </w:t><w:tab/><w:t>值</w:t><w:br/><w:t>第二行</w:t></w:r></w:p><w:p/>
     <w:tbl><w:tr><w:tc><w:p><w:r><w:t>单元格一</w:t></w:r></w:p><w:p><w:r><w:t>第二段</w:t></w:r></w:p></w:tc>
@@ -40,7 +40,7 @@ test('paragraphs, table cells, empty paragraphs, tabs and line breaks retain the
   const source={kind:'PRD',fileName:'表格.docx',body:zip([['[Content_Types].xml','<Types/>'],['word/document.xml',xml]])};
   const actual=await inspectPythonDocument(source),expected=inspectDocument(source);
   assert.deepEqual(actual.segments,expected.segments);
-  assert.deepEqual(actual.segments.map(s=>s.text),['第一段 \t值\n第二行','单元格一\n第二段','单元格二','末尾']);
+  assert.deepEqual(actual.segments.map(s=>s.text),['第一段 \t值\n第二行','单元格一\n第二段 | 单元格二','末尾']);
   assert.equal(actual.reading_method,'python-docx');
 });
 

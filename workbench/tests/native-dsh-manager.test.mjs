@@ -24,7 +24,7 @@ test('41 cases start once, run 20/20/1 in the same session and preserve a busine
   const ids = Array.from({ length: 41 }, (_, i) => `full-${i}`);
   f.projects.get(f.p1).cases = ids.map(id => caseRow(id));
   f.projects.get(f.p1).cases[0].versions[1].content.steps[0].verification_mode='MANUAL';
-  const input = taskInput('unused', { items: ids.map(selection) });
+  const input = taskInput('unused', { items: ids.map(selection), software_version: 'build-41' });
   const task = await f.manager.create(f.p1, input);
   for (let batch = 0; batch < 3; batch++) {
     const control = await f.ready(batch + 1);
@@ -44,6 +44,7 @@ test('41 cases start once, run 20/20/1 in the same session and preserve a busine
   await f.manager.completion;
   const saved = await f.manager.get(f.p1, task.id);
   assert.equal(saved.status, 'PARTIAL'); assert.equal(saved.items[0].status, 'FAILED');
+  assert.equal(saved.software_version, 'build-41'); assert.ok(saved.runs.every(r => r.software_version === 'build-41'));
   assert.equal(saved.runs.length, 41); assert.equal(saved.items.filter(i => i.status === 'PASSED').length, 40);
   assert.deepEqual(saved.batches.map(b => b.case_ids.length), [20, 20, 1]); assert.equal(saved.model_calls, 3);
   assert.equal(f.protectedCount, 0); assert.equal(f.manager.active, null);

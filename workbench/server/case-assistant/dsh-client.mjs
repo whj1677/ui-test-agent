@@ -1,3 +1,4 @@
+import {createHash} from 'node:crypto';
 import fs from 'node:fs/promises';
 import {diagnostics} from '../diagnostics.mjs';
 import { existsSync } from 'node:fs';
@@ -61,6 +62,7 @@ function processEvidence(result, spawnErrorCode) {
 
 export function createCaseAssistantClient({ config = {}, root, runHarness = runHarnessEventProcess, probeConfig = defaultProbe } = {}) {
   const directoryRoot = root ? path.resolve(root) : null;
+  let verifiedProbeKey;
   const configured = () => Boolean(directoryRoot && config.enabled !== false && config.provider === 'deepseek-official' && config.model === 'deepseek-flash' &&
     typeof config.credentialProvider === 'function' && typeof config.binary === 'string' && existsSync(config.binary) && typeof config.homeRoot === 'string');
   return {
@@ -110,18 +112,23 @@ export function createCaseAssistantClient({ config = {}, root, runHarness = runH
         homeCreated = true;
         await fs.mkdir(directory, { recursive: true });
         const patchPath = path.join(directory, 'case-assistant.cordis.yml');
-        await fs.writeFile(patchPath, caseAssistantPatch(), 'utf8');
+        const patch = caseAssistantPatch();
+        await fs.writeFile(patchPath, patch, 'utf8');
         await fs.writeFile(path.join(directory, 'SKILL.snapshot.md'), skill.text, 'utf8');
         check();
         const args = [config.binary, '--profile', 'headless', '--patch', patchPath];
-        const probe = await probeConfig({ command: process.execPath, args: [...args, '--dump-config'],
-          cwd: directory, env: childEnvironment({ DSH_HOME: turnHome }), signal: controller.signal, timeoutMs: Math.min(30000, remainingMs()), onLifecycle: captureProcessError });
-        execution = { processResult: probe };
-        check();
-        if (probe.exitCode !== 0 || probe.termination || probe.observerError) throw new Error('CASE_ASSISTANT_DSH_CONFIG_INVALID');
-        assertControlledNativeCaseAssistantConfig(probe.stdout, { guard: 'workbench-case-assistant-guard',
-          guardUrl: new URL('./mcp-session.mjs', import.meta.url).href, mcp: 'workbench-case-assistant-mcp',
-          disabledPlugins: CASE_ASSISTANT_DISABLED_PLUGINS, errorCode: 'CASE_ASSISTANT_DSH_CONFIG_INVALID' });
+        const key = createHash('sha256').update(config.binary).update(await fs.readFile(config.binary)).update(patch).digest('hex');
+        if (key !== verifiedProbeKey) {
+          const probe = await probeConfig({ command: process.execPath, args: [...args, '--dump-config'],
+            cwd: directory, env: childEnvironment({ DSH_HOME: turnHome }), signal: controller.signal, timeoutMs: Math.min(30000, remainingMs()), onLifecycle: captureProcessError });
+          execution = { processResult: probe };
+          check();
+          if (probe.exitCode !== 0 || probe.termination || probe.observerError) throw new Error('CASE_ASSISTANT_DSH_CONFIG_INVALID');
+          assertControlledNativeCaseAssistantConfig(probe.stdout, { guard: 'workbench-case-assistant-guard',
+            guardUrl: new URL('./mcp-session.mjs', import.meta.url).href, mcp: 'workbench-case-assistant-mcp',
+            disabledPlugins: CASE_ASSISTANT_DISABLED_PLUGINS, errorCode: 'CASE_ASSISTANT_DSH_CONFIG_INVALID' });
+          verifiedProbeKey = key;
+        }
         phase = 'run';
         execution = undefined;
         session = new CaseAssistantMcpSession({ projectId, messages, sources, previous, codegateContext, signal: controller.signal, onProgress: reportProgress });
@@ -155,6 +162,7 @@ export function createCaseAssistantClient({ config = {}, root, runHarness = runH
           turn_id: turnId, phase, error_code: code, process: executionEvidence.process, error }, 'error');
         const failure = new Error(code);
         failure.execution = { ...executionEvidence, error_code: code };
+        if (session?.stagedCases.size) failure.stagedCases = structuredClone([...session.stagedCases.values()]);
         throw failure;
       } finally {
         clearTimeout(timer);

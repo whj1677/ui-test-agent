@@ -220,8 +220,11 @@ export class ReportSnapshots {
       items=latest.groups.flatMap(group=>group.entries.map(e=>({...e,group_key:group.group_key,
         case_id:e.case_id,external_id:e.external_id,state:e.state})));
     }
-    const frozen = batch?.codegate ?? (input.scope === 'run' && records.find(r => r.run_id === input.run_id)?.codegate);
-    let mixedCodegatePrd = false;
+    const taskFreezes = (task?.runs || []).filter(r => r.purpose !== 'diagnostic').map(r => r.codegate);
+    const frozen = batch?.codegate ?? taskFreezes.find(Boolean) ?? (input.scope === 'run' && records.find(r => r.run_id === input.run_id)?.codegate);
+    const differs = other => other?.codegate_server_url !== frozen.codegate_server_url ||
+      ['requirement_id','prd_id','prd_content_sha256'].some(key => other?.codegate_context[key] !== frozen.codegate_context[key]);
+    let mixedCodegatePrd = Boolean(frozen && taskFreezes.some(differs));
     const entries=[];let total=0;
     for(const item of items){
       checkCancelled();
@@ -239,17 +242,16 @@ export class ReportSnapshots {
         ?backendStepSummaries(httpEvidence)
         :clean(run?.step_replay?.steps||run?.step_coverage?.items||run?.steps||[],{authorizedBusinessScopes});
       const runFreeze = run?.codegate;
-      if (batch && frozen && run && (runFreeze?.codegate_server_url !== frozen.codegate_server_url ||
-        ['requirement_id','prd_id','prd_content_sha256'].some(key => runFreeze?.codegate_context[key] !== frozen.codegate_context[key])))
+      if (batch && frozen && run && differs(runFreeze))
         mixedCodegatePrd = true;
-      const frozenEntry = frozen && (runFreeze?.entries[0] ?? frozen.entries[entries.length]);
+      const frozenEntry = frozen && (runFreeze?.entries[0] ?? batch?.codegate?.entries[entries.length]);
       const entry={...(frozenEntry && {...frozenEntry, actual_executed_at: run?.started_at || item.execution_timing?.started_at || (item.run_id ? frozenEntry.actual_executed_at : null)}),case_id:item.case_id,external_id:item.external_id,title:content?.title||item.title,case_version:item.case_version,content_sha256:run?.executed_content_sha256||run?.content_sha256||item.content_sha256,
         ...(item.blocker ? { blocker:clean({ code:item.blocker.code, summary:item.blocker.summary }) } : {}),
         manual_checks:clean(run?.manual_checks||[]),
         prepared_accounts:clean(run?.prepared_accounts || item.account_plan?.accounts?.map(({account, confirmation})=>({account, confirmation})) || []),
         service_identity:run?.service_identity||null,failure_category:run?.failure_category||null,fidelity_review:clean(run?.fidelity_review||null),
         run_id:run?.run_id||null,...(task?{task_id:task.id,source_run_id:item.source_run_id,...(Object.hasOwn(item,'source_run_status')?{source_run_status:item.source_run_status}:{})}:{}),script_version:run?.script_version||null,candidate_version:run?.candidate_version||item.selection?.candidate_version||null,bundle_sha256:run?.bundle_sha256||item.selection?.bundle_sha256||null,
-        software_version:batch?.software_version||run?.software_version||null,environment:clean(run?.environment_binding||item.environment_identity||task?.environment_identity||null),
+        software_version:batch?.software_version||task?.software_version||run?.software_version||null,environment:clean(run?.environment_binding||item.environment_identity||task?.environment_identity||null),
         state:item.state,result:latest?item.result:run?.status||(task?item.result:'NOT_RUN'),qualification:run?.qualification||run?.approval_status||item.qualification||'NOT_APPROVED',product_approval_status:run?.approval_status||'NOT_APPROVED',review:clean(run?.requirement_review||item.requirement_review||null),
         reason:item.reason||run?.reason||null,error:clean(mutableRun?null:run?.error||run?.result?.error||run?.technical_error||null),content:clean(content,{authorizedBusinessScopes}),steps:mutableRun?[]:stepEvidence,
         http_evidence:mutableRun?null:httpEvidence,evidence_status:latest?item.evidence_status|| (run?.http_evidence?'HTTP_REQUEST_RESPONSE_ASSERTIONS':'NOT_COLLECTED'):run?.http_evidence?'HTTP_REQUEST_RESPONSE_ASSERTIONS':run?.evidence_status||'NOT_COLLECTED',media:[],

@@ -5,7 +5,7 @@ import {fileURLToPath} from 'node:url';
 import {promisify} from 'node:util';
 import {execFile} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
-import {inspectDocument,sha256} from './documents.mjs';
+import {groupWordRows,inspectDocument,sha256} from './documents.mjs';
 import {inspectPythonDocument} from './python-docx-reader.mjs';
 import {inspectPythonXlsxSource} from './python-xlsx-source.mjs';
 import {diagnostics} from '../diagnostics.mjs';
@@ -176,18 +176,19 @@ export async function inspectDocumentWithOffice(input,{reader=readWordDocument,p
 export function normalizeOfficeResult(input,result,{standardParser='failed'}={}) {
   if(!Array.isArray(result.segments) || result.segments.length>20000)fail('REQUIREMENT_OFFICE_LIMIT');
   let characters=0;
-  const segments=result.segments.map(segment=>{
+  const cells=result.segments.map(segment=>{
     if(!['paragraph','table_cell'].includes(segment.kind) || typeof segment.text!=='string' ||
       !segment.location || typeof segment.location!=='object' || Array.isArray(segment.location))fail('REQUIREMENT_OFFICE_OPEN_FAILED');
-    const keys=segment.kind==='paragraph'?['paragraph']:['table','cell'];
+    const keys=segment.kind==='paragraph'?['paragraph']:Object.hasOwn(segment.location,'row')?['table','row','cell']:['table','cell'];
     if(Object.keys(segment.location).sort().join(',')!==keys.sort().join(',') || keys.some(key=>!Number.isInteger(segment.location[key]) || segment.location[key]<1))fail('REQUIREMENT_OFFICE_OPEN_FAILED');
     // Office can return tab-only paragraphs or blank table cells. They carry
     // no source text; keep validating their locations, then omit them.
     if(!segment.text.trim())return null;
     characters+=segment.text.length;
     if(characters>2_000_000)fail('REQUIREMENT_OFFICE_LIMIT');
-    return {kind:segment.kind,location:segment.location,text:segment.text,quote_sha256:sha256(segment.text)};
-  }).filter(Boolean).map((segment,index)=>({segment_id:`segment-${index+1}`,...segment}));
+    return {kind:segment.kind,location:segment.location,text:segment.text};
+  }).filter(Boolean);
+  const segments=groupWordRows(cells).map((segment,index)=>({segment_id:`segment-${index+1}`,...segment,quote_sha256:sha256(segment.text)}));
   if(!segments.length)fail('REQUIREMENT_OFFICE_EMPTY');
   if(!['wps','microsoft-word'].includes(result.provider))fail('REQUIREMENT_OFFICE_OPEN_FAILED');
   return {file_name:input.fileName,extension:'.docx',sha256:sha256(input.body),bytes:input.body.length,

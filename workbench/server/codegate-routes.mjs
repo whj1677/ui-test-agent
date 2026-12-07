@@ -33,6 +33,7 @@ export async function codegateRoute({request, response, url, sync, sendJson, rea
         case 'POST pull-cases': value = await sync.pullCases(id); break;
         case 'POST sync-cases': value = await sync.syncCases(id, input.case_id ? [input.case_id] : null); break;
         case 'POST check': await sync.poll(); value = await sync.status(id); break;
+        case 'POST acknowledge': case 'POST acknowledge-all':
         case 'POST dismiss': case 'POST refs': case 'POST auto-sync': case 'POST deprecate': case 'POST resolve':
           value = await sync.update(id, action, input); break;
         case 'GET package': value = await client.fetchPrdPackage(sync.bound(await sync.read(id)).requirement_id); break;

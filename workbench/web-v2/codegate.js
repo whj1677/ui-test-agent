@@ -5,7 +5,7 @@ import {caseAssistantApi} from './case-assistant-api.js';
 const root = '/api/codegate/';
 const base = id => '/api/case-library/projects/' + encodeURIComponent(id) + '/codegate/';
 const post = (url, input = {}) => api(url, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(input)});
-const button = (key, title, value = '') => `<button type="button" class="button small" data-cg="${key}" data-value="${esc(value)}">${esc(title)}</button>`;
+const button = (key, title, value = '', disabled = false) => `<button type="button" class="button small" data-cg="${key}" data-value="${esc(value)}" ${disabled ? 'disabled title="请先同步新版 PRD"' : ''}>${esc(title)}</button>`;
 const select = (name, rows, label) => `<label>${label}<select name="${name}">${rows.map(([key, name]) => `<option value="${esc(key)}">${esc(name)}</option>`).join('')}</select></label>`;
 const statusLabels = {aligned: '已对齐', needs_review: 'PRD已变更·待复核', deprecated: '已停用', unlinked: '未关联'};
 const label = meta => meta?.pending_sync_error?.conflict ? '同步冲突' : meta?.pending_sync_error ? '同步失败·待重试' : statusLabels[meta?.remote_sync_status] ?? '未关联';
@@ -91,28 +91,34 @@ async function impact(id) {
   const affected = project.cases.filter(c => {
     const m = s.cases[c.case_id]; return m?.remote_sync_status === 'needs_review' || m?.pending_sync_error;
   });
-  open('PRD 变更影响处理', `<p>${esc(b.requirement_title)} · 本地 v${b.synced_prd_version} ${button('pull-impact','同步新版 PRD')}</p>
+  const latest = s.watch.remote_state?.latest_confirmed_prd;
+  const behind = latest && (latest.id !== b.synced_prd_id || latest.content_sha256 !== b.synced_content_sha256);
+  const eligible = affected.filter(c => {
+    const m = s.cases[c.case_id];
+    return m.remote_sync_status === 'needs_review' && !m.pending_sync_error?.conflict && m.requested_status !== 'deprecated';
+  });
+  open('PRD 变更影响处理', `<p>${esc(b.requirement_title)} · 本地 v${b.synced_prd_version} ${behind ? '· 请先同步新版 PRD' : ''} ${button('pull-impact','同步新版 PRD')}</p>
     ${s.missing_req_ids?.length ? `<section><h3>尚未关联用例的 PRD 条目</h3>${button('addition-missing','为全部缺失条目生成用例')}
     ${b.synced_items.filter(item => s.missing_req_ids.includes(item.req_id)).map(item =>
       `<article><strong>${esc(item.req_id)} · ${esc(itemText(item))}</strong> ${button('addition','生成用例',item.req_id)}</article>`).join('')}</section>` : ''}
     <div class="cg-columns"><section><h3>PRD 条目差异</h3><p>${esc(diff?.summary || '暂无差异')}</p>${changes.join('')}
     ${(s.watch.uncovered_gaps ?? []).map(g => `<article><strong>缺口 · ${esc(g.req_id)}</strong><p>${esc(g.summary)}</p>${button('addition','为缺口条目生成用例',g.req_id)}</article>`).join('')}</section>
-    <section><h3>受影响用例</h3>${affected.map(c => {
+    <section><h3>受影响用例</h3>${eligible.length ? button('acknowledge-all', `批量确认全部无需修改（${eligible.length}）`, '', behind) : ''}${affected.map(c => {
       const m = s.cases[c.case_id], clash = m.pending_sync_error?.conflict;
       return `<article class="cg-review"><strong>${esc(c.external_id)} · ${esc(c.title)}</strong><p>${esc(label(m))} · ${esc(impactText(m))}</p>
       ${clash ? `<details><summary>云端修订 r${clash.server_revision}</summary><pre>${esc(JSON.stringify(clash.server_case?.content_json,null,2))}</pre></details><div data-revision="${clash.server_revision}">${button('cloud','采用云端',c.case_id)} ${button('local','保留本地重试',c.case_id)}</div>` :
-      button('revision','用助手修订该用例',c.case_id) + button('deprecate','停用废弃用例',c.case_id) + button('retry','重试同步',c.case_id)}</article>`;
+      (eligible.includes(c) ? button('acknowledge','确认无需修改',c.case_id,behind) : '') + button('revision','用助手修订该用例',c.case_id) + button('deprecate','停用废弃用例',c.case_id) + button('retry','重试同步',c.case_id)}</article>`;
     }).join('') || '<p>暂无待处理用例</p>'}</section></div>`, id);
 }
 async function editRefs(id, key) {
   const s = await api(base(id) + 'state');
   open('关联 PRD 条目', s.binding.synced_items.map(i => `<label><input type="checkbox" name="ref" value="${esc(i.req_id)}" ${s.cases[key]?.prd_refs.includes(i.req_id) ? 'checked' : ''}>${esc(i.req_id)} · ${esc(itemText(i))}</label>`).join('') + button('refs-save','确认关联',key), id);
 }
-async function reportDialog(id, reportId) {
+async function reportDialog(id, reportId, buildLabel) {
   const [pkg, s] = await Promise.all([api(base(id) + 'package'), api(base(id) + 'state')]);
   open('一键回传到 CodeGate', `${Object.values(s.cases).some(c => c.remote_sync_status === 'needs_review') ? '<p class="cg-review">仍有旧 PRD 用例待复核。报告将按执行时冻结的版本核验。</p>' : ''}
     ${select('batch', [...pkg.batches.filter(b => b.writable).map(b => [b.id,b.build_label + ' · ' + b.environment]), ['new','新建批次']], '目标批次')}
-    <fieldset id="cg-new-batch"><label>构建号<input name="build"></label><label>环境<input name="environment"></label></fieldset>
+    <fieldset id="cg-new-batch"><label>构建号<input name="build" value="${esc(buildLabel || '')}"></label><label>环境<input name="environment"></label></fieldset>
     ${button('upload','回传冻结报告',reportId)}<pre id="cg-acceptance"></pre>`, id);
   dialog.querySelector('#cg-new-batch').hidden = val('batch') !== 'new';
 }
@@ -143,7 +149,7 @@ async function act(el) {
   if (key === 'logout') { await post(root + 'logout'); dialog.close(); return refresh(); }
   if (key === 'bind') return binding(id);
   if (key === 'edit-refs') return editRefs(id, value);
-  if (key === 'report') return reportDialog(id, value);
+  if (key === 'report') return reportDialog(id, value, el.dataset.build);
   if (key === 'report-mixed') throw Error('请从单次运行或测试批次推送，避免混合多版本执行结果');
   if (key === 'upload') {
     const create = val('batch') === 'new';
@@ -184,10 +190,10 @@ async function act(el) {
   } else if (key === 'sync' || key === 'retry') await post(base(id) + 'sync-cases', value ? {case_id:value} : {});
   else if (key === 'check') await post(base(id) + 'check');
   else if (key === 'refs-save') await post(base(id) + 'refs', {case_id:value,prd_refs:[...dialog.querySelectorAll('[name=ref]:checked')].map(n => n.value)});
-  else if (key === 'deprecate') await post(base(id) + key, {case_id:value});
+  else if (['deprecate','acknowledge','acknowledge-all'].includes(key)) await post(base(id) + key, {case_id:value});
   else if (key === 'local' || key === 'cloud') await post(base(id) + 'resolve', {case_id:value,choice:key,server_revision:Number(el.parentElement.dataset.revision)});
   if (key === 'cloud' && currentProject() === id) { dialog.close(); location.reload(); return; }
-  if (['pull-impact','retry','deprecate','local','cloud','check'].includes(key)) await impact(id);
+  if (['acknowledge','acknowledge-all','pull-impact','retry','deprecate','local','cloud','check'].includes(key)) await impact(id);
   else if (key === 'bind-save' || key === 'pull') { dialog.close(); location.reload(); return; }
   else if (key === 'refs-save') dialog.close();
   await refresh();

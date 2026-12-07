@@ -7,8 +7,8 @@
 
 - 需求状态：已实现，工程验证完成，真实环境验收待确认
 - 治理分级：G2
-- 当前版本：2
-- 最后更新：2026-12-04
+- 当前版本：3
+- 最后更新：2026-12-07
 
 ## 当前有效用户需求
 
@@ -51,10 +51,10 @@
 | VT | DR | 状态 | 内容 | 当前证据 |
 |---|---|---|---|---|
 | VT-0046-01 | DR-0046-01 | 集成测试通过 | 配置文件只保存地址、账号与周期。401 仅重登一次。 | 命令：node --test --test-reporter=tap workbench/tests/codegate-linkage.test.mjs workbench/tests/api.test.mjs workbench/tests/batches.test.mjs workbench/tests/case-review-lifecycle.test.mjs workbench/tests/case-assistant-manager.test.mjs workbench/tests/report.test.mjs workbench/tests/native-report.test.mjs workbench/tests/native-console-view.test.mjs workbench/tests/report-navigation.test.mjs；退出码：0；测试数量：133；失败数量：0；跳过数量：0；证据：docs/requirements/REQ-0046-codegate-linkage/verification.log |
-| VT-0046-02 | DR-0046-02 | 集成测试通过 | 上传 UTF-8 需求快照。按来源片段反推引用。冲突保留双方内容。 | 命令：node --test --test-reporter=tap workbench/tests/codegate-linkage.test.mjs workbench/tests/api.test.mjs workbench/tests/batches.test.mjs workbench/tests/case-review-lifecycle.test.mjs workbench/tests/case-assistant-manager.test.mjs workbench/tests/report.test.mjs workbench/tests/native-report.test.mjs workbench/tests/native-console-view.test.mjs workbench/tests/report-navigation.test.mjs；退出码：0；测试数量：133；失败数量：0；跳过数量：0；证据：docs/requirements/REQ-0046-codegate-linkage/verification.log |
-| VT-0046-03 | DR-0046-03 | 集成测试通过 | 原地升版保留历史，补例按目标条目登记，自动同步后恢复对齐。缺失条目排除 PRD-GLOBAL、已删除和已停用用例的覆盖。批量补例按有效步骤引用关联目标条目，无法映射时沿用本轮目标。原地修订保留原条目关联。 | 命令：node --test workbench/tests/codegate-linkage.test.mjs workbench/tests/case-assistant-dsh.test.mjs workbench/tests/case-assistant-manager.test.mjs workbench/tests/case-assistant-view.test.mjs workbench/tests/case-assistant-output.test.mjs workbench/tests/case-assistant-json-recovery.test.mjs；退出码：0；测试数量：121；失败数量：0；跳过数量：0；证据：docs/requirements/REQ-0046-codegate-linkage/assistant-linkage-verification.log |
-| VT-0046-04 | DR-0046-04 | 集成测试通过 | 可选择已有批次或新建批次，拒绝混合项目快照并传递旧 PRD 冲突。 | 命令：node --test --test-reporter=tap workbench/tests/codegate-linkage.test.mjs workbench/tests/api.test.mjs workbench/tests/batches.test.mjs workbench/tests/case-review-lifecycle.test.mjs workbench/tests/case-assistant-manager.test.mjs workbench/tests/report.test.mjs workbench/tests/native-report.test.mjs workbench/tests/native-console-view.test.mjs workbench/tests/report-navigation.test.mjs；退出码：0；测试数量：133；失败数量：0；跳过数量：0；证据：docs/requirements/REQ-0046-codegate-linkage/verification.log |
-| VT-0046-05 | DR-0046-05 | 集成测试通过 | 4322 真实浏览器测试连接并登录到 Mock 服务，项目卡片可打开。 | 命令：node --test --test-reporter=tap workbench/tests/codegate-linkage.test.mjs workbench/tests/api.test.mjs workbench/tests/batches.test.mjs workbench/tests/case-review-lifecycle.test.mjs workbench/tests/case-assistant-manager.test.mjs workbench/tests/report.test.mjs workbench/tests/native-report.test.mjs workbench/tests/native-console-view.test.mjs workbench/tests/report-navigation.test.mjs；退出码：0；测试数量：133；失败数量：0；跳过数量：0；证据：docs/requirements/REQ-0046-codegate-linkage/verification.log |
+| VT-0046-02 | DR-0046-02 | 集成测试通过 | 上传 UTF-8 需求快照。按来源片段反推引用。冲突保留双方内容。 PRD 拉取挂入工作区。单条和批量确认先校验版本，只有 aligned 回执更新本地基准。无待复核和缺口时立即撤去提醒。 | 命令：运行 verification_environment.commands 中的 M3/M4 核心套件命令；退出码：0；测试数量：562；失败数量：0；跳过数量：0；证据：docs/requirements/REQ-0046-codegate-linkage/m3-m4-verification.log |
+| VT-0046-03 | DR-0046-03 | 集成测试通过 | 原地升版保留历史，补例按目标条目登记，自动同步后恢复对齐。缺失条目排除 PRD-GLOBAL、已删除和已停用用例的覆盖。批量补例按有效步骤引用关联目标条目，无法映射时沿用本轮目标。原地修订保留原条目关联。 Word 表格按行引用，读取默认 300 段，超过 20 张插图提示截断。一般暂存 5–8 条，差异修订仍限一条。失败轮次保留合格暂存草稿；草稿编辑保留来源。 | 命令：运行 verification_environment.commands 中的 M3/M4 核心套件命令；退出码：0；测试数量：562；失败数量：0；跳过数量：0；证据：docs/requirements/REQ-0046-codegate-linkage/m3-m4-verification.log |
+| VT-0046-04 | DR-0046-04 | 集成测试通过 | 可选择已有批次或新建批次，拒绝混合项目快照并传递旧 PRD 冲突。 前端任务与复跑记录被测版本。与批次共用冻结 PRD 混版检查。同一 PRD 的任务快照支持回传。动作步骤无需实测值；步骤覆盖完整、断言有实测值且有原始媒体时回放降级不改变通过统计。 | 命令：运行 verification_environment.commands 中的 M3/M4 核心套件命令；退出码：0；测试数量：562；失败数量：0；跳过数量：0；证据：docs/requirements/REQ-0046-codegate-linkage/m3-m4-verification.log |
+| VT-0046-05 | DR-0046-05 | 集成测试通过 | 4322 真实浏览器测试连接并登录到 Mock 服务，项目卡片可打开。 专用登录会话验证后停留在入口，支持配置的后端 API 与 WebSocket。审批提示内可打开 DSH。1440×900 首屏可见用例，核对人可复用，助手支持按原指令重试。 | 命令：运行 verification_environment.commands 中的 M3/M4 核心套件命令；退出码：0；测试数量：562；失败数量：0；跳过数量：0；证据：docs/requirements/REQ-0046-codegate-linkage/m3-m4-verification.log |
 
 ## 人工待确认项
 

@@ -50,6 +50,23 @@ function remoteContent(row) {
   return content;
 }
 
+function missingReqIds(state, cases) {
+  const covered = new Set(cases.flatMap(({case_id}) => {
+    const meta = state.cases[case_id];
+    return meta?.remote_sync_status === 'deprecated' ? [] : meta?.prd_refs ?? [];
+  }));
+  return state.binding.synced_items.map(item => item.req_id).filter(ref => ref !== 'PRD-GLOBAL' && !covered.has(ref));
+}
+function prdCurrent(state) {
+  const latest = state.watch.remote_state?.latest_confirmed_prd;
+  return !latest || latest.id === state.binding.synced_prd_id && latest.content_sha256 === state.binding.synced_content_sha256;
+}
+function reconcileUnreadAlert(state, localCases) {
+  const count = localCases.filter(c => state.cases[c.case_id]?.remote_sync_status === 'needs_review').length;
+  if (state.watch.remote_state) state.watch.remote_state.case_summary.needs_review = count;
+  if (prdCurrent(state) && !count && !missingReqIds(state, localCases).length) state.watch.unread_alert = false;
+}
+
 export class CodeGateSync {
   constructor({client, caseManager, requirementsManager, reportSnapshots, onError = console.error}) {
     Object.assign(this, {client, caseManager, requirementsManager, reportSnapshots, onError});
@@ -78,11 +95,7 @@ export class CodeGateSync {
   async missingReqIds(id, state) {
     if (!state.binding) return [];
     const {cases} = await this.store.getProject(id);
-    const covered = new Set(cases.flatMap(({case_id}) => {
-      const meta = state.cases[case_id];
-      return meta?.remote_sync_status === 'deprecated' ? [] : meta?.prd_refs ?? [];
-    }));
-    return state.binding.synced_items.map(item => item.req_id).filter(ref => ref !== 'PRD-GLOBAL' && !covered.has(ref));
+    return missingReqIds(state, cases);
   }
   async status(id) {
     const state = await this.read(id);
@@ -100,6 +113,7 @@ export class CodeGateSync {
     if (!prd) fail('该需求尚无已确认的 PRD');
     const changed = !same || old.binding.synced_prd_id !== prd.id || old.binding.synced_content_sha256 !== prd.content_sha256;
     const source = changed && await this.requirementsManager.upload(id, {kind: 'PRD', fileName: 'CodeGate-' + req + '.md',
+      attach_to_workspace: true, workspace_epoch: (await this.requirementsManager.workspace(id)).workspace.epoch,
       documentVersion: 'v' + prd.version, documentStatus: 'CONFIRMED', body: Buffer.from(pkg.markdown, 'utf8')});
     return this.serial(id, async current => {
       if (url !== this.client.config.base_url || current.binding?.synced_source_id !== old.binding?.synced_source_id) fail('连接或 PRD 已变更，请重试');
@@ -116,7 +130,10 @@ export class CodeGateSync {
       }
       state.watch.prd_diff = state.watch.remote_state?.prd_diff?.to_prd_id === prd.id
         ? state.watch.remote_state.prd_diff : prd.diff;
+      const remote = state.watch.remote_state;
+      if (remote && (!remote.latest_confirmed_prd || remote.latest_confirmed_prd.version <= prd.version)) remote.latest_confirmed_prd = prd;
       state.watch.uncovered_gaps = pkg.uncovered_gaps;
+      reconcileUnreadAlert(state, (await this.store.getProject(id)).cases);
       await this.save(id, state);
       return state;
     });
@@ -155,10 +172,12 @@ export class CodeGateSync {
           await this.save(id, state);
         } else await this.applyRemote(id, state, local, row, meta);
       }
+      reconcileUnreadAlert(state, (await this.store.getProject(id)).cases);
+      await this.save(id, state);
       return state;
     });
   }
-  async push(id, state, ids, mode, {deprecate = false} = {}) {
+  async push(id, state, ids, mode, {deprecate = false, alignPrd = false} = {}) {
     const b = this.bound(state);
     const project = await this.store.getProject(id);
     const selected = ids ? ids.map(key => project.cases.find(item => item.case_id === key)) : project.cases;
@@ -171,7 +190,7 @@ export class CodeGateSync {
       if (deprecate) meta.requested_status = 'deprecated';
       return {sync_key: meta.sync_key, base_server_revision: meta.base_server_revision, case_code: item.external_id,
         title: item.title, case_type: version.content.case_type || 'UNCLASSIFIED', content_json: version.content,
-        content_sha256: version.content_sha256.toLowerCase(), prd_item_ids: meta.prd_refs, ...meta.prd_sync_basis,
+        content_sha256: version.content_sha256.toLowerCase(), prd_item_ids: meta.prd_refs, ...(alignPrd ? basis(b) : meta.prd_sync_basis),
         status: meta.requested_status ?? (meta.remote_sync_status === 'deprecated' ? 'deprecated' : 'active')};
     });
     const fingerprint = createHash('sha256').update(JSON.stringify([mode, cases])).digest('hex');
@@ -182,11 +201,15 @@ export class CodeGateSync {
     try {
       this.bound(state);
       const {receipts} = await this.client.syncTestCases(b.requirement_id, {request_id: request.request_id, mode, cases});
+      const byKey = new Map(selected.map(item => [state.cases[item.case_id].sync_key, item]));
+      if (!Array.isArray(receipts) || receipts.length !== selected.length || new Set(receipts.map(r => r?.sync_key)).size !== receipts.length ||
+          receipts.some(r => !byKey.has(r?.sync_key) || !Number.isInteger(r.server_revision) || !r.sync_status))
+        throw new CodeGateError(502, 'CodeGate 用例同步回执不完整，请重试');
       for (const receipt of receipts) {
-        const item = selected.find(item => state.cases[item.case_id].sync_key === receipt.sync_key);
+        const item = byKey.get(receipt.sync_key);
         Object.assign(state.cases[item.case_id], {base_server_revision: receipt.server_revision, remote_sync_status: receipt.sync_status,
           last_synced_content_sha256: versionOf(item).content_sha256, remote_content_sha256: versionOf(item).content_sha256.toLowerCase(),
-          ...(receipt.sync_status === 'aligned' && {impact_reason: null}), requested_status: null, pending_request: null, pending_sync_error: null});
+          ...(receipt.sync_status === 'aligned' && {impact_reason: null, ...(alignPrd && {prd_sync_basis: basis(b)})}), requested_status: null, pending_request: null, pending_sync_error: null});
       }
     } catch (error) {
       for (const item of selected) {
@@ -197,6 +220,7 @@ export class CodeGateSync {
       await this.save(id, state);
       throw error;
     }
+    reconcileUnreadAlert(state, project.cases);
     await this.save(id, state);
     return state;
   }
@@ -211,6 +235,16 @@ export class CodeGateSync {
     return this.serial(id, async state => {
       const b = this.bound(state);
       if (action === 'dismiss') state.watch.unread_alert = false;
+      else if (action === 'acknowledge' || action === 'acknowledge-all') {
+        if (!prdCurrent(state)) fail('请先同步新版 PRD');
+        const {cases} = await this.store.getProject(id);
+        const ids = cases.map(c => c.case_id).filter(key => {
+          const meta = state.cases[key];
+          return meta?.remote_sync_status === 'needs_review' && !meta.pending_sync_error?.conflict && meta.requested_status !== 'deprecated';
+        });
+        if (action === 'acknowledge' && !ids.includes(input.case_id)) fail('该用例当前不可确认');
+        return ids.length ? this.push(id, state, action === 'acknowledge' ? [input.case_id] : ids, 'upsert', {alignPrd: true}) : state;
+      }
       else if (action === 'auto-sync') b.auto_sync_cases = input.enabled === true;
       else {
         const local = (await this.store.getProject(id)).cases.find(c => c.case_id === input.case_id);
@@ -282,6 +316,7 @@ export class CodeGateSync {
       Object.assign(watch, {remote_state: row, last_checked_at: new Date().toISOString(), last_notified_prd_id: latestId,
         last_notified_signature: signature, uncovered_gaps: row.uncovered_gaps});
       if (row.prd_diff) watch.prd_diff = row.prd_diff;
+      reconcileUnreadAlert(state, (await this.store.getProject(id)).cases);
       await this.save(id, state);
     });
   }
@@ -361,7 +396,7 @@ export class CodeGateSync {
         Object.assign(meta, {prd_refs: refs.length ? refs : context.target_req_ids, refs_explicit: true, prd_sync_basis: basis(b), last_transfer: batchId});
       }
       await this.save(id, state);
-      if (b.auto_sync_cases) for (const key of ids) this.onCaseMutated(id, key);
+      if (b.auto_sync_cases && ids.length) void this.syncCases(id, ids).catch(error => this.onError(error.message));
       return result;
     });
   }
@@ -396,7 +431,7 @@ export class CodeGateSync {
   }
   async pushReport(id, input) {
     const snapshot = await this.reportSnapshots.get(input.report_id, id);
-    if (!['run', 'batch'].includes(snapshot.scope)) fail('请从单次运行或测试批次推送，避免混合多版本执行结果');
+    if (!['run', 'batch', 'native_task'].includes(snapshot.scope)) fail('请从单次运行或测试批次推送，避免混合多版本执行结果');
     if (snapshot.codegate_mixed_prd) fail('批次执行期间 PRD 绑定已变化，请从单次运行推送');
     const b = this.bound(await this.read(id));
     if (!snapshot.codegate_context || snapshot.codegate_server_url !== b.server_url || snapshot.codegate_context.requirement_id !== b.requirement_id)

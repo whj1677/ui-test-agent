@@ -211,4 +211,4 @@
 
 - [REQ-0040 正式工作台托管重启与配置保留](REQ-0040-managed-workbench-restart/current_state.md)：REQ v5，配置隔离修复后正式4322新增第二目标并重启成功，source/config/data保持、两目标恢复、grant current=true；app.js后续UI刷新修复工程322/322，但正式新实例0e80c9c1已加载source f17且config489/data bf51保持；busy→idle同页复验确认health/按钮自动恢复；零模型候选未批准，ASSERTION_UNRESOLVED，不代表业务语义验收。配置摘要差异根因已由证据定位为启动注册表共享引用被install阶段push污染；service-identity.mjs已用structuredClone隔离并接入index，project-trial-authorization工程回归4/4。此前加载前的fafd6841/source e41与审批拒绝为历史状态，随后source f17已由正式实例0e80c9c1加载；保留更早一次重启未恢复及随后两次CLI重启成功的历史记录；忙碌/并发反例仅工程证据，整体验收未判通过。
 
-- [REQ-0046 CodeGate 阶段 C 双向联动](REQ-0046-codegate-linkage/current_state.md) · PRD 监测、用例同步与修订、冻结报告回传及 4322 入口验证。
+- [REQ-0046 CodeGate 阶段 C 双向联动](REQ-0046-codegate-linkage/current_state.md) · PRD 监测与确认、原生任务报告回传、执行证据、助手草稿及 4322 入口验证。

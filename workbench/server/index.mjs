@@ -107,6 +107,11 @@ const caseManager = new CaseLibraryManager(caseStore, { workspaceStore, workspac
 const configuredAuthCatalog = process.env.WORKBENCH_AUTH_ENVIRONMENTS
   ? JSON.parse(await fs.readFile(process.env.WORKBENCH_AUTH_ENVIRONMENTS, 'utf8')) : null;
 const authSessions = new TargetAuthSessions({
+  backendForProject: async projectId => {
+    const {revisions} = await projectEnvironments.read();
+    const id = revisions.findLast(row => row.project_id === projectId)?.backend_environment_id;
+    return id ? backendManager.get(projectId, id) : null;
+  },
   environments: configuredAuthCatalog === null
     ? localAuthEnvironments(process.env.WORKBENCH_AUTH_FIXTURE_BASE_URL)
     : configuredAuthEnvironments(configuredAuthCatalog, process.env.WORKBENCH_AUTH_FIXTURE_BASE_URL),

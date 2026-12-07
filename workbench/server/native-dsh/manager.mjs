@@ -20,7 +20,7 @@ import { bindTaskAccounts, protectTaskAccounts } from './task-accounts.mjs';
 import { formalEntry, normalizedEntry, executionPurpose } from './execution-purpose.mjs';
 import { nativeDshConsole } from './console.mjs';
 import { registerNativeDraft, nativeTaskHelper, nativeTaskOutcome, nativeTimeoutMessages, REGISTER_EXISTING_DRAFT, prepareExistingDraftWorkspace } from './drafts.mjs';
-import { previewNativeRerun, createNativeRerun, assertNativeRerunSource, registeredRunEvidence } from './reruns.mjs';
+import { softwareVersion, previewNativeRerun, createNativeRerun, assertNativeRerunSource, registeredRunEvidence } from './reruns.mjs';
 
 /**
  * 运行期预检需要连一次 CDP。这里按需解析 playwright：拿不到就返回 null，
@@ -411,6 +411,7 @@ export class NativeDshManager {
       if (input.allow_model !== true || input.allow_execution !== !registrationOnly) throw Error('NATIVE_DSH_EXECUTION_NOT_AUTHORIZED');
       if (!Array.isArray(input.items) || !input.items.length || input.items.length > 200 || new Set(input.items.map(i => i.case_id)).size !== input.items.length) throw Error('NATIVE_DSH_CASES_INVALID');
       if (registrationOnly && input.items.length !== 1) throw Error('NATIVE_DSH_REGISTER_ONE_CASE_REQUIRED');
+      const version = softwareVersion(input.software_version);
       const executionMode = input.execution_mode ?? 'BACKGROUND';
       if (!['BACKGROUND','FOREGROUND'].includes(executionMode)) throw Error('NATIVE_DSH_EXECUTION_MODE_INVALID');
       // Legacy timeout_minutes is accepted for old clients but no longer limits a task.
@@ -459,7 +460,7 @@ export class NativeDshManager {
         } else if (input.accounts?.length) throw Error('NATIVE_DSH_ACCOUNTS_REQUIRED');
         if (registrationOnly) frozen[0].existing_source = await prepareExistingDraftWorkspace(sourceWorkspace, workspace, frozen[0]);
         if (this.otherActive()) throw Error('NATIVE_DSH_BUSY');
-        const task = { id: taskId, project_id: projectId, request_id: input.request_id, request_sha256: requestSha,
+        const task = { id: taskId, project_id: projectId, software_version: version, request_id: input.request_id, request_sha256: requestSha,
           ...(registrationOnly ? { kind: REGISTER_EXISTING_DRAFT, allow_execution: false } : { missing_data_policy: 'FAIL_VERIFIED_ABSENCE' }),
           status: 'RUNNING', stage: registrationOnly ? '正在准备现有稿件登记' : '正在准备项目会话', created_at: now(), session_id: registrationOnly ? null : value.session_id, workspace,
           environment_id: registrationOnly ? null : input.environment_id, environment_identity: binding?.ui_identity || null, completion_policy: 'RECEIPTS_AND_HOST_STOP', execution_mode: executionMode,
@@ -680,8 +681,8 @@ export class NativeDshManager {
   async executeRequest(projectId, taskId, input, authorization) {
     if (!this.authorized(projectId, taskId, authorization)) throw Error('NATIVE_DSH_EXECUTION_NOT_AUTHORIZED');
     if (this.active.registrationOnly) throw Error('NATIVE_DSH_EXECUTION_DISABLED');
-    const active = this.active, task = active.task;
-    if (active.finishing) throw Error('NATIVE_DSH_EXECUTION_NOT_AUTHORIZED');
+    const active = this.active, task = active.task ?? await this.get(projectId, taskId);
+    if (active.finishing || this.active !== active || active.controller.signal.aborted) throw Error('NATIVE_DSH_EXECUTION_NOT_AUTHORIZED');
     if (task.kind === REGISTER_EXISTING_DRAFT || task.allow_execution === false) throw Error('NATIVE_DSH_EXECUTION_DISABLED');
     if (!/^[\w-]{8,100}$/.test(input?.request_id || '')) throw Error('NATIVE_DSH_REQUEST_INVALID');
     const item = task.items.find(i => i.case_id === input.case_id || i.external_id === input.case_id);
@@ -730,7 +731,7 @@ export class NativeDshManager {
       } catch (error) { result = { status: 'ERROR', error: safeError(error), artifacts: [], finished_at: now() }; }
       delete active.evidenceStage;
       if (result.stop_unconfirmed) { this.unconfirmedTasks.add(taskId); active.unconfirmed = true; }
-      const run = { ...(codegate && {codegate}), ...registeredRunEvidence(result, runId), ...classification, id: runId, case_id: item.case_id, external_id: item.external_id, request_id: input.request_id,
+      const run = { software_version: task.software_version, ...(codegate && {codegate}), ...registeredRunEvidence(result, runId), ...classification, id: runId, case_id: item.case_id, external_id: item.external_id, request_id: input.request_id,
         execution_kind: task.kind || 'DSH_GENERATION_SELF_TEST', ...(item.rerun_source ? { source_task_id: item.rerun_source.source_task_id, source_run_id: item.rerun_source.source_run_id,
           ...(item.rerun_source.source_kind==='IMPORTED_SCRIPT'?{source_kind:'IMPORTED_SCRIPT',source_draft_id:item.rerun_source.source_draft_id}: {}) } : {}),
         request_sha256: requestSha, case_version: item.case_version, case_content_sha256: item.content_sha256, environment_identity: task.environment_identity };

@@ -16,3 +16,4 @@
 | 版本 | 链路 | 状态 | 说明 |
 |---:|---|---|---|
 | 1 | verification.log | 已记录 | 阶段 C 首次实现与自动化验收。 |
+| 2 | assistant-linkage-verification.log | 已记录 | 按条目补例和单条修订的回归基线。 |

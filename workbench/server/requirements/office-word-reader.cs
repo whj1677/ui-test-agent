@@ -130,7 +130,10 @@ internal static class OfficeWordReader {
             Trace("extraction.progress","EXTRACT_DOCUMENT",currentProvider,new Dictionary<string,object>{{"table_count",tables}});
             for(int t=1;t<=tables;t++) {
                 dynamic table=document.Tables[t];int cells=table.Range.Cells.Count;
-                for(int c=1;c<=cells;c++)Add(rows,ref characters,"table_cell",new Dictionary<string,object>{{"table",t},{"cell",c}},(string)table.Range.Cells[c].Range.Text);
+                for(int c=1;c<=cells;c++) {
+                    dynamic cell=table.Range.Cells[c];
+                    Add(rows,ref characters,"table_cell",new Dictionary<string,object>{{"table",t},{"row",(int)cell.RowIndex},{"cell",c}},(string)cell.Range.Text);
+                }
             }
             if(rows.Count==0)throw new Exception("REQUIREMENT_OFFICE_EMPTY");
             Trace("extraction.progress","EXTRACT_DOCUMENT",currentProvider,new Dictionary<string,object>{{"segment_count",rows.Count},{"character_count",characters}});

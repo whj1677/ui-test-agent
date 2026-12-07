@@ -57,8 +57,8 @@ const XML = '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessi
 test('DOCX body and table are read with source locations', () => {
   const doc = inspectDocument({ kind: 'PRD', fileName: 'prd.docx', body: zip([TYPES, ['word/document.xml', XML]]) });
   assert.equal(doc.read_status, 'READ');
-  assert.deepEqual(doc.segments.map((segment) => segment.text), ['重复编号必须拒绝', '状态', '拒绝']);
-  assert.deepEqual(doc.segments[2].location, { table: 1, row: 1, cell: 2 });
+  assert.deepEqual(doc.segments.map((segment) => segment.text), ['重复编号必须拒绝', '状态 | 拒绝']);
+  assert.deepEqual(doc.segments[1].location, { table: 1, row: 1 });
 });
 
 test('DOCX refuses unsafe ZIP entries and XML entities', () => {

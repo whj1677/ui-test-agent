@@ -77,7 +77,8 @@ export async function generateNativeReplay({ root, result, identity, caseContent
     result.step_replay.status = 'UNAVAILABLE';
     result.step_replay.reason = 'STEP_REPLAY_CANCELLED';
   }
-  result.step_replay.steps = result.step_replay.steps?.map(step => ({ ...step, ...steps.find(s => s.step_id === step.step_id) })) ?? steps;
+  const replaySteps = result.step_replay.steps ?? [];
+  result.step_replay.steps = steps.map(step => ({ ...replaySteps.find(s => s.step_id === step.step_id), ...step }));
   if (result.step_replay.reason) result.evidence_errors.push(result.step_replay.reason);
   return rendered.unconfirmedOwner;
 }
@@ -104,13 +105,13 @@ export function finalizeNativeEvidence(result, identity, observations) {
     const videos=result.files.filter(file=>file.kind==='trial_video');
     result.page_recording={status:videos.length?'COMPLETE':'UNAVAILABLE',scope:'PAGE',file_ids:videos.map(file=>file.file_id)};
   }
-  const recordingComplete=result.execution_mode === 'BACKGROUND' ? result.page_recording?.status==='COMPLETE' : result.window_timeline.status === 'VERIFIED';
+  const hasMedia = result.files.some(file => ['trial_video', 'trial_screenshot'].includes(file.kind) ||
+    file.kind === 'trial_window_video' && result.window_recording?.status === 'COMPLETE');
   const assertions = result.step_replay?.steps?.flatMap(step => step.assertions || []) || [];
   if (result.status === 'FAILED' && assertions.some(a => a.status === 'FAILED' && a.actual_present && a.failure_category === 'MISSING_TEST_DATA')) result.failure_category = 'MISSING_TEST_DATA';
   const actual = assertions.filter(a => a.actual_present && a.actual_recorded !== false).length;
   result.assertion_coverage = { total: assertions.length, actual, missing: assertions.length - actual,
     status: assertions.length && actual === assertions.length ? 'COMPLETE' : 'INCOMPLETE' };
-  result.evidence_status = result.step_coverage?.status === 'COMPLETE' && recordingComplete &&
-    result.step_replay?.status === 'READY' && result.step_replay.evidence_complete && !result.evidence_errors?.length &&
-    result.step_replay.steps.every(s => s.actual_present) && result.assertion_coverage.status === 'COMPLETE' ? 'COMPLETE' : 'INCOMPLETE';
+  result.evidence_status = result.step_coverage?.status === 'COMPLETE' && hasMedia &&
+    !result.evidence_errors?.some(reason => reason !== result.step_replay?.reason) && result.assertion_coverage.status === 'COMPLETE' ? 'COMPLETE' : 'INCOMPLETE';
 }
