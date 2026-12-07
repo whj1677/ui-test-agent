@@ -392,8 +392,10 @@ export function createNativeDshClient({ baseUrl, resolveBaseUrl, fetchImpl = glo
           await diagnostics.record('dsh','transport.failed',{session_id:id,error},'error');
           if (submitted && controller.signal.aborted) return await cancel();
           const busy = submitted || error.code === 'NATIVE_DSH_SESSION_BUSY';
-          if (busy) uncertain.add(key);
-          return { ...result(error.code || 'NATIVE_DSH_CLIENT_FAILED', busy, !busy), prompt_accepted: promptAccepted,
+          if (submitted) uncertain.add(key);
+          // Keep SESSION_BUSY specific to attempts with no admitted prompt.
+          const code = submitted && error.code === 'NATIVE_DSH_SESSION_BUSY' ? 'NATIVE_DSH_REMOTE_ERROR' : error.code;
+          return { ...result(code || 'NATIVE_DSH_CLIENT_FAILED', busy, !busy), prompt_accepted: promptAccepted,
             ...(error.remote_code ? { remote_code: error.remote_code } : {}) };
         } finally { signal?.removeEventListener('abort', abort); }
       })();

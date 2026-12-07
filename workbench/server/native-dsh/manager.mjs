@@ -40,6 +40,7 @@ const hash = value => createHash('sha256').update(JSON.stringify(value)).digest(
 const idPattern = /^(?:project|native|run)-[a-f0-9-]{36}$/;
 const sessionPattern = /^session-[a-f0-9-]{36}$/;
 const terminal = new Set(['COMPLETED', 'PARTIAL', 'FAILED', 'CANCELLED', 'TIMED_OUT', 'INTERRUPTED', 'BLOCKED']);
+const sessionBusyStage = '原生 DSH 会话当前正忙，未提交新任务，请等待会话空闲后重试';
 const safeError = error => /^[A-Z][A-Z0-9_]{3,120}$/.test(error?.message || '') ? error.message : 'NATIVE_DSH_TASK_FAILED';
 const safeToken = value => typeof value === 'string' && /^[A-Z][A-Z0-9_]{1,119}$/.test(value) ? value : null;
 const errorNames = new Set(['Error','TypeError','RangeError','SyntaxError','ReferenceError','AggregateError','AbortError','DataCloneError']);
@@ -115,6 +116,12 @@ export class NativeDshManager {
       if (!name.startsWith('project-') || !idPattern.test(name)) continue;
       const value = await this.load(name);
       for (const task of value.tasks) if (!terminal.has(task.status)) {
+        if (task.status === 'STOP_UNCONFIRMED' && task.error === 'NATIVE_DSH_SESSION_BUSY' && !task.owned_process) {
+          task.status = 'FAILED'; task.stage = sessionBusyStage; task.finished_at = now();
+          delete task.host_stop_unconfirmed;
+          this.unconfirmedTasks.delete(task.id);
+          continue;
+        }
         if (!await this.confirmJobStopped(name, task)) {
           task.status = 'STOP_UNCONFIRMED'; task.stage = '尚未确认进程停止，保留运行锁';
           this.unconfirmedTasks.add(task.id);
@@ -623,7 +630,8 @@ export class NativeDshManager {
       active.finishing = true;
       phase = 'WAIT_EXECUTION';
       if (active.executePromise) await active.executePromise;
-      if (result.busy || result.error === 'NATIVE_DSH_CANCEL_NOT_CONFIRMED') {
+      const sessionBusy = result.error === 'NATIVE_DSH_SESSION_BUSY' && !active.unconfirmed;
+      if ((result.busy && !sessionBusy) || result.error === 'NATIVE_DSH_CANCEL_NOT_CONFIRMED') {
         this.unconfirmedTasks.add(task.id); active.hostUnconfirmed = true; active.unconfirmed = true; active.release = release;
       }
       if (active.draftPromise) await active.draftPromise;
@@ -635,10 +643,10 @@ export class NativeDshManager {
         if (result.permissions) t.runtime.permissions = result.permissions;
         if (result.pending_approvals) t.pending_approvals = result.pending_approvals;
         if (active.hostUnconfirmed) t.host_stop_unconfirmed = true;
-        t.status = !this.acceptingWork() && !active.unconfirmed ? 'INTERRUPTED' : nativeTaskOutcome(t, result, active);
+        t.status = sessionBusy ? 'FAILED' : !this.acceptingWork() && !active.unconfirmed ? 'INTERRUPTED' : nativeTaskOutcome(t, result, active);
         void diagnostics.record('native.task','finished',{project_id:active.projectId,task_id:task.id,status:t.status,host_stop_confirmed:result.stop_confirmed,run_count:t.runs.length,error:result.error});
         t.error = result.error || (t.runs.length || t.drafts?.length ? null : 'NATIVE_DSH_NO_EXECUTION');
-        t.stage = active.unconfirmed ? '原生会话状态尚未确认，保留运行锁；请检查运行环境' : t.status === 'COMPLETED' ? (registrationOnly ? '登记完成 · 未运行、不计通过' : '本批自测完成') : ['CANCELLED', 'TIMED_OUT'].includes(t.status) ? (nativeTimeoutMessages[result.error] || '已停止，保留脚本和证据') : '本批已结束，请查看各条结果';
+        t.stage = sessionBusy ? sessionBusyStage : active.unconfirmed ? '原生会话状态尚未确认，保留运行锁；请检查运行环境' : t.status === 'COMPLETED' ? (registrationOnly ? '登记完成 · 未运行、不计通过' : '本批自测完成') : ['CANCELLED', 'TIMED_OUT'].includes(t.status) ? (nativeTimeoutMessages[result.error] || '已停止，保留脚本和证据') : '本批已结束，请查看各条结果';
       });
     } catch (error) {
       await diagnostic(error);

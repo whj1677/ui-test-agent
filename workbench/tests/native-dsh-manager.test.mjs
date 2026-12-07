@@ -506,6 +506,61 @@ test('cross-project and other manager activity block starts without sharing proj
   assert.equal(f.calls.length, 1);
 });
 
+test('session busy before prompt submission fails the task and releases the lock', async t => {
+  const f = await fixture(t);
+  const run = f.client.run;
+  f.client.run = async () => ({ error: 'NATIVE_DSH_SESSION_BUSY', busy: true, stop_confirmed: false });
+  const task = await f.manager.create(f.p1, taskInput());
+  await f.manager.completion;
+
+  const saved = await f.manager.get(f.p1, task.id);
+  assert.equal(saved.status, 'FAILED');
+  assert.equal(saved.error, 'NATIVE_DSH_SESSION_BUSY');
+  assert.equal(saved.stage, '原生 DSH 会话当前正忙，未提交新任务，请等待会话空闲后重试');
+  assert.ok(saved.finished_at);
+  assert.equal(saved.host_stop_unconfirmed, undefined);
+  assert.equal(f.manager.storageFault, false);
+  assert.equal(f.manager.active, null);
+  assert.equal(f.protectedCount, 0);
+
+  f.client.run = run;
+  await f.manager.create(f.p1, taskInput());
+  const retry = await f.ready(1);
+  retry.finish();
+  await f.manager.completion;
+});
+
+test('startup recovers legacy pre-prompt session busy tasks and keeps unconfirmed stops locked', async t => {
+  const f = await fixture(t);
+  const busy = { id: `native-${randomUUID()}`, status: 'STOP_UNCONFIRMED',
+    host_stop_unconfirmed: true, error: 'NATIVE_DSH_SESSION_BUSY', items: [], runs: [] };
+  const value = { schema: 'workbench/native-dsh-v1', project_id: f.p1, session_id: null, tasks: [busy] };
+  await f.manager.save(value);
+  await f.manager.init();
+
+  const recovered = (await f.manager.load(f.p1)).tasks[0];
+  assert.equal(recovered.status, 'FAILED');
+  assert.equal(recovered.error, busy.error);
+  assert.equal(recovered.host_stop_unconfirmed, undefined);
+  assert.ok(recovered.finished_at);
+  assert.equal(f.manager.storageFault, false);
+
+  const cancelled = { ...busy, id: `native-${randomUUID()}`, error: 'NATIVE_DSH_CANCEL_NOT_CONFIRMED' };
+  const owned = { ...busy, id: `native-${randomUUID()}`, owned_process: { pid: 1234 } };
+  await f.manager.save({ ...value, tasks: [recovered, cancelled, owned] });
+  await f.manager.init();
+
+  const [stillRecovered, ...locked] = (await f.manager.load(f.p1)).tasks;
+  assert.deepEqual(stillRecovered, recovered);
+  for (const task of locked) {
+    assert.equal(task.status, 'STOP_UNCONFIRMED');
+    assert.equal(task.host_stop_unconfirmed, true);
+    assert.equal(task.finished_at, undefined);
+  }
+  assert.equal(f.manager.storageFault, true);
+  await assert.rejects(f.manager.create(f.p2, taskInput()), /NATIVE_DSH_SERVICE_STOPPING/);
+});
+
 test('startup recovery preserves legacy evidence and holds the slot without proof of process exit', async t => {
   const f = await fixture(t);
   const unfinished = { id: `native-${randomUUID()}`, status: 'RUNNING', items: [{ case_id: 'one', status: 'RUNNING' }, { case_id: 'two', status: 'NOT_RUN' }], runs: [{ id: `run-${randomUUID()}`, status: 'FAILED', artifacts: [] }] };

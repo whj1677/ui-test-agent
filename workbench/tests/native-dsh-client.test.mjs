@@ -10,10 +10,12 @@ const prior = [...idle, e(1, 'turn/start', { turn: 1 }), e(2, 'user/message', { 
   e(4, 'turn/end', { turn: 1, reason: { kind: 'completed' } })];
 
 function mockHost({ initial = prior, states, status = 200, cookie = false, rejectPrompt = false, lostPromptReply = false,
-  authFailure = false, cancelHook, onCall, paginate = false, modelSelection, permissions } = {}) {
+  busyAfterPrompt = false, authFailure = false, cancelHook, onCall, paginate = false, modelSelection, permissions } = {}) {
   const calls = [], gets = [], selected = [];
   let requestId, count = 0, current = { events: initial, queued: [] }, cancelled = false;
   const reply = (body, value) => Response.json({ type: 'server-response', rpcId: body.rpcId, result: { ok: true, value } });
+  const busy = body => Response.json({ type: 'server-response', rpcId: body.rpcId,
+    result: { ok: false, error: { code: 'session/agent-busy', message: 'busy', details: {} } } });
   const fetchImpl = async (url, init = {}) => {
     if (!init.body) {
       gets.push(url);
@@ -32,6 +34,7 @@ function mockHost({ initial = prior, states, status = 200, cookie = false, rejec
       case 'session/create': return reply(body, { sessionId: request.sessionId || 'session-owned', agentPreset: 'standard' });
       case 'session/projections': {
         if (requestId) {
+          if (busyAfterPrompt) return busy(body);
           current = states({ requestId, count: count++, cancelled }) || current;
           selected.push(current);
         }
@@ -46,8 +49,7 @@ function mockHost({ initial = prior, states, status = 200, cookie = false, rejec
         return reply(body, { records: rows.map(event => ({ type: 'event', event })), hasMore: rows.length < matching.length });
       }
       case 'session/prompt': {
-        if (rejectPrompt) return Response.json({ type: 'server-response', rpcId: body.rpcId,
-          result: { ok: false, error: { code: 'session/agent-busy', message: 'busy', details: {} } } });
+        if (rejectPrompt) return busy(body);
         requestId = request.requestId;
         assert.ok(requestId);
         assert.equal(request.mode, 'queue');
@@ -173,6 +175,19 @@ test('refuses an already running adopted session before sending anything', async
   assert.equal(result.busy, true);
   assert.equal(host.calls.filter(call => call.method === 'session/prompt').length, 0);
   assert.equal(host.calls.filter(call => call.method === 'session/cancel').length, 0);
+});
+
+test('remote busy preserves uncertainty only when a prompt may be running', async () => {
+  const rejected = clientFor(mockHost({ rejectPrompt: true }));
+  assert.equal((await rejected.run({ workspace, prompt: 'task' })).error, 'NATIVE_DSH_SESSION_BUSY');
+  assert.equal((await rejected.run({ workspace, prompt: 'retry' })).error, 'NATIVE_DSH_SESSION_BUSY');
+
+  const admitted = clientFor(mockHost({ busyAfterPrompt: true }));
+  const result = await admitted.run({ workspace, prompt: 'task' });
+  assert.equal(result.error, 'NATIVE_DSH_REMOTE_ERROR');
+  assert.equal(result.busy, true);
+  assert.equal(result.stop_confirmed, false);
+  await assert.rejects(admitted.run({ workspace, prompt: 'do not duplicate' }), /NATIVE_DSH_SESSION_BUSY/);
 });
 
 test('returns real turn failure rather than the previous successful reply', async () => {
