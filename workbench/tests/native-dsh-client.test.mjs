@@ -9,10 +9,10 @@ const prior = [...idle, e(1, 'turn/start', { turn: 1 }), e(2, 'user/message', { 
   e(3, 'assistant/message', { turn: 1, message: { content: [{ type: 'text', text: 'old reply' }] } }),
   e(4, 'turn/end', { turn: 1, reason: { kind: 'completed' } })];
 
-function mockHost({ initial = prior, states, status = 200, cookie = false, rejectPrompt = false, lostPromptReply = false,
+function mockHost({ initial = prior, initialQueued = [], initialNextStep = [], states, status = 200, cookie = false, rejectPrompt = false, lostPromptReply = false,
   busyAfterPrompt = false, authFailure = false, cancelHook, onCall, paginate = false, modelSelection, permissions } = {}) {
   const calls = [], gets = [], selected = [];
-  let requestId, count = 0, current = { events: initial, queued: [] }, cancelled = false;
+  let requestId, count = 0, current = { events: initial, queued: initialQueued, nextStep: initialNextStep }, cancelled = false;
   const reply = (body, value) => Response.json({ type: 'server-response', rpcId: body.rpcId, result: { ok: true, value } });
   const busy = body => Response.json({ type: 'server-response', rpcId: body.rpcId,
     result: { ok: false, error: { code: 'session/agent-busy', message: 'busy', details: {} } } });
@@ -39,7 +39,7 @@ function mockHost({ initial = prior, states, status = 200, cookie = false, rejec
           selected.push(current);
         }
         return reply(body, { asOfSeq: current.events.at(-1)?.seq ?? -1,
-          values: { inbox: { 'next-turn': current.queued || [], 'next-step': [] },
+          values: { inbox: { 'next-turn': current.queued || [], 'next-step': current.nextStep || [] },
             modelSelection: current.modelSelection || modelSelection || { next: { provider: 'deepseek-official', model: 'deepseek-flash' } },
             permissions: current.permissions || permissions || { currentValue: 'workspace-write' } } });
       }
@@ -175,6 +175,30 @@ test('refuses an already running adopted session before sending anything', async
   assert.equal(result.busy, true);
   assert.equal(host.calls.filter(call => call.method === 'session/prompt').length, 0);
   assert.equal(host.calls.filter(call => call.method === 'session/cancel').length, 0);
+});
+
+test('submits a prompt after an idle session receives a passive approval notice', async () => {
+  const notice = { id: 'approval-notice', role: 'user', source: { kind: 'user-approval' },
+    content: [{ type: 'text', text: 'The approval policy changed from "ask" to "never" (changed by the user).' }] };
+  const host = mockHost({ initialNextStep: [notice], states: ({ requestId }) => turn(prior, requestId) });
+  const result = await clientFor(host).run({ workspace, prompt: 'task', sessionId: 'session-owned' });
+  assert.equal(result.error, null);
+  assert.equal(host.calls.filter(call => call.method === 'session/prompt').length, 1);
+});
+
+test('refuses to prompt a session with pending next-step or next-turn work', async () => {
+  const message = { source: { kind: 'user' } };
+  for (const [label, options] of [
+    ['next-step', { initialNextStep: [message] }],
+    ['next-step without source', { initialNextStep: [{}] }],
+    ['next-turn', { initialQueued: [message] }],
+    ['next-turn with approval source', { initialQueued: [{ source: { kind: 'user-approval' } }] }],
+  ]) {
+    const host = mockHost(options);
+    const result = await clientFor(host).run({ workspace, prompt: 'task', sessionId: 'session-owned' });
+    assert.equal(result.error, 'NATIVE_DSH_SESSION_BUSY', label);
+    assert.equal(host.calls.some(call => call.method === 'session/prompt'), false, label);
+  }
 });
 
 test('remote busy preserves uncertainty only when a prompt may be running', async () => {

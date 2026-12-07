@@ -77,7 +77,7 @@ function latestTurn(events) {
 function pending(projections) {
   const inbox = projections?.values?.inbox;
   if (!object(inbox) || !Array.isArray(inbox['next-turn']) || !Array.isArray(inbox['next-step'])) throw fail('NATIVE_DSH_STATE_UNAVAILABLE');
-  return [...inbox['next-turn'], ...inbox['next-step']];
+  return [...inbox['next-turn'], ...inbox['next-step'].filter(message => message?.source?.kind !== 'user-approval')];
 }
 
 function numericUsage(events) {
