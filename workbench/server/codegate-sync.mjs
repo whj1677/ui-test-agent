@@ -71,6 +71,24 @@ export function designReviewDirty(state, cases) {
   return {local_dirty: Boolean(reason), reason};
 }
 const designGapWarning = '本地用例或 PRD 自上次设计预审后已有变更，请先执行「同步并重新预审」刷新缺口后再一键补全';
+const staleDesignDraft = () => {
+  throw new CodeGateError(409, 'CODEGATE_DESIGN_REVIEW_STALE', '设计预审或本地用例已变更，请重新预审并核对缺口，生成新草稿后再转入用例库。');
+};
+
+function draftRevision(local, candidate, expectedVersion, rationale) {
+  const draft = candidate.root_source;
+  const content = {...candidate.content, external_id: local.external_id};
+  const previous = versionOf(local).content;
+  content.steps = content.steps.map(step => {
+    const old = previous.steps[step.order - 1];
+    if (old?.action !== step.action || old.expected !== step.expected) return step;
+    return {...step, ...(old.verification_mode && {verification_mode:old.verification_mode}),
+      ...(old.manual_expected && {manual_expected:old.manual_expected})};
+  });
+  return {content, expected_version:expectedVersion, rationale,
+    root_source_update:{assistant_revision_id:draft.stable_id, step_sources:draft.step_sources}};
+}
+
 function missingReqIds(state, cases) {
   const covered = new Set(activeCases(state, cases).flatMap(({case_id}) => state.cases[case_id]?.prd_refs ?? []));
   return state.binding.synced_items.map(item => item.req_id).filter(ref => ref !== 'PRD-GLOBAL' && !covered.has(ref));
@@ -452,6 +470,7 @@ export class CodeGateSync {
         if ([case_id, external_id, meta?.sync_key].some(key => weakCodes.has(key))) weak_cases.push({case_id, external_id, prd_refs, content, version: c.current_version});
       }
       return {mode: input.mode, source_id: b.synced_source_id, gap_source: 'design_review', target_req_ids: refs,
+        design_review_snapshot: {fingerprint:review.fingerprint, local_cases_digest:review.local_cases_digest},
         items: items.filter(i => refs.includes(i.req_id)), gaps, existing_cases, weak_cases,
         weak_case_map: Object.fromEntries(weak_cases.flatMap(c => [[c.case_id, c.case_id], [c.external_id, c.case_id]]))};
     }
@@ -473,18 +492,9 @@ export class CodeGateSync {
       gaps: (state.watch.uncovered_gaps ?? []).filter(item => refs.includes(item.req_id))};
   }
   async reviseDraft(id, local, candidate, expectedVersion, rationale) {
-    const draft = candidate.root_source;
-    if (local.root_source.assistant_revision_id === draft.stable_id) return;
-    const content = {...candidate.content, external_id: local.external_id};
-    const previous = versionOf(local).content;
-    content.steps = content.steps.map(step => {
-      const old = previous.steps[step.order - 1];
-      if (old?.action !== step.action || old.expected !== step.expected) return step;
-      return {...step, ...(old.verification_mode && {verification_mode:old.verification_mode}),
-        ...(old.manual_expected && {manual_expected:old.manual_expected})};
-    });
-    await this.caseManager.reviseCaseFromAssistant(id, local.case_id, {content, expected_version:expectedVersion, rationale, silent:true,
-      root_source_update:{assistant_revision_id:draft.stable_id, step_sources:draft.step_sources}});
+    if (local.root_source.assistant_revision_id === candidate.root_source.stable_id) return;
+    await this.caseManager.reviseCaseFromAssistant(id, local.case_id,
+      {...draftRevision(local, candidate, expectedVersion, rationale), silent:true});
   }
   transfer(id, context, batchId, candidates) {
     return this.serial(id, async state => {
@@ -518,7 +528,17 @@ export class CodeGateSync {
     });
   }
   async transferDesignGaps(id, state, context, batchId, candidates) {
-    const {cases} = await this.store.getProject(id), b = state.binding;
+    const project = await this.store.getProject(id), {cases} = project, b = state.binding;
+    const snapshot = context.design_review_snapshot;
+    const validate = snapshot?.local_cases_digest ? ({cases}) => {
+      if (localCasesDigest(state, cases) !== snapshot.local_cases_digest) staleDesignDraft();
+    } : undefined;
+    const committed = project.imports.some(item => item.preview_id === batchId);
+    if (snapshot && !committed) {
+      validate?.(project);
+      const review = await this.client.designReview(b.requirement_id);
+      if (review.stale || review.fingerprint !== snapshot.fingerprint) staleDesignDraft();
+    }
     const revisions = new Map(), additions = [], refsByDraft = new Map();
     const missing = [...new Set(context.gaps.filter(g => g.kind !== 'weak_assertion').map(g => g.req_id))];
     const resolveWeak = key => Object.hasOwn(context.weak_case_map, key) ? context.weak_case_map[key] : null;
@@ -551,23 +571,21 @@ export class CodeGateSync {
       Object.assign(meta, {prd_refs: [...new Set([...meta.prd_refs, ...refsByDraft.get(draftId)])],
         refs_explicit: true, prd_sync_basis: basis(b), last_transfer: batchId});
     }
-    const revised = [];
+    const changes = [];
     for (const [caseId, {candidate, local}] of revisions) {
-      await this.reviseDraft(id, local, candidate, local.current_version, 'DESIGN_REVIEW_WEAK_ASSERTION');
-      link(caseId, candidate.root_source.stable_id);
-      await this.save(id, state);
-      revised.push(caseId);
+      if (local.root_source.assistant_revision_id !== candidate.root_source.stable_id)
+        changes.push([caseId, draftRevision(local, candidate, local.current_version, 'DESIGN_REVIEW_WEAK_ASSERTION')]);
     }
-    const result = additions.length ? await this.caseManager.transferAssistantCases(id, batchId, additions, {silent: true})
-      : {batch_id: batchId, added: 0, imported_case_ids: [], matched_case_ids: []};
-    const added = [...result.imported_case_ids, ...result.matched_case_ids];
-    if (added.length) {
-      for (const local of (await this.store.getProject(id)).cases.filter(c => added.includes(c.case_id))) link(local.case_id, local.root_source.stable_id);
-      await this.save(id, state);
+    const receipt = await this.caseManager.transferAssistantCases(id, batchId, additions, {silent:true, revisions:changes, validate});
+    const result = {...receipt, matched_case_ids:[...new Set([...receipt.matched_case_ids, ...revisions.keys()])]};
+    const ids = [...result.imported_case_ids, ...result.matched_case_ids];
+    for (const local of (await this.store.getProject(id)).cases.filter(c => ids.includes(c.case_id))) {
+      const draftId = revisions.get(local.case_id)?.candidate.root_source.stable_id ?? local.root_source.stable_id;
+      link(local.case_id, draftId);
     }
-    const ids = [...added, ...revised];
+    await this.save(id, state);
     if (b.auto_sync_cases && ids.length) void this.syncCases(id, ids).catch(error => this.onError(error.message));
-    return {...result, matched_case_ids: [...result.matched_case_ids, ...revised]};
+    return result;
   }
   async freezeBuildRecords(previous, next) {
     if (!next.source?.project_id) return;

@@ -147,13 +147,14 @@ test('saved reports appear newest first, with invalid or missing dates after kno
  const reports=[
   {report_id:'earlier',scope:'run',entry_count:1,created_at:'2026-10-31T01:00:00Z'},
   {report_id:'unknown',scope:'run',entry_count:1,created_at:null},
-  {report_id:'later',scope:'run',entry_count:1,created_at:'2026-10-31T03:00:00Z'},
+  {report_id:'later',scope:'run',entry_count:1,created_at:'2026-10-31T03:00:00Z',codegate_upload:{eligible:true,build_label:'v2',environment:'qa'}},
   {report_id:'middle',scope:'run',entry_count:1,created_at:'2026-10-31T02:00:00Z'},
  ];
  const f=fixture(t,{savedReports:reports});const dispose=await f.render();
  try{const html=f.paints.at(-1);const index=id=>html.indexOf(`report_id=${id}`);
   assert.ok(index('later')>=0&&index('earlier')>=0&&index('unknown')>=0);
   assert.ok(index('later')<index('middle')&&index('middle')<index('earlier')&&index('earlier')<index('unknown'));
+  assert.match(html, /<button class="button small cg-upload-inline" type="button" data-cg="report" data-value="later"[^>]*>上传到 CodeGate<\/button>/);
   assert.deepEqual(reports.map(row=>row.report_id),['earlier','unknown','later','middle'],'input snapshot order must remain unchanged');
  }finally{dispose?.();}
 });

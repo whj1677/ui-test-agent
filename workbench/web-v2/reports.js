@@ -324,7 +324,7 @@ export async function readReportWithTimeout(path, timeoutMs=15000, signal) {
 
 function uploadAction(report, detail = false) {
   const upload = report.codegate_upload;
-  if (upload?.eligible) return `<button class="button primary small" type="button" data-cg="report" data-value="${esc(report.report_id)}" data-build="${esc(upload.build_label)}" data-env="${esc(upload.environment)}">上传到 CodeGate</button>`;
+  if (upload?.eligible) return `<button class="button small ${detail ? 'primary' : 'cg-upload-inline'}" type="button" data-cg="report" data-value="${esc(report.report_id)}" data-build="${esc(upload.build_label)}" data-env="${esc(upload.environment)}">上传到 CodeGate</button>`;
   const reason = upload?.reason || '上传资格暂未取得';
   return `<span class="cg-local" title="${esc(reason)}">${!detail && report.scope==='project_latest' ? '本地汇总' : esc(reason)}</span>`;
 }

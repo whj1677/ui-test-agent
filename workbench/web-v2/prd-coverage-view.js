@@ -1,12 +1,12 @@
 import {esc} from './workflow.js';
 import {designBadges} from './case-content-view.js';
 
-const reviewLabels = {not_run:'待预审', queued:'排队中', running:'预审中', passed:'预审通过', pending_review:'待复核',
+const reviewLabels = {not_run:'待预审', queued:'排队中', running:'预审中', passed:'预审通过', pending_review:'待人工复核',
   env_blocked:'环境受阻', model_unconfigured:'模型未配置', timeout:'预审超时', interrupted:'预审中断'};
 export const reviewLabel = state => reviewLabels[state] ?? '待预审';
 const coverageLabels = {covered:'已覆盖', partial:'部分覆盖', missing:'未覆盖'};
 const reviewWarnings = ['pending_review', 'env_blocked', 'model_unconfigured', 'timeout', 'interrupted'];
-const gapLabels = {weak_assertion:'断言薄弱', partial_coverage:'覆盖不全', evidence_check:'契约核对'};
+const gapLabels = {missing_coverage:'漏测场景', weak_assertion:'断言薄弱', partial_coverage:'覆盖不全', evidence_check:'缺少步骤实证'};
 const pill = (text, tone = '') => `<span class="badge${tone ? ` ${tone}` : ''}">${esc(text)}</span>`;
 const coverageBadge = status => pill(coverageLabels[status] ?? '待预审', status === 'missing' || status === 'partial' ? 'warning' : '');
 
@@ -55,21 +55,22 @@ export function coverageView(project, state) {
     const cases = groups.get(i.req_id), gaps = reviewGaps.filter(g => g.req_id === i.req_id);
     const mapping = review?.mappings?.find(m => m.req_id === i.req_id);
     const types = [...new Set(cases.map(c => content(c).scenario_type).filter(Boolean))];
-    const acceptanceCriteria = i.acceptance_criteria ?? [];
-    const itemGaps = gaps.filter(g => !g.missing_criteria?.some(criterion => acceptanceCriteria.includes(criterion)));
-    const criteria = acceptanceCriteria.map(criterion => {
+    const criteria = (i.acceptance_criteria ?? []).map(criterion => {
       const match = (mapping?.criteria_results ?? mapping?.criteria ?? []).find(c => c.criterion === criterion);
       const matchingGaps = gaps.filter(g => g.missing_criteria?.includes(criterion));
       const codes = [...new Set([...(match?.case_ids ?? []), ...matchingGaps.flatMap(g => g.case_ids ?? [])])];
       const status = match?.status ?? (matchingGaps.length ? (codes.length ? 'partial' : 'missing') : undefined);
-      const summaries = [...new Set([match?.summary, ...matchingGaps.map(g => g.summary)].filter(Boolean))];
-      return `<li>${esc(criterion)} ${coverageBadge(status)} ${codes.map(code => pill(code)).join(' ')}
-        ${summaries.map(summary => `<small>${esc(summary)}</small>`).join('')}</li>`;
+      const summary = match?.summary;
+      const detail = summary && !matchingGaps.some(g => g.summary === summary) ? `<small>${esc(summary)}</small>` : '';
+      return {status, html:`<li>${esc(criterion)} ${coverageBadge(status)} ${codes.map(code => pill(code)).join(' ')} ${detail}</li>`};
     });
+    const open = criteria.some(c => c.status === 'missing' || c.status === 'partial');
+    const covered = criteria.every(c => c.status === 'covered');
     return `<article class="prd-item"><header><h3>${esc(i.req_id)} · ${esc(i.title || i.text)}</h3>${pill(cases.length + ' 条用例', cases.length ? '' : 'warning')}
-      ${types.map(t => pill(t)).join(' ')} ${coverageBadge(mapping?.status)}</header>
-      ${criteria.length ? `<h4>验收条件</h4><ul>${criteria.join('')}</ul>` : ''}
-      ${itemGaps.length ? gapList(itemGaps) : ''}
+      ${types.map(t => pill(t)).join(' ')} ${coverageBadge(mapping?.status)} ${gaps.length ? pill(gaps.length + ' 项预审缺口', 'warning') : ''}</header>
+      ${gaps.length ? gapList(gaps) : ''}
+      ${criteria.length ? `<details class="prd-criteria"${open ? ' open' : ''}><summary>验收条件明细（${criteria.length} 条${covered ? ' · 全部已覆盖' : ''}）</summary>
+        <ul>${criteria.map(c => c.html).join('')}</ul></details>` : ''}
       <ul>${cases.map(c => caseRow(c)).join('')}</ul><button class="button small" data-cg="addition" data-value="${esc(i.req_id)}" ${cleanGaps && gaps.length ? 'data-gap-source="design_review"' : ''}>${cleanGaps && gaps.length ? '补全此条目预审缺口' : '为此条目生成用例'}</button></article>`;
   });
   const remainingGaps = reviewGaps.filter(g => !groups.has(g.req_id));

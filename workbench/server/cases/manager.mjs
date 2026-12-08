@@ -67,6 +67,20 @@ function cleanEditableContent(input) {
 }
 function currentContent(item) { return item.versions.find((version) => version.version === item.current_version)?.content; }
 
+function applyAssistantRevision(project, caseId, {content, rationale, root_source_update, expected_version}) {
+  const item = project.cases.find(c => c.case_id === caseId);
+  if (!item) throw Error('CASE_NOT_FOUND');
+  if (expected_version != null && item.current_version !== expected_version) throw Error('CASE_CONTENT_REVIEW_CONFLICT');
+  const business = cleanEditableContent(content);
+  const at = new Date().toISOString(), version = item.current_version + 1;
+  Object.assign(item, {external_id: business.external_id, title: business.title, module: business.module,
+    status: business.status, current_version: version, updated_at: at});
+  Object.assign(item.root_source, root_source_update);
+  item.versions.push({version, content: business, content_sha256: contentHash(business), created_at: at, source: rationale});
+  item.lineage.push({project_id: project.project_id, case_id: caseId, version, change: rationale, at});
+  return item;
+}
+
 function packageCandidates(pkg) {
   if (pkg?.schema !== PACKAGE_SCHEMA || !Array.isArray(pkg.cases)) throw new Error('CASE_PACKAGE_SCHEMA_UNSUPPORTED');
   return pkg.cases.map((item, index) => {
@@ -139,19 +153,10 @@ export class CaseLibraryManager {
     if (!silent) this.notify(projectId, [item.case_id], 'create');
     return item;
   }
-  async reviseCaseFromAssistant(projectId, caseId, {content, rationale, root_source_update, expected_version, silent = false}) {
-    const business = cleanEditableContent(content);
+  async reviseCaseFromAssistant(projectId, caseId, {silent = false, ...revision}) {
     let item;
     await this.store.updateProject(projectId, null, project => {
-      item = project.cases.find(c => c.case_id === caseId);
-      if (!item) throw Error('CASE_NOT_FOUND');
-      if (expected_version != null && item.current_version !== expected_version) throw Error('CASE_CONTENT_REVIEW_CONFLICT');
-      const at = new Date().toISOString(), version = item.current_version + 1;
-      Object.assign(item, {external_id: business.external_id, title: business.title, module: business.module,
-        status: business.status, current_version: version, updated_at: at});
-      Object.assign(item.root_source, root_source_update);
-      item.versions.push({version, content: business, content_sha256: contentHash(business), created_at: at, source: rationale});
-      item.lineage.push({project_id: projectId, case_id: caseId, version, change: rationale, at});
+      item = applyAssistantRevision(project, caseId, revision);
       return project;
     });
     if (!silent) this.notify(projectId, [caseId], 'revise');
@@ -201,7 +206,7 @@ export class CaseLibraryManager {
     return this.store.updateProject(projectId, revision, (project) => ({ ...project, name: requiredText(body.name, 'CASE_PROJECT_NAME_REQUIRED', 120), description: optionalText(body.description ?? '', 'CASE_PROJECT_DESCRIPTION_INVALID') }));
   }
 
-  async transferAssistantCases(projectId, batchId, candidates, {silent = false} = {}) {
+  async transferAssistantCases(projectId, batchId, candidates, {silent = false, revisions = [], validate} = {}) {
     const before = await this.store.getProject(projectId);
     if (!before) throw Error('CASE_PROJECT_NOT_FOUND');
     const existingReceipt = before.imports.find(item => item.preview_id === batchId);
@@ -209,6 +214,8 @@ export class CaseLibraryManager {
 
     const result = { batch_id: batchId, added: 0, imported_case_ids: [], matched_case_ids: [] };
     await this.store.updateProject(projectId, null, project => {
+      validate?.(project);
+      for (const [caseId, revision] of revisions) applyAssistantRevision(project, caseId, revision);
       const bySource = new Map([...project.cases, ...project.deleted_cases ?? []]
         .map(item => [item.root_source?.stable_id, item.case_id]));
       const numbers = new Set(project.cases.map(item => item.external_id));
@@ -228,6 +235,7 @@ export class CaseLibraryManager {
         result.imported_case_ids.push(item.case_id);
       }
       result.added = result.imported_case_ids.length;
+      result.matched_case_ids.push(...revisions.map(([caseId]) => caseId));
       project.imports.push({ preview_id: batchId, source_type: 'case-assistant', confirmed_at: new Date().toISOString(), result });
       return project;
     });

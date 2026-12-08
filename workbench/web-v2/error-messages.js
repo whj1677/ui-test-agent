@@ -108,6 +108,7 @@ const exactMessages = {
   CASE_DESIGN_REVISION_REQUEST_CONFLICT: '这个提交标识已用于不同内容，请关闭弹窗、核对当前版本后重新创建。',
   CASE_DESIGN_REVISION_SOURCE_UNVERIFIED: '原用例的资料来源尚未核验，不能创建修订稿。请先核对原设计与来源。',
   CASE_DESIGN_REVISION_TARGET_STALE: '当前用例版本已变化，请重新打开当前版本再创建修订稿。',
+  CODEGATE_DESIGN_REVIEW_STALE: '设计预审或本地用例已变更，请重新预审并核对缺口，生成新草稿后再转入用例库。',
   CASE_ENVIRONMENT_READ_TIMEOUT: '读取项目环境超时。请确认工作台服务可用后点击“重新连接”；原环境配置没有被本次读取修改。',
   CASE_EVIDENCE_SIZE_LIMIT: '本次用例证据超过存储上限，请缩小复跑范围并核对录像采集设置。',
   CASE_EXCEL_CELL_UNSUPPORTED: '工作簿包含暂不支持的单元格类型，请调整后重新上传。',

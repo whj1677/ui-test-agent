@@ -42,7 +42,7 @@ function resultLabel(view) {
     return `正式结果 ${executed} 条`;
   }
   if (total !== null) {
-    return `用例总数 ${total} 条`;
+    return `${view.scopeLabel} ${total} 条`;
   }
   return view.tone === 'idle' ? '暂无进行中的测试' : '结果计数暂未取得';
 }
@@ -77,7 +77,7 @@ function countMarkup(view) {
     primary = `
       <div class="test-progress-dialog__primary-count">
         <strong>${total}</strong>
-        <span>用例总数</span>
+        <span>${esc(view.scopeLabel)}</span>
       </div>`;
   }
 
@@ -111,8 +111,11 @@ export function renderTestProgress(view) {
   const source = asText(data.source);
   const stage = asText(data.stage);
   const activity = asText(data.activity, '最近动作暂未取得');
+  const total = countOf(data.total);
   const blocked = countOf(data.blocked);
   const detail = stage ? `阶段：${stage} · ${activity}` : activity;
+  const results = total !== null && countOf(data.executed) !== null ? resultLabel(data) : '';
+  const counts = [results, blocked > 0 ? `另有 ${blocked} 条阻塞` : ''].filter(Boolean).join(' · ');
 
   return `
     <button type="button"
@@ -130,8 +133,8 @@ export function renderTestProgress(view) {
         </span>
       </span>
       <span class="test-progress-bar__count">
-        <strong>${esc(resultLabel(data))}</strong>
-        ${blocked !== null && blocked > 0 ? `<span>另有 ${blocked} 条阻塞</span>` : ''}
+        <strong>${esc(total === null ? resultLabel(data) : `${data.scopeLabel} ${total} 条`)}</strong>
+        ${counts ? `<span>${esc(counts)}</span>` : ''}
       </span>
       <span class="test-progress-bar__action">
         查看测试进度 <span aria-hidden="true">→</span>

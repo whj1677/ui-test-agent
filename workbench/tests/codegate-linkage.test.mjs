@@ -755,6 +755,9 @@ test('全部条目已关联时，按预审原地补强 UI-001 并仅新增 UI-00
   await assistant.completion;
   const turn = (await assistant.get(f.id,chat.id)).turns[0];
   assert.equal(turn.status,'COMPLETED');
+  assert.deepEqual(turn.codegate.design_review_snapshot, {
+    fingerprint:'abc', local_cases_digest:state.design_review.local_cases_digest
+  });
   assert.deepEqual(context.target_req_ids,['R1']);
   assert.deepEqual(context.existing_cases.map(c => c.external_id),['UI-001']);
   assert.deepEqual(context.weak_cases[0].content,versionOf(weak).content);
@@ -782,6 +785,56 @@ test('全部条目已关联时，按预审原地补强 UI-001 并仅新增 UI-00
   assert.deepEqual(linkage.cases[added.case_id].prd_refs,['R1']);
   assert.equal(versionOf(added).content.scenario_type,'边界值');
   assert.equal(linkage.design_review_local_dirty,true);
+});
+
+test('同一 PRD 下预审指纹或本地用例摘要变化时拒绝旧草稿入库', async t => {
+  const f = await fixture(t);
+  const {binding} = await f.bind();
+  f.remote.seed('teammate-key');
+  await f.sync.pullCases(f.id);
+  await f.sync.update(f.id, 'auto-sync', {enabled:false});
+  const [teammate] = (await f.store.getProject(f.id)).cases;
+  const review = {review_id:1, prd_id:binding.synced_prd_id, fingerprint:'first-review', state:'pending_review', stale:false,
+    gaps:[{req_id:'REQ-B',kind:'missing_coverage',summary:'补详情用例'}]};
+  f.remote.review = review;
+  await f.sync.triggerDesignReview(f.id);
+  const input = {mode:'prd_gap_addition', source_id:binding.synced_source_id, gap_source:'design_review'};
+  const context = await f.sync.assistantContext(f.id, input);
+  const draft = {content:content('TC-NEW'), root_source:{type:'case-assistant',stable_id:'draft-new'}};
+  const stale = {status:409, message:'CODEGATE_DESIGN_REVIEW_STALE', detail:/重新预审并核对缺口/};
+  const transfer = snapshot => f.sync.transfer(f.id, snapshot, 'batch-stale', [draft]);
+  const edit = title => f.cases.reviseCaseFromAssistant(f.id, teammate.case_id, {content:{...content(),title},silent:true});
+  const assertUnchanged = async () => {
+    const before = await f.store.getProject(f.id), linkage = await f.sync.read(f.id);
+    await assert.rejects(transfer(context), stale);
+    assert.deepEqual(await f.store.getProject(f.id), before);
+    assert.deepEqual(await f.sync.read(f.id), linkage);
+  };
+
+  // A remote re-review can happen before the local pre-review cache is refreshed.
+  f.remote.review = {...review,review_id:2,fingerprint:'remote-rerun'};
+  await assertUnchanged();
+  f.remote.review = review;
+  await edit('同事补充查询断言');
+  await assertUnchanged();
+
+  f.remote.review = {...review,review_id:3,fingerprint:'after-edit'};
+  const fresh = await f.sync.triggerDesignReview(f.id);
+  assert.equal(fresh.prd_id, review.prd_id);
+  assert.notEqual(fresh.local_cases_digest, context.design_review_snapshot.local_cases_digest);
+  await assertUnchanged();
+
+  const freshContext = await f.sync.assistantContext(f.id, input);
+  const readReview = f.client.designReview.bind(f.client);
+  let editedProject;
+  t.mock.method(f.client, 'designReview', async requirementId => {
+    const latest = await readReview(requirementId);
+    await edit('入库提交前同事再次修改');
+    editedProject = await f.store.getProject(f.id);
+    return latest;
+  });
+  await assert.rejects(transfer(freshContext), stale);
+  assert.deepEqual(await f.store.getProject(f.id), editedProject);
 });
 
 test('预审摘要只采纳有效用例、正文哈希和已排序 PRD 引用', () => {
@@ -833,7 +886,7 @@ test('覆盖视图显示条目和全局预审缺口，已匹配验收条件的�
   const itemGaps = [
     {kind:'weak_assertion', case_ids:['TC-01'], summary:'缺少结果断言', label:'断言薄弱'},
     {kind:'partial_coverage', case_ids:['TC-02'], summary:'缺少边界分支', label:'覆盖不全'},
-    {kind:'evidence_check', case_ids:['TC-03','TC-04'], summary:'核对响应契约', label:'契约核对'},
+    {kind:'evidence_check', case_ids:['TC-03','TC-04'], summary:'核对响应契约', label:'缺少步骤实证'},
   ];
   const state = {
     binding:{synced_prd_version:2,synced_items:[{req_id:'R1',title:'查询',acceptance_criteria:[criterion]}]},
@@ -857,10 +910,13 @@ test('覆盖视图显示条目和全局预审缺口，已匹配验收条件的�
     for (const id of case_ids) assert.ok(row.includes(`<span class="badge">${id}</span>`));
   }
   assert.match(gaps,/补充旧条件检查/);
-  assert.doesNotMatch(gaps,/补充结果检查/);
+  assert.match(gaps,/补充结果检查/);
   assert.equal(view.match(/补充结果检查/g)?.length,1);
-  assert.match(view,/class="prd-item"><h3>未归入上述条目的预审缺口<\/h3>[\s\S]*?PRD-GLOBAL[\s\S]*?覆盖缺口[\s\S]*?补充全局检查[\s\S]*?R99[\s\S]*?补充其他条目检查/);
-  assert.match(view,/<span class="badge warning">待复核<\/span>/);
+  assert.match(item,/5 项预审缺口<\/span><\/header>\s*<ul class="prd-gaps">[\s\S]*?<details class="prd-criteria"><summary>验收条件明细（1 条 · 全部已覆盖）<\/summary>/);
+  assert.match(view,/class="prd-item"><h3>未归入上述条目的预审缺口<\/h3>[\s\S]*?PRD-GLOBAL[\s\S]*?漏测场景[\s\S]*?补充全局检查[\s\S]*?R99[\s\S]*?补充其他条目检查/);
+  assert.match(view,/<span class="badge warning">待人工复核<\/span>/);
+  state.design_review.mappings[0].criteria_results[0].status = 'partial';
+  assert.match(coverageView(project,state),/<details class="prd-criteria" open><summary>验收条件明细（1 条）<\/summary>/);
   state.design_review.state = 'passed';
   assert.match(coverageView(project,state),/<span class="badge success">预审通过<\/span>/);
 });

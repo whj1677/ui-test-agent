@@ -316,7 +316,14 @@ input:focus, select:focus, textarea:focus, .manual-check-dialog :is(input, texta
 .prd-item:hover { transform: translateY(-2px); box-shadow: var(--sh-lift); }
 .prd-item li { border-bottom: 1px solid var(--hairline); padding: 8px 0; }
 .prd-item li:last-child { border-bottom: 0; }
-.prd-item .prd-gaps { padding: 4px 12px; background: var(--bg); border-radius: var(--r-sheet); }
+.prd-item .prd-gaps {
+  padding: 4px 12px;
+  background: var(--warning-soft);
+  border-inline-start: 2px solid var(--warning);
+  border-radius: var(--r-sheet);
+}
+.prd-criteria { margin-block: 12px; }
+.prd-criteria summary { cursor: pointer; color: var(--accent-link); }
 .test-progress-bar, .test-progress-dialog {
   --test-progress-accent: var(--text-2);
   --test-progress-soft: var(--soft);
@@ -353,6 +360,16 @@ input:focus, select:focus, textarea:focus, .manual-check-dialog :is(input, texta
 .report-saved :is(a, .button, .cg-local) { display: inline-flex; vertical-align: middle; white-space: nowrap; gap: 6px; }
 .report-saved td:last-child > * + * { margin-inline-start: 6px; }
 .report-saved .cg-local { max-width: 18em; white-space: normal; }
+#report-saved-list .cg-upload-inline {
+  background: var(--accent-soft);
+  border-color: rgba(0, 113, 227, 0.22);
+  color: var(--accent-link);
+  box-shadow: none;
+}
+#report-saved-list .cg-upload-inline:hover:not(:disabled) {
+  background: rgba(0, 113, 227, 0.14);
+  border-color: rgba(0, 113, 227, 0.40);
+}
 #report-upload-reason:not(:empty) { display: block; margin: 6px 0; color: var(--muted); }
 .report-frame-shell { padding: 8px; border: 1px solid var(--hairline); border-radius: var(--r-panel); background: var(--surface); box-shadow: var(--sh-panel); }
 iframe.report-preview { display: block; border: 0; border-radius: var(--r-thumb); background: var(--surface); }
@@ -422,6 +439,7 @@ pre, .ca-message pre, [data-ca-results] pre, .native-transcript-body pre, .nativ
 #dsh-settings fieldset legend { padding: 0 6px; }
 #dsh-settings fieldset label { display: block; }
 #dsh-settings fieldset label + label { margin-top: 8px; }
+#dsh-settings fieldset label small { display: block; margin-inline-start: 1.5rem; color: var(--muted); }
 #dsh-settings input { width: auto; }
 @starting-style {
   .cg-menu { opacity: 0; transform: translateY(-6px) scale(.97); }

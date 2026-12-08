@@ -57,6 +57,7 @@ export function testProgressView(row, incomplete=false) {
     tone==='blocked'&&blocked?`有 ${blocked} 条用例缺少执行条件，可在测试记录中查看逐条原因。`:row.error?'任务已结束，可到测试记录查看原因。':'';
   const waiting=row.manual_checks?.some(check=>check.status==='WAITING');
   return {manualTask:waiting?{project_id:row.project_id,id:id(row),manual_checks:row.manual_checks}:null,tone:waiting?'blocked':tone,headline:waiting?'等待人工确认':!running && !registered ? '当前未在测试 · '+headline : headline,source,stage,activity,currentCase:running&&current?[current.external_id||current.case_id,current.title||current.content?.title].filter(Boolean).join(' · '):'',
+    scopeLabel: (running ? '本次' : '上次') + (registered ? '登记' : '测试'),
     total,executed:verifiedCounts?executed:null,passed:verifiedCounts?passed:null,failed:verifiedCounts?failed:null,blocked:rows?blocked:null,
     started:date(row.started_at||row.created_at),ended:date(row.finished_at),updated:date(row.finished_at||event?.at||row.updated_at),
     notes:incomplete?'另一路测试状态暂未取得。':!running&&row.results_unverified?'历史结果尚未核验，请打开测试记录查看正式计数。':diagnostic?'本批执行诊断，结果计数只统计正式测试。':row.batch_progress?.total>1?`正在查看第 ${row.batch_progress.current} / ${row.batch_progress.total} 批。`:''};

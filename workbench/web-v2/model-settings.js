@@ -7,8 +7,10 @@ export async function renderModelSettings({showPage,isCurrent}) {
   showPage(`<div class="page-heading"><div><h1>模型与执行设置</h1></div></div><section class="panel"><div class="panel-body"><h2>DeepSeek</h2><p id="model-key-state">${state.enabled?'模型已启用。':state.configured?'密钥已保存，模型尚未启用。':'尚未配置模型。'}</p><form id="model-key-form" autocomplete="off"><label class="field">API Key<input id="model-key" type="password" autocomplete="new-password" maxlength="4096" required spellcheck="false"></label><label id="model-key-replace-label" ${state.configured?'':'hidden'}><input id="model-key-replace" type="checkbox" ${state.configured?'required':''}>替换当前已保存的密钥</label><p>密钥加密保存在本机，不会回显。${supported?'保存并启用会安全重启工作台；仅在你发起生成任务时调用模型并产生费用。':'保存后重新启动工作台以加载密钥。此启动方式暂不支持网页切换模型模式。'}</p><div id="model-key-message" role="status" aria-live="polite"></div><button class="button primary" type="submit">${supported?'保存并启用模型':'保存密钥'}</button><button id="model-key-activate" class="button" type="button" ${state.configured&&supported?'':'hidden'}>${state.enabled?'重新加载已保存密钥':'启用已保存密钥'}</button></form></div></section>
     <section class="panel"><form id="dsh-settings" class="panel-body"><h2>前端测试执行权限（DSH）</h2>
       <fieldset><legend>执行模式</legend>
-        <label><input type="radio" name="permission_mode" value="danger-full-access" ${dsh.permission_mode==='danger-full-access'?'checked':''}> 完全权限（推荐，默认）</label>
-        <label><input type="radio" name="permission_mode" value="workspace-write" ${dsh.permission_mode==='workspace-write'?'checked':''}> 受限模式（工作区内修改，操作前询问）</label>
+        <label><input type="radio" name="permission_mode" value="danger-full-access" ${dsh.permission_mode==='danger-full-access'?'checked':''}> 完全权限（推荐，默认）
+          <small>允许自动读写本机文件、操作浏览器和运行测试脚本，执行时无需逐项确认。</small></label>
+        <label><input type="radio" name="permission_mode" value="workspace-write" ${dsh.permission_mode==='workspace-write'?'checked':''}> 受限模式（工作区内修改，操作前询问）
+          <small>只允许直接修改工作区内的文件，高影响操作需先确认。</small></label>
       </fieldset><p id="dsh-state" role="status"></p><button class="button primary">保存权限设置</button>
     </form></section>`);
   const form=document.querySelector('#model-key-form'),input=document.querySelector('#model-key'),message=document.querySelector('#model-key-message'),button=form.querySelector('button'),activate=document.querySelector('#model-key-activate'),replace=document.querySelector('#model-key-replace');
