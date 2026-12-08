@@ -27,6 +27,8 @@ export async function codegateRoute({request, response, url, sync, sendJson, rea
     } else {
       if (!await sync.store.getProject(id)) throw Error('CASE_PROJECT_NOT_FOUND');
       switch (method + ' ' + action) {
+        case 'GET design-review': value = await sync.getDesignReview(id); break;
+        case 'POST design-review': value = await sync.triggerDesignReview(id, input); break;
         case 'GET state': value = await sync.status(id); break;
         case 'POST pull-prd': value = await sync.pullPrd(id, input); break;
         case 'POST pull-cases': value = await sync.pullCases(id); break;

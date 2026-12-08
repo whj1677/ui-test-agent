@@ -329,3 +329,28 @@ test('image observations refer only to registered standalone or embedded images'
   raw.image_observations[1].image_id = 'image-999';
   assert.throws(() => checkAssistantOutput(raw, conversation), /CASE_ASSISTANT_IMAGE_SOURCE_INVALID/);
 });
+
+test('可选设计字段位于 M/N，14 列与旧版 12 列均可无警告导入', async t => {
+  const {manager, project, upload} = await importer(t);
+  const source = {...candidate(), scenario_type:'权限', priority:'P0', target_case_id:'case-123'};
+  const checked = checkAssistantOutput(response(source), context());
+  assert.equal(checked.cases[0].target_case_id,'case-123');
+  for (const key of ['scenario_type','priority']) {
+    assert.equal(checkAssistantOutput(response({...source,[key]:'其他'}), context()).checks.ready_count,0);
+    assert.equal(Object.hasOwn(checkAssistantOutput(response({...source,[key]:''}), context()).cases[0],key),false);
+  }
+  const bytes = await exportAssistantWorkbook({conversation:context(),turn:checked,caseType:'UI'});
+  const book = new ExcelJS.Workbook(); await book.xlsx.load(bytes);
+  const sheet = book.worksheets[0];
+  assert.deepEqual(['H1','K1','L1','M1','N1','M2','N2'].map(cell => sheet.getCell(cell).value),
+    ['内容状态','待补充问题','执行状态','场景类型','优先级','权限','P0']);
+  for (const legacy of [false,true]) {
+    if (legacy) sheet.spliceColumns(13,2);
+    const file = await upload(legacy ? Buffer.from(await book.xlsx.writeBuffer()) : bytes);
+    assert.deepEqual(file.workbook.sheets[0].mapping_issues,[]);
+    const {items:[row]} = await manager.preview(project.project_id,{upload_id:file.upload_id,sheet_name:sheet.name});
+    assert.deepEqual(row.issues,[]);
+    assert.equal(row.content.scenario_type,legacy ? undefined : '权限');
+    assert.equal(row.content.priority,legacy ? undefined : 'P0');
+  }
+});

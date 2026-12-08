@@ -1,3 +1,4 @@
+import {scenarioTypes, priorities} from '../cases/case-dimensions.mjs';
 import ExcelJS from 'exceljs';
 import { sourceTextSupport } from './source-support.mjs';
 
@@ -90,6 +91,12 @@ export function checkAssistantOutput(raw, { sources = [], messages = [] } = {}) 
     const entry = { case_id: readText(value.case_id, 'case_id', 200) || id, case_type: readText(value.case_type, 'case_type', 30), external_id: readText(value.external_id, 'external_id', 200), title: readText(value.title, 'title', 500),
       module: readText(value.module, 'module', 500), preconditions: readText(value.preconditions, 'preconditions'), test_data: readText(value.test_data, 'test_data'),
       steps: [], pending_questions: readArray(value.pending_questions, 'pending_questions', 40).map(item => readText(item, 'pending_questions', 1500)).filter(Boolean), status: 'PENDING_CONFIRMATION' };
+    for (const [key, choices] of [['scenario_type', scenarioTypes], ['priority', priorities], ['target_case_id', null]]) {
+      const field = readText(value[key], key, 200);
+      if (!field) continue;
+      entry[key] = field;
+      if (choices && !choices.includes(field)) add('CASE_METADATA_INVALID', `${key} 须为 ${choices.join('、')}。`);
+    }
     for (const field of ['case_id', 'case_type', 'external_id', 'title', 'module', 'preconditions', 'test_data', 'pending_questions'])
       if (JSON.stringify(entry[field]).includes('\uFFFD')) issues.push({ ...issue('CASE_TEXT_ENCODING_INVALID', '用例文字含乱码字符，请根据原资料重新表述。', id), field });
     if (!['UI', 'BACKEND'].includes(entry.case_type)) add('CASE_TYPE_REQUIRED', '请明确是前端 UI 还是后端用例。');
@@ -170,7 +177,7 @@ export function checkAssistantOutput(raw, { sources = [], messages = [] } = {}) 
   return result;
 }
 
-const HEADERS = ['用例编号', '用例标题', '模块', '前置条件', '测试数据', '测试步骤', '预期结果', '内容状态', '用例层级', '来源依据', '待补充问题', '执行状态'];
+const HEADERS = ['用例编号', '用例标题', '模块', '前置条件', '测试数据', '测试步骤', '预期结果', '内容状态', '用例层级', '来源依据', '待补充问题', '执行状态', '场景类型', '优先级'];
 function styleSheet(sheet, widths) {
   sheet.columns.forEach((column, index) => { column.width = widths[index] ?? 30; });
   sheet.views = [{ state: 'frozen', ySplit: 1 }];
@@ -194,11 +201,11 @@ export async function exportAssistantWorkbook({ conversation, turn, caseType }) 
     const refs = entry.steps.map(step => ({ step: step.order, source_refs: step.source_refs }));
     const row = sheet.addRow([entry.external_id, entry.title, entry.module, entry.preconditions, entry.test_data,
       entry.steps.map(step => step.action).join('\n'), entry.steps.map(step => step.expected).join('\n'),
-      '待确认', caseType, JSON.stringify(refs), questionText(entry), '未执行']);
+      '待确认', caseType, JSON.stringify(refs), questionText(entry), '未执行', entry.scenario_type, entry.priority]);
     row.getCell(1).numFmt = '@';
   }
-  styleSheet(sheet, [18, 32, 20, 40, 40, 65, 65, 16, 16, 65, 35, 16]);
-  sheet.autoFilter = { from: 'A1', to: `L${sheet.rowCount}` };
+  styleSheet(sheet, [18, 32, 20, 40, 40, 65, 65, 16, 16, 65, 35, 16, 16, 12]);
+  sheet.autoFilter = { from: 'A1', to: `N${sheet.rowCount}` };
   const notes = workbook.addWorksheet('资料与说明');
   notes.addRow(['项目', '标识', '说明', '依据原文或问题']);
   notes.addRow(['下载范围', caseType, `主表包含 ${selected.length} 条格式合格的草稿；格式受阻 ${pending.length} 条不进入主表。`, '导入时选择第一张「测试用例」工作表；请先核对并补充业务内容。']);

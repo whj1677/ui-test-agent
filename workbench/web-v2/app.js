@@ -20,7 +20,8 @@ import { codegateCaseBadge, openCaseContentReview, pendingReviewItems } from './
 import { batchSummary, renderBatchPage } from './batch-view.js';
 import { loadNativeConsole, nativeConsoleModel, nativeScriptAvailability, nativeScriptsHtml, nativeRecordsHtml, bindNativeConsole } from './native-console-view.js';
 import { executionNotesHtml, mountExecutionNotes } from './execution-notes.js';
-import { caseReturnContext, renderCaseContent, loadCaseExecutionContext } from './case-content-view.js';
+import {coverageView, caseViewSwitch} from './prd-coverage-view.js';
+import { designBadges, designFields, caseReturnContext, renderCaseContent, loadCaseExecutionContext } from './case-content-view.js';
 import { openCaseLifecycle, renderDeletedCases } from './case-lifecycle.js';
 
 // Page reads belong to the navigation that started them. Mutation requests keep
@@ -135,7 +136,7 @@ const errorLabels = {
 };
 const mappingLabels = {
   external_id: '用例编号', title: '标题', case_type: '用例层级', module: '模块', preconditions: '前置条件', test_data: '测试数据',
-  steps: '步骤', expected: '逐步预期', status: '内容状态',
+  steps: '步骤', expected: '逐步预期', status: '内容状态', scenario_type: '场景类型', priority: '优先级',
 };
 const classificationLabels = { NEW: '新增', DUPLICATE: '重复', CONFLICT: '同源内容冲突', PENDING_CLARIFICATION: '导入内容待澄清', UNIMPORTABLE: '无法导入' };
 
@@ -779,6 +780,10 @@ function changeProjectCases(project, ids, {restore = false, listQuery = '', disc
       go(`#/projects/${project.project_id}/cases${query.size ? '?'+query : ''}`,true);
     }}); } catch(error) { toast(messageFor(error),'error'); }
 }
+document.addEventListener('codegate-coverage', ({detail}) => {
+  const panel = document.querySelector('.prd-coverage .panel-body');
+  if (panel && state.project?.project_id === detail.id) panel.innerHTML = coverageView(state.project, detail.state);
+});
 async function renderCases(project) {
   const changeLifecycle = (ids, restore = false) => changeProjectCases(project, ids, {restore, listQuery:route().query});
   if (route().query.get('deleted') === '1') {
@@ -789,6 +794,12 @@ async function renderCases(project) {
   const q=route().query;state.query=q.get('q')||'';state.module=q.get('module')||'';state.status=q.get('status')||'';state.caseType=['UI','BACKEND','UNCLASSIFIED'].includes(q.get('type'))?q.get('type'):'';state.page=Math.max(1,Number(q.get('page'))||1);
   const focused=document.activeElement?.id,caret=document.activeElement?.selectionStart;
   setBreadcrumb([{ label:'项目', href:'#/projects' }, { label:project.name, href:`#/projects/${encodeURIComponent(project.project_id)}` }, { label:'工作台', href:`#/projects/${encodeURIComponent(project.project_id)}` }, { label:'用例' }]);
+  const switcher = caseViewSwitch(project.project_id, q);
+  if (q.get('view') === 'prd') {
+    const linkage = await api(`/api/case-library/projects/${encodeURIComponent(project.project_id)}/codegate/state`);
+    return showPage(`<div class="page-heading"><h1>${esc(project.name)}</h1></div>${workspaceViewsHtml(project,'cases',[...selection(project.project_id)])}
+      <section class="panel prd-coverage"><div class="panel-header"><h2>项目用例</h2>${switcher}</div><div class="panel-body">${coverageView(project, linkage)}</div></section>`);
+  }
   const transfer = project.imports?.find(item => item.source_type === 'case-assistant' && item.preview_id === q.get('assistant_import'));
   const transferredIds = transfer ? new Set(transfer.result.added ? transfer.result.imported_case_ids : transfer.result.matched_case_ids) : null;
   const filtered = filteredCases(project).filter(item => !transferredIds || transferredIds.has(item.case_id));
@@ -802,7 +813,7 @@ async function renderCases(project) {
   const rows = pageItems.map((item) => {
     const content = currentContent(item); const checked = selected.has(item.case_id) ? 'checked' : '';
     return `<tr data-case-id="${esc(item.case_id)}"><td><input class="checkbox case-check" type="checkbox" aria-label="选择 ${esc(item.external_id)}" ${checked}></td>
-      <td><button class="case-link" data-open-case="${esc(item.case_id)}"><strong>${esc(item.external_id)}</strong><span>${esc(item.title)}</span><small>${esc(item.module || '未分模块')}</small></button>${codegateCaseBadge(item.case_id)}</td><td>${esc(storedCaseType(item)==='UNCLASSIFIED'?'未分类':storedCaseType(item)==='BACKEND'?'后端':'前端')}</td>
+      <td><button class="case-link" data-open-case="${esc(item.case_id)}"><strong>${esc(item.external_id)}</strong><span>${esc(item.title)}</span><small>${esc(item.module || '未分模块')}</small></button>${designBadges(content)}${codegateCaseBadge(item.case_id)}</td><td>${esc(storedCaseType(item)==='UNCLASSIFIED'?'未分类':storedCaseType(item)==='BACKEND'?'后端':'前端')}</td>
       <td><span class="badge ${content?.status === 'CONFIRMED' ? 'success' : 'warning'}">${content?.status === 'CONFIRMED' ? '内容已确认' : '内容待确认'}</span></td>
       <td><a data-nav href="#/projects/${project.project_id}/cases/${item.case_id}?version=${item.current_version}&tab=content">查看用例</a> <button class="button small" data-delete-case="${esc(item.case_id)}" aria-label="删除用例 ${esc(item.external_id)}">删除</button></td></tr>`;
   }).join('');
@@ -810,7 +821,7 @@ async function renderCases(project) {
     ${workspaceViewsHtml(project,'cases',[...selected])}<p class="muted">用例页管理测试步骤、预期与正文确认；切换“脚本与运行”可批量生成和执行。</p>
     ${transfer ? `<div class="notice" role="status">${transfer.result.added ? `本次新增 ${transfer.result.added} 条用例` : '以下为已转入的用例'}。<a data-nav href="#/projects/${encodeURIComponent(project.project_id)}/cases?selected=">查看全部用例</a></div>` : ''}
     <p class="case-library-summary">共 ${project.cases.length} 条 · 内容已确认 ${confirmed} 条 · 待核对 ${project.cases.length-confirmed} 条</p>
-    <section class="panel"><div class="panel-header"><h2>项目用例</h2><span class="muted">每页10条，选择跨页保留</span></div><div class="panel-body">
+    <section class="panel"><div class="panel-header"><h2>项目用例</h2>${switcher}<span class="muted">每页10条，选择跨页保留</span></div><div class="panel-body">
       <div class="table-toolbar"><div class="filters"><label class="search"><span class="sr-only">搜索用例</span><input id="case-search" value="${esc(state.query)}" placeholder="按编号或标题搜索"></label>
         <select id="module-filter" aria-label="模块筛选"><option value="">全部模块</option>${modules.map((value) => `<option ${value === state.module ? 'selected' : ''}>${esc(value)}</option>`).join('')}</select>
         <select id="status-filter" aria-label="内容状态筛选"><option value="">全部内容状态</option><option value="CONFIRMED" ${state.status === 'CONFIRMED' ? 'selected' : ''}>内容已确认</option><option value="PENDING_CONFIRMATION" ${state.status === 'PENDING_CONFIRMATION' ? 'selected' : ''}>内容待确认</option></select><select id="type-filter" aria-label="用例类型筛选"><option value="">全部类型</option><option value="UI" ${state.caseType==='UI'?'selected':''}>前端 UI</option><option value="BACKEND" ${state.caseType==='BACKEND'?'selected':''}>后端</option><option value="UNCLASSIFIED" ${state.caseType==='UNCLASSIFIED'?'selected':''}>未分类用例</option></select></div>
@@ -1406,7 +1417,7 @@ function renderCaseEditor(project, item) {
       <button type="button" class="button small" data-remove-step="${index}" aria-label="删除第 ${index + 1} 步">删除此步</button>
     </div></div>`).join('');
   showPage(`<div class="page-heading"><div><p class="eyebrow">EDIT CURRENT VERSION</p><h1>编辑 ${esc(item.external_id)} · v${item.current_version}</h1><p>保存会形成新版本；历史版本和已有任务快照不改写。</p></div></div>
-    <section class="panel"><div class="panel-body"><form id="case-edit-form"><div class="form-grid"><label class="field"><span>用例编号</span><input name="external_id" value="${esc(content.external_id)}" required></label><label class="field"><span>标题</span><input name="title" value="${esc(content.title)}" required></label><label class="field"><span>模块</span><input name="module" value="${esc(content.module)}"></label><label class="field"><span>用例类型</span><select name="case_type">${!content.case_type?'<option value="" selected disabled>未分类（请选择）</option>':''}<option value="UI" ${content.case_type === 'UI' ? 'selected' : ''}>前端 UI</option><option value="BACKEND" ${content.case_type === 'BACKEND' ? 'selected' : ''}>后端</option></select></label><label class="field"><span>内容状态</span><select name="status"><option value="CONFIRMED" ${content.status === 'CONFIRMED' ? 'selected' : ''}>内容已确认</option><option value="PENDING_CONFIRMATION" ${content.status !== 'CONFIRMED' ? 'selected' : ''}>内容待确认</option></select></label><label class="field wide"><span>前置条件</span><textarea name="preconditions" rows="3">${esc(content.preconditions)}</textarea></label><label class="field wide"><span>测试数据</span><textarea name="test_data" rows="4">${esc(content.test_data)}</textarea></label></div>
+    <section class="panel"><div class="panel-body"><form id="case-edit-form"><div class="form-grid"><label class="field"><span>用例编号</span><input name="external_id" value="${esc(content.external_id)}" required></label><label class="field"><span>标题</span><input name="title" value="${esc(content.title)}" required></label><label class="field"><span>模块</span><input name="module" value="${esc(content.module)}"></label><label class="field"><span>用例类型</span><select name="case_type">${!content.case_type?'<option value="" selected disabled>未分类（请选择）</option>':''}<option value="UI" ${content.case_type === 'UI' ? 'selected' : ''}>前端 UI</option><option value="BACKEND" ${content.case_type === 'BACKEND' ? 'selected' : ''}>后端</option></select></label>${designFields(content)}<label class="field"><span>内容状态</span><select name="status"><option value="CONFIRMED" ${content.status === 'CONFIRMED' ? 'selected' : ''}>内容已确认</option><option value="PENDING_CONFIRMATION" ${content.status !== 'CONFIRMED' ? 'selected' : ''}>内容待确认</option></select></label><label class="field wide"><span>前置条件</span><textarea name="preconditions" rows="3">${esc(content.preconditions)}</textarea></label><label class="field wide"><span>测试数据</span><textarea name="test_data" rows="4">${esc(content.test_data)}</textarea></label></div>
       <div class="panel-header inline-section-heading"><div><h2>步骤与对应预期</h2><small class="muted">拖动序号下方的手柄到目标步骤，可一起移动动作和预期。</small></div><button class="button small" type="button" id="add-step">新增步骤</button></div><div id="edit-steps" class="edit-steps">${stepRows}</div>
       <div id="edit-message" class="notice spaced-notice">若项目内容已在其他位置更新，本次保存会被阻止，当前草稿仍保留。请先复制草稿，再重新读取项目并核对最新内容。</div><div class="sticky-actions"><button type="button" class="button danger" id="delete-current-case">删除用例</button><button class="button" type="button" id="cancel-edit">取消</button><button class="button primary" type="submit">保存为新版本</button></div></form></div></section>`);
   const form = document.querySelector('#case-edit-form'); const mark = () => { edit.dirty = true; }; form.addEventListener('input', mark);
@@ -1487,7 +1498,7 @@ function renderCaseEditor(project, item) {
   document.querySelector('#delete-current-case')?.addEventListener('click', () => changeProjectCases(project, [item.case_id], {discardDraft:edit.dirty}));
   form.addEventListener('submit', async (event) => { event.preventDefault(); syncEditForm(); const firstInvalid = edit.content.steps.findIndex((step) => !step.action.trim()); if (!edit.content.steps.length || firstInvalid >= 0) return setEditMessage(firstInvalid >= 0 ? `第 ${firstInvalid + 1} 步缺少动作，不能保存。` : '至少需要一个步骤。', true); const button = form.querySelector('[type=submit]'); button.disabled = true; try { const updated = await mutate(`/api/case-library/projects/${encodeURIComponent(project.project_id)}/cases/${encodeURIComponent(item.case_id)}`, jsonOptions({ revision:edit.projectRevision, content:edit.content }, 'PATCH')); edit.dirty = false; state.project = updated; state.caseVersion = item.current_version + 1; toast('已形成新的用例版本。'); const next=new URLSearchParams(detailQuery);next.set('version',state.caseVersion);for(const key of ['run_id','native_run','batch_id','script_task','candidate'])next.delete(key);go(`${detailBase}?${next}`, true); } catch (error) { setEditMessage(error?.status === 409 ? '项目内容已在其他位置更新，当前草稿仍保留在本页。请先复制草稿，再重新读取项目并核对最新内容后保存。' : messageFor(error), true); button.disabled = false; } });
 }
-function syncEditForm() { const edit = state.editing; const form = document.querySelector('#case-edit-form'); if (!edit || !form) return; const data = new FormData(form); for (const key of ['external_id','title','module','status','preconditions','test_data']) edit.content[key] = String(data.get(key) || ''); const caseType = data.get('case_type'); if (caseType) edit.content.case_type = String(caseType); edit.content.steps = [...document.querySelectorAll('.edit-step')].map((row,index) => ({ ...edit.content.steps[index], order:index + 1, action:row.querySelector('[data-action]').value, expected:row.querySelector('[data-expected]').value, verification_mode:row.querySelector('[data-verification-mode]').value, manual_expected:row.querySelector('[data-manual-expected]').value })); }
+function syncEditForm() { const edit = state.editing; const form = document.querySelector('#case-edit-form'); if (!edit || !form) return; const data = new FormData(form); for (const key of ['external_id','title','module','status','preconditions','test_data','scenario_type','priority']) edit.content[key] = String(data.get(key) || ''); const caseType = data.get('case_type'); if (caseType) edit.content.case_type = String(caseType); edit.content.steps = [...document.querySelectorAll('.edit-step')].map((row,index) => ({ ...edit.content.steps[index], order:index + 1, action:row.querySelector('[data-action]').value, expected:row.querySelector('[data-expected]').value, verification_mode:row.querySelector('[data-verification-mode]').value, manual_expected:row.querySelector('[data-manual-expected]').value })); }
 function setEditMessage(text, danger = false) { const node = document.querySelector('#edit-message'); node.textContent = text; node.className = `notice ${danger ? 'danger' : ''}`; }
 
 const BUILD_TERMINAL = new Set(['READY','ENVIRONMENT_BLOCKED','WAITING_HUMAN_REVIEW','WAITING_E2E_TRIALS','CANDIDATE_VALIDATION_FAILED','FAILED','CANCELLED','INTERRUPTED']);

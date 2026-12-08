@@ -1,4 +1,5 @@
 import test from 'node:test';
+import ExcelJS from 'exceljs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -7,7 +8,7 @@ import http from 'node:http';
 import {spawnSync} from 'node:child_process';
 import {randomUUID,createHash} from 'node:crypto';
 import {CodeGateClient} from '../server/codegate-client.mjs';
-import {CodeGateSync} from '../server/codegate-sync.mjs';
+import {CodeGateSync, localCasesDigest, designReviewDirty} from '../server/codegate-sync.mjs';
 import {codegateRoute} from '../server/codegate-routes.mjs';
 import {CaseLibraryStore} from '../server/cases/store.mjs';
 import {CaseLibraryManager} from '../server/cases/manager.mjs';
@@ -16,6 +17,7 @@ import {WorkspaceStore} from '../server/requirements/workspace-store.mjs';
 import {CaseAssistantStore} from '../server/case-assistant/store.mjs';
 import {RequirementsManager} from '../server/requirements/manager.mjs';
 import {CaseAssistantManager} from '../server/case-assistant/manager.mjs';
+import {coverageView} from '../web-v2/prd-coverage-view.js';
 import {CaseAssistantMcpSession} from '../server/case-assistant/mcp-session.mjs';
 import {WorkbenchStore} from '../server/store.mjs';
 import {ReportSnapshots, structuredReportSnapshot} from '../server/report-snapshots.mjs';
@@ -63,6 +65,10 @@ async function mockGate(t) {
       return send(body.items.map(item => ({requirement_id:item.requirement_id,latest_confirmed_prd:remote.prd,
         changed:item.known_prd_id !== remote.prd.id, prd_diff:remote.prd.diff,
         case_summary:{needs_review:all.filter(c=>c.sync_status==='needs_review').length},uncovered_gaps:[]})));
+    }
+    if (route === '/requirements/2/test-cases/design-review') {
+      if (req.method === 'POST') (remote.reviewStarts ??= []).push(body);
+      return send(remote.review);
     }
     if (route === '/requirements/2/test-cases') return send({cases:all});
     if (route === '/requirements/2/test-cases/sync') {
@@ -673,4 +679,151 @@ test('报告资格覆盖范围、混版、登录、绑定地址、冻结上下�
     assert.match((await check({...snap,...override})).reason,/冻结上下文/);
   f.client.token=null;assert.match((await check(snap)).reason,/尚未关联/);
   f.client.config.base_url='http://localhost:9999';assert.match((await check(snap)).reason,/重新关联需求/);
+});
+
+test('预审代理保留指纹与本地摘要，冲突阻断全量推送和重新预审', async t => {
+  const f = await fixture(t), {binding} = await f.bind();
+  const remote = f.remote.seed('sync-key');
+  await f.sync.pullCases(f.id);
+  await f.sync.update(f.id, 'auto-sync', {enabled:false});
+  const [local] = (await f.store.getProject(f.id)).cases;
+  f.remote.review = {review_id:12, fingerprint:'initial', prd_id:binding.synced_prd_id, state:'passed', stale:false,
+    gaps:[{req_id:'REQ-A', kind:'weak_assertion', case_ids:[local.external_id]}]};
+  const route = f.base + 'design-review';
+  const started = await f.request('POST', route, {force:true});
+  assert.equal(started.status, 200);
+  assert.equal(started.value.local_dirty, false);
+  assert.equal(f.remote.posts.at(-1).mode, 'full');
+  assert.deepEqual(f.remote.reviewStarts, [{force:true}]);
+  const before = (await f.request('GET', route)).value;
+  assert.equal(before.local_cases_digest, started.value.local_cases_digest);
+  await f.cases.reviseCaseFromAssistant(f.id, local.case_id, {content:{...content(), title:'本地改动'}, silent:true});
+  const dirty = (await f.request('GET', route)).value;
+  assert.equal(dirty.local_dirty, true);
+  assert.equal(dirty.local_cases_digest, before.local_cases_digest);
+  const state = (await f.request('GET', f.base + 'state')).value;
+  assert.equal(state.design_review_local_dirty, true);
+  assert.notEqual(localCasesDigest(state, (await f.store.getProject(f.id)).cases), dirty.local_cases_digest);
+  await assert.rejects(f.sync.assistantContext(f.id, {mode:'prd_gap_addition', source_id:binding.synced_source_id, gap_source:'design_review'}),
+    {status:409, message:/同步并重新预审/});
+  f.remote.cases.get(remote.sync_key).server_revision++;
+  assert.equal((await f.request('POST', route, {force:true})).status, 409);
+  assert.equal((await f.request('POST', route, {})).status, 409);
+  assert.equal(f.remote.reviewStarts.length, 1);
+});
+
+test('全部条目已关联时，按预审原地补强 UI-001 并仅新增 UI-002', async t => {
+  const f = await fixture(t);
+  f.remote.prd.items = [{req_id:'R1', title:'设备查询', acceptance_criteria:['显示编号','空结果']}, {req_id:'R2', title:'设备详情'}];
+  const {binding} = await f.bind();
+  f.remote.seed('weak-key', content('UI-001')).prd_item_ids = ['R1','R2'];
+  f.remote.seed('other-key', content('UI-003')).prd_item_ids = ['R2'];
+  await f.sync.pullCases(f.id);
+  await f.sync.update(f.id, 'auto-sync', {enabled:false});
+  const [weak, other] = (await f.store.getProject(f.id)).cases;
+  f.remote.review = {review_id:17, prd_id:binding.synced_prd_id, fingerprint:'abc', state:'pending_review', stale:false,
+    mappings:[{req_id:'R1', status:'partial', criteria_results:[{criterion:'显示编号',status:'covered',case_ids:['UI-001'],summary:'编号与结果行一致'}]}],
+    gaps:[{req_id:'R1',kind:'weak_assertion',summary:'核对编号',missing_criteria:[],case_ids:['weak-key']},
+      {req_id:'R1',kind:'partial_coverage',summary:'未检查空结果',missing_criteria:['空结果'],case_ids:[]}]};
+  await f.sync.triggerDesignReview(f.id);
+  const state = await f.sync.status(f.id);
+  assert.deepEqual(state.missing_req_ids, []);
+  assert.equal(state.design_review_local_dirty, false);
+  const view = coverageView(await f.store.getProject(f.id), state);
+  assert.match(view, /本地有效用例 2/);
+  assert.match(view, /已关联条目 2 · 缺失条目 0/);
+  assert.match(view, /data-gap-source="design_review"/);
+  assert.match(view, /未检查空结果/);
+  assert.match(view, /编号与结果行一致/);
+  let context;
+  const expected = '结果表仅显示 A-01 一行';
+  const client = {available:true, async generate(input) {
+    const session = new CaseAssistantMcpSession(input);
+    context = (await session.invoke('read_context')).codegate_context;
+    const cases = ['UI-001','UI-002'].map((external_id,i) => ({case_id:'draft-'+i, external_id, title:'查询 '+external_id,
+      case_type:'UI', scenario_type:i ? '边界值' : '主流程', priority:'P1', ...(i ? {} : {target_case_id:weak.case_id}),
+      test_data:i ? 'B-00' : 'A-01', steps:[{order:1, action:i ? '搜索 B-00' : '搜索 A-01', expected:i ? '列表显示 0 行' : expected, source_refs:[]}]}));
+    await session.invoke('stage_cases', {cases});
+    await session.invoke('submit_response', {reply:'请核对', questions:[], use_staged_cases:true, image_observations:[]});
+    return session.response;
+  }};
+  const assistant = new CaseAssistantManager({root:path.join(f.root,'assistant'), projectStore:f.store, caseLibrary:f.cases, sourceStore:f.requirements.store, client});
+  assistant.codegate = f.sync;
+  await assistant.init();
+  const chat = await assistant.create(f.id);
+  await assistant.send(f.id, chat.id, {mode:'prd_gap_addition', source_id:binding.synced_source_id, request_id:randomUUID(), gap_source:'design_review'});
+  await assistant.completion;
+  const turn = (await assistant.get(f.id,chat.id)).turns[0];
+  assert.equal(turn.status,'COMPLETED');
+  assert.deepEqual(context.target_req_ids,['R1']);
+  assert.deepEqual(context.existing_cases.map(c => c.external_id),['UI-001']);
+  assert.deepEqual(context.weak_cases[0].content,versionOf(weak).content);
+  assert.equal(context.weak_case_map['UI-001'],weak.case_id);
+  assert.equal(turn.cases[0].target_case_id,weak.case_id);
+  await assistant.saveDraft(f.id, chat.id, turn.id, {revision:0,index:0,content:{...turn.cases[0],priority:'P0'}});
+  const workbook = new ExcelJS.Workbook();
+  await workbook.xlsx.load(await assistant.export(f.id, chat.id, turn.id, 'UI'));
+  assert.deepEqual(['M2','N2','M3','N3'].map(cell => workbook.worksheets[0].getCell(cell).value), ['主流程','P0','边界值','P1']);
+  const transfer = () => assistant.transferDrafts(f.id, chat.id, turn.id, {revision:1,indices:[0,1]});
+  const result = await transfer();
+  assert.equal(result.added,1);
+  assert.deepEqual(result.matched_case_ids,[weak.case_id]);
+  assert.deepEqual(await transfer(),result);
+  const project = await f.store.getProject(f.id), linkage = await f.sync.status(f.id);
+  assert.equal(project.cases.length,3);
+  assert.deepEqual(project.cases.find(c => c.case_id === other.case_id),other);
+  const revised = project.cases.find(c => c.external_id === 'UI-001');
+  assert.equal(revised.case_id,weak.case_id);
+  assert.equal(revised.current_version,weak.current_version+1);
+  assert.equal(versionOf(revised).content.steps[0].expected,expected);
+  assert.equal(versionOf(revised).content.priority,'P0');
+  assert.deepEqual(linkage.cases[weak.case_id].prd_refs,['R1','R2']);
+  const added = project.cases.find(c => c.external_id === 'UI-002');
+  assert.deepEqual(linkage.cases[added.case_id].prd_refs,['R1']);
+  assert.equal(versionOf(added).content.scenario_type,'边界值');
+  assert.equal(linkage.design_review_local_dirty,true);
+});
+
+test('预审摘要只采纳有效用例、正文哈希和已排序 PRD 引用', () => {
+  const c = (id,status='CONFIRMED') => ({case_id:id, status, current_version:1, versions:[{version:1,content_sha256:id}]});
+  const meta = key => ({sync_key:key,last_synced_content_sha256:key,prd_refs:['R2','R1']});
+  const cases = [c('a'),c('b')], state = {binding:{synced_prd_id:11,synced_content_sha256:'prd'},
+    watch:{design_review:{prd_id:11}}, cases:{a:meta('a'),b:meta('b'),c:{...meta('c'),remote_sync_status:'deprecated'}}};
+  const digest = localCasesDigest(state,cases); state.watch.design_review.local_cases_digest = digest;
+  state.cases.a.prd_refs.reverse();
+  assert.equal(localCasesDigest(state,[{...c('gone'),deletion:{}},c('c'),c('old','DEPRECATED'),...cases.toReversed()]),digest);
+  assert.deepEqual(designReviewDirty(state,cases),{local_dirty:false,reason:null});
+  assert.equal(designReviewDirty(state,cases.slice(1)).local_dirty,true);
+  state.cases.a.prd_refs.pop(); assert.equal(designReviewDirty(state,cases).local_dirty,true);
+  state.cases.a.prd_refs.push('R2');
+  state.watch.design_review.stale = true; assert.equal(designReviewDirty(state,cases).local_dirty,true);
+  state.watch.design_review.stale = false;
+  state.watch.design_review.prd_id++; assert.equal(designReviewDirty(state,cases).reason,'prd_changed');
+  state.watch.design_review.prd_id--;
+  state.watch.remote_state = {latest_confirmed_prd:{id:12}}; assert.equal(designReviewDirty(state,cases).reason,'prd_changed');
+});
+
+test('覆盖视图按条目列出有效用例及未关联项，只在有验收条件时显示全局条目', () => {
+  const makeCase = id => ({case_id:id,external_id:id,title:'设备 '+id,current_version:1,versions:[
+    {version:1,content_sha256:id,content:{...content(id),scenario_type:'主流程',priority:'P1'}}]});
+  const project = {project_id:'p',cases:['a','b','c'].map(makeCase)};
+  const global = {req_id:'PRD-GLOBAL',title:'全局',acceptance_criteria:[]};
+  const state = {binding:{synced_prd_version:2,synced_items:[{req_id:'R1',title:'查询'},global]},
+    cases:{a:{prd_refs:['R1','PRD-GLOBAL'],remote_sync_status:'aligned',last_synced_content_sha256:'a'},
+      b:{prd_refs:[]},c:{prd_refs:['R1'],remote_sync_status:'deprecated'}},
+    watch:{design_review:{state:'pending_review',gaps:[{req_id:'R1',summary:'补查询'}]}},design_review_local_dirty:true};
+  const first = coverageView(project,state);
+  assert.match(first,/本地有效用例 2/);
+  assert.match(first,/未关联 PRD 条目的用例 · 1/);
+  assert.match(first,/data-cg="edit-refs" data-value="b"/);
+  assert.match(first,/cases\/a\?tab=content/);
+  assert.match(first,/本地有未同步修改/);
+  assert.doesNotMatch(first,/PRD-GLOBAL|addition-design-gaps|cases\/c\?tab=content/);
+  global.acceptance_criteria.push('显示编号');
+  state.design_review_local_dirty = false;
+  const second = coverageView(project,state);
+  assert.match(second,/PRD-GLOBAL · 全局/);
+  assert.match(second,/已关联条目 2 · 缺失条目 0/);
+  assert.match(second,/data-cg="addition-design-gaps"/);
+  assert.match(coverageView(project,{...state,rebind_required:true}),/data-cg="bind"/);
 });

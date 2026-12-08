@@ -15,7 +15,10 @@ function linkageMessage(linkage, text) {
       .filter(([field]) => item[field]?.length)
       .map(([field, label]) => `${item.req_id} ${label} ${item[field].length} 项：${item[field][0]}${item[field].length > 1 ? '等' : ''}`));
   return {title, text: [old_content?.title ? `${action}《${old_content.title}》` : action,
-    ...targets, prd_diff?.summary, ...changes, text.trim()].filter(Boolean).join('\n')};
+    ...targets, prd_diff?.summary, ...changes,
+    ...(linkage.gaps ?? []).map(g => [g.req_id, g.kind, g.summary, ...(g.missing_criteria ?? [])].filter(Boolean).join(' · ')),
+    linkage.existing_cases?.length && '已关联：' + linkage.existing_cases.map(c => c.external_id + ' ' + c.title).join('、'),
+    linkage.weak_cases?.length && '原地补强：' + linkage.weak_cases.map(c => c.external_id).join('、'), text.trim()].filter(Boolean).join('\n')};
 }
 function effectiveTurn(turn) {
   return { ...turn, cases: (turn.cases ?? []).map((item, index) => turn.edited_cases?.[index] ?? item) };
@@ -66,6 +69,11 @@ function editCase(original, input, caseId) {
   };
   if (!input || !Array.isArray(input.steps) || input.steps.length > 100) throw Error('CASE_ASSISTANT_DRAFT_INVALID');
   const content = Object.fromEntries(Object.entries(fields).map(([key, max]) => [key, field(input[key], max)]));
+  for (const key of ['scenario_type', 'priority']) {
+    const value = field(input[key] === undefined ? original[key] ?? '' : input[key], 30);
+    if (value) content[key] = value;
+  }
+  if (original.target_case_id) content.target_case_id = original.target_case_id;
   const steps = input.steps.map((step, index) => {
     const action = field(step?.action, 3000), expected = field(step?.expected, 3000);
     const old = original.steps[step.source_order === undefined ? index : step.source_order - 1];
@@ -174,7 +182,8 @@ export class CaseAssistantManager {
           throw Error('CASE_ASSISTANT_DRAFT_NOT_READY');
         const { case_type, external_id, title, module, preconditions, test_data, steps } = draft;
         return {
-          content: { case_type, external_id, title, module, preconditions, test_data, status: 'PENDING_CONFIRMATION',
+          ...(draft.target_case_id && {target_case_id: draft.target_case_id}),
+          content: { ...(draft.scenario_type && {scenario_type: draft.scenario_type}), ...(draft.priority && {priority: draft.priority}), case_type, external_id, title, module, preconditions, test_data, status: 'PENDING_CONFIRMATION',
             steps: steps.map(({ order, action, expected }) => ({ order, action, expected })) },
           root_source: { type: 'case-assistant', stable_id: draftSourceId(id, turnId, index),
             conversation_id: id, turn_id: turnId, draft_index: index,

@@ -5,7 +5,9 @@ import vm from 'node:vm';
 import { projectCaseSelection } from '../web-v2/case-selection.js';
 let selectionFixture = 0;
 import { workspaceViewHref, workspaceViewsHtml } from '../web-v2/workflow.js';
-import { pendingReviewItems } from '../web-v2/case-review.js';
+import {caseViewSwitch} from '../web-v2/prd-coverage-view.js';
+import {designBadges} from '../web-v2/case-content-view.js';
+import { codegateCaseBadge, pendingReviewItems } from '../web-v2/case-review.js';
 import { renderProjectWorkflow } from '../web-v2/project-workflow.js';
 
 // Run the actual app renderers offline without executing app bootstrap or
@@ -90,7 +92,7 @@ function view(hash = '#/projects/project-merged/cases') {
   const context = vm.createContext({
     renderProjectStages(){},
     state, sideNav, document, location, URLSearchParams, Set, Map, encodeURIComponent, decodeURIComponent,
-    workspaceViewsHtml, pendingReviewItems, showPage, setBreadcrumb() {},
+    workspaceViewsHtml, pendingReviewItems, caseViewSwitch, designBadges, codegateCaseBadge, showPage, setBreadcrumb() {},
     projectCaseSelection:id=>projectCaseSelection(id+selectionSuffix),
     history: { replaceState(_state, _title, url) { location.hash = url; replacements.push(url); } },
     openCaseContentReview: async options => { reviews.push(options); },

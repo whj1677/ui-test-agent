@@ -1,3 +1,4 @@
+import {designFields} from '../web-v2/case-content-view.js';
 import {manualCheckFields} from '../web-v2/manual-check-plan.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -24,7 +25,7 @@ function setup(acceptDiscard=true) {
   const content={external_id:'A',title:'合成用例',case_type:null,status:'PENDING_CONFIRMATION',steps:[{order:1,action:'查看页面',expected:'页面可见'}]};
   const version={version:1,content},item={case_id:'case-a',external_id:'A',current_version:1};
   let confirms=0,renders=0,saved;
-  const context=vm.createContext({manualCheckFields,document,location,state,URLSearchParams,structuredClone,encodeURIComponent,
+  const context=vm.createContext({manualCheckFields,designFields,document,location,state,URLSearchParams,structuredClone,encodeURIComponent,
     route:()=>({query:q}),isDirty:()=>Boolean(state.editing?.dirty),confirm:()=>{confirms++;return acceptDiscard;},render:()=>{renders++;},
     setBreadcrumb(){},showPage(){},esc:value=>String(value??''),toast(){},mutate:async(_path,input)=>{saved=input;return {revision:2};},jsonOptions:value=>value,
     FormData:class{get(key){return ({external_id:'A',title:'合成用例',module:'',status:'PENDING_CONFIRMATION',preconditions:'',test_data:'',case_type:'UI'})[key];}}});

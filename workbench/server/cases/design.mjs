@@ -1,3 +1,4 @@
+import {scenarioTypes, priorities} from './case-dimensions.mjs';
 import ExcelJS from 'exceljs';
 import { contentHash } from './excel.mjs';
 import { newCaseId } from './store.mjs';
@@ -10,8 +11,23 @@ export function typedMetadata(content) {
     if (!['UI', 'BACKEND'].includes(content.case_type)) throw Error('CASE_TYPE_INVALID');
     result.case_type = content.case_type;
   }
+  for (const [key, choices] of [['scenario_type', scenarioTypes], ['priority', priorities]]) {
+    const raw = content[key];
+    if (raw == null || raw === '') continue;
+    const value = typeof raw === 'string' && (key === 'priority' ? raw.trim().toUpperCase() : raw.trim());
+    if (value === '') continue;
+    if (!choices.includes(value)) throw Error('CASE_' + key.toUpperCase() + '_INVALID');
+    result[key] = value;
+  }
   for (const key of ['requirements_origin', 'requirements_review', 'source_refs']) if (content[key] !== undefined) result[key] = structuredClone(content[key]);
   return result;
+}
+
+export function normalizeTypedContent(content) {
+  const metadata = typedMetadata(content);
+  const normalized = {...content, ...metadata};
+  for (const key of ['scenario_type', 'priority']) if (!Object.hasOwn(metadata, key)) delete normalized[key];
+  return normalized;
 }
 
 export function assertDesignImport(project, content, rootSource) {
@@ -28,10 +44,9 @@ export async function confirmDesignedCases(store, { projectId, projectRevision, 
   if(new Set(targets).size!==targets.length)throw Error('CASE_DESIGN_SELECTION_INVALID');
   const prepared = candidates.map(candidate => {
     if (candidate.root_source?.stable_id !== `requirements:${designId}:${candidate.candidate_id}`) throw Error('CASE_DESIGN_IDENTITY_INVALID');
-    const content = { ...structuredClone(candidate.content), case_type: candidate.case_type,
+    const content = normalizeTypedContent({ ...structuredClone(candidate.content), case_type: candidate.case_type,
       source_refs: structuredClone(candidate.source_refs || []), status: 'CONFIRMED',
-      requirements_origin: { project_id: projectId, design_id: designId, candidate_id: candidate.candidate_id } };
-    typedMetadata(content);
+      requirements_origin: { project_id: projectId, design_id: designId, candidate_id: candidate.candidate_id } });
     if (!content.steps?.length || content.steps.some((s, i) => s.order !== i + 1 || !s.action?.trim() || !s.expected?.trim())) throw Error('CASE_DESIGN_CONTENT_INVALID');
     return { candidate, content, hash: contentHash(content) };
   });

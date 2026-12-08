@@ -243,7 +243,8 @@ test('09 · case and page selection update counts, actions and script link witho
   await page.addScriptTag({content:[part('function esc(', 'function toast('),part('function filteredCases(', 'async function loadAutomationReadiness('),
     part('async function renderCases(', 'async function exportCases(')].join('\n')});
   await page.evaluate(async ()=>{
-    Object.assign(window,await import('/case-selection.js'),await import('/case-review.js'),await import('/workflow.js'));
+    Object.assign(window,await import('/case-selection.js'),await import('/case-review.js'),await import('/workflow.js'),
+      await import('/prd-coverage-view.js'),await import('/case-content-view.js'));
     window.setBreadcrumb=()=>{};window.state={selected:new Map(),pageSize:10};window.scrolls=0;window.scrollTo=()=>scrolls++;
     const cases=['a','b'].map(case_id=>({case_id,external_id:case_id,title:case_id,current_version:1,versions:[{version:1,content:{case_type:'UI',status:'PENDING_CONFIRMATION'}}]}));
     await renderCases({project_id:'p',cases});window.row=$('tbody tr');
@@ -282,4 +283,67 @@ test('10 · stable search and row selection, 25/page, cross-page rerun and froze
   await page.locator('#execution-feedback').fill('观察到不符');await page.locator('#execution-revision-ack').check();await page.locator('#execution-revision-submit').click();
   assert.deepEqual(await page.evaluate(()=>[rerun,revise]),[['c0','c25'],['c0','c25']]);
   await page.locator('#execution-revision-cancel').click();assert.ok(await page.locator('#execution-prev').isEnabled());
+});
+
+test('设计预审轮询随弹窗关闭或离页停止，过期缺口须重新同步，单项补全保留目标', async t => {
+  const id = 'project-12345678', page = await fixture(t, '#/projects/'+id+'/cases?view=prd');
+  const gaps = [{req_id:'R1', kind:'weak_assertion', case_ids:['UI-001'], missing_criteria:['核对编号'], summary:'补强断言'}];
+  let review = {state:'queued', review_id:1, fingerprint:'abc', gaps:[], stale:false, local_dirty:false};
+  const reads = [], starts = [], sends = [];
+  await page.route('**/api/**', async route => {
+    const path = new URL(route.request().url()).pathname;
+    let result;
+    if (path.endsWith('/design-review')) {
+      if (route.request().method() === 'POST') starts.push(route.request().postDataJSON());
+      reads.push(review.state);
+      result = review;
+    } else if (path.endsWith('/state')) result = {binding:{synced_source_id:'doc',synced_prd_version:1},
+      watch:{design_review:review}, design_review_local_dirty:review.local_dirty, missing_req_ids:[], cases:{}};
+    else if (path.endsWith('/messages')) { sends.push(route.request().postDataJSON()); result = {}; }
+    else if (path.endsWith('/conversations')) result = {id:'chat'};
+    else if (path.endsWith('/alerts')) result = [];
+    else result = {authenticated:true};
+    await route.fulfill({json:result});
+  });
+  await page.evaluate(async () => {
+    document.body.innerHTML = '<div id="codegate-project"></div><div id="codegate-alert"></div><button id="codegate-connection"></button><dialog id="codegate-dialog"></dialog>';
+    await import('/codegate.js');
+  });
+  const dialog = page.locator('#codegate-dialog');
+  async function openReview() {
+    await page.locator('#codegate-project summary').click();
+    await page.locator('#codegate-project [data-cg=design-review]').click();
+  }
+  await openReview();
+  await dialog.getByText('排队中').waitFor();
+  await dialog.getByRole('button',{name:'关闭'}).click();
+  const count = reads.length;
+  await page.waitForTimeout(2100);
+  assert.equal(reads.length,count);
+  await openReview();
+  await dialog.getByText('排队中').waitFor();
+  review = {...review,state:'pending_review',local_dirty:true,gaps,alignment:{reqs_total:2,reqs_covered:1,criteria_total:3,criteria_covered:1}};
+  await dialog.getByText('断言薄弱').waitFor();
+  await dialog.getByRole('button',{name:/按预审缺口一键补全/}).click();
+  await dialog.locator('#codegate-message').getByText(/同步并重新预审/).waitFor();
+  assert.deepEqual(sends,[]);
+  review = {...review,local_dirty:false};
+  await dialog.getByRole('button',{name:'同步并重新预审'}).click();
+  await dialog.getByRole('button',{name:'补充此缺口'}).click();
+  await page.waitForURL('**/#/projects/'+id+'/requirements');
+  assert.deepEqual(starts,[{force:true}]);
+  assert.equal(sends[0].mode,'prd_gap_addition');
+  assert.equal(sends[0].gap_source,'design_review');
+  assert.deepEqual(sends[0].target_req_ids,['R1']);
+  assert.equal(sends[0].gap_index,0);
+  assert.equal(sends[0].source_id,'doc');
+  assert.equal(await dialog.isVisible(),false);
+  review = {...review,state:'running'};
+  await openReview();
+  await dialog.getByText('预审中').waitFor();
+  await page.evaluate(() => {location.hash = '#/projects';});
+  const leaving = reads.length;
+  await page.waitForTimeout(2100);
+  assert.equal(reads.length,leaving);
+  assert.equal(await dialog.isVisible(),false);
 });

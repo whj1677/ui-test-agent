@@ -26,7 +26,7 @@ test('UTF-8 BOM CSV parses quoted commas, quotes, newlines and keeps unmapped so
   assert.equal(uploaded.source_type, 'csv');
   assert.equal(sheet.row_count, 1);
   assert.deepEqual(sheet.suggested_mapping, {
-    external_id: '用例编号', title: '用例标题', steps: '测试步骤/测试数据', expected: '预期结果',
+    external_id: '用例编号', title: '用例标题', steps: '测试步骤/测试数据', expected: '预期结果', scenario_type: '测试类型',
   });
   assert.deepEqual(sheet.mapping_issues, []);
   const preview = await manager.preview(project.project_id, { upload_id: uploaded.upload_id });
@@ -38,6 +38,8 @@ test('UTF-8 BOM CSV parses quoted commas, quotes, newlines and keeps unmapped so
   assert.equal(item.root_source.source_fields['实际结果'], '通过');
   assert.equal(item.root_source.source_fields['测试类型'], '正向');
   assert.equal(item.root_source.source_fields['测试步骤/测试数据'], '动作一;保留\r\n动作二');
+  assert.equal(item.content.scenario_type, undefined);
+  assert.deepEqual(item.issues, []);
   assert.equal(item.content.title, '标题, 含"引号"');
   assert.deepEqual(item.content.steps, [
     { order: 1, action: '动作一;保留', expected: '预期一' },
@@ -111,4 +113,22 @@ test('XLSX content hash remains tied to business content when source_fields are 
   assert.equal(parsed.rows[0].root_source.type, 'xlsx');
   assert.equal(parsed.rows[0].root_source.source_fields['用例编号'], '001');
   assert.equal(parsed.rows[0].content_sha256, contentHash(parsed.rows[0].content));
+});
+
+test('CSV 映射可选场景与优先级，人工编辑可归一化和清空', async t => {
+  const {manager} = await setup(t);
+  const project = await manager.createProject({name:'场景分类'});
+  const body = Buffer.from('用例编号,标题,测试步骤,预期结果,场景分类,用例等级\nU1,查询,输入 A,显示 A,main_flow,p0\n');
+  const upload = await manager.upload({fileName:'design.csv',contentType:'text/csv',body});
+  const preview = await manager.preview(project.project_id, {upload_id:upload.upload_id});
+  assert.deepEqual(preview.items[0].issues,[]);
+  const {project:saved} = await manager.confirm(project.project_id, preview.preview_id);
+  const item = saved.cases[0], content = item.versions[0].content;
+  assert.equal(content.priority,'P0');
+  assert.equal(content.scenario_type,'主流程');
+  const updated = await manager.updateCase(project.project_id, item.case_id, {revision:saved.revision,content:{...content,priority:'p2',scenario_type:null}});
+  const v = updated.cases[0].versions.at(-1).content;
+  assert.equal(v.priority,'P2');
+  assert.equal(Object.hasOwn(v,'scenario_type'), false);
+  await assert.rejects(manager.updateCase(project.project_id,item.case_id,{revision:updated.revision,content:{...v,scenario_type:'其他'}}), /CASE_SCENARIO_TYPE_INVALID/);
 });

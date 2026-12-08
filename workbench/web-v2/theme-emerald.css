@@ -102,6 +102,11 @@ iframe.report-preview { display:block; border:0; border-radius:9px; color-scheme
 #report-upload-reason:not(:empty) { display:block; margin:6px 0; color:var(--muted); }
 ::selection { background:#355b49; color:var(--ink); }
 :focus-visible { outline:2px solid var(--accent); outline-offset:3px; }
+@media (max-width:760px) {
+  .workspace-header > .topbar, .workspace-header .top-status { flex-wrap:wrap }
+  .workspace-header .top-status, #codegate-project { max-width:100% }
+  .workspace-header .cg-pill > span { min-width:0 }
+}
 @media (prefers-reduced-motion:reduce) {
   *, *::before, *::after { scroll-behavior:auto !important; animation-duration:.01ms !important; transition-duration:.01ms !important; }
 }

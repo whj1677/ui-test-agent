@@ -4,7 +4,7 @@ import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { contentHash, inspectWorkbook, parseWorksheet } from './excel.mjs';
 import { newCaseId, validCaseId } from './store.mjs';
-import { typedMetadata, assertDesignImport } from './design.mjs';
+import { typedMetadata, normalizeTypedContent, assertDesignImport } from './design.mjs';
 import { WORKBOOK_META_SHEET, readWorkbookPackage, assertWorkbookProjectSource } from './workbook-package.mjs';
 import { extractBrowserAssertionContract } from '../build/browser-assertion-contract.mjs';
 import { validateScriptPackages, attachImportedScripts } from './script-package.mjs';
@@ -63,8 +63,7 @@ function cleanEditableContent(input) {
   content.test_data = caseTestData(content);
   content.steps = content.steps.map(({source_refs, ...step}) => step);
   if (content.status !== 'CONFIRMED' || content.steps.some(s => !s.expected.trim())) content.status = 'PENDING_CONFIRMATION';
-  typedMetadata(content);
-  return content;
+  return normalizeTypedContent(content);
 }
 function currentContent(item) { return item.versions.find((version) => version.version === item.current_version)?.content; }
 
@@ -72,8 +71,7 @@ function packageCandidates(pkg) {
   if (pkg?.schema !== PACKAGE_SCHEMA || !Array.isArray(pkg.cases)) throw new Error('CASE_PACKAGE_SCHEMA_UNSUPPORTED');
   return pkg.cases.map((item, index) => {
     if (!item?.root_source?.stable_id || !Array.isArray(item.lineage) || !item.content || !Array.isArray(item.content.steps)) throw new Error('CASE_PACKAGE_INVALID');
-    const content = structuredClone(item.content);
-    typedMetadata(content);
+    const content = normalizeTypedContent(structuredClone(item.content));
     manualCheckPlan(content,{allowIncomplete:true});
     const issues = [];
     if (typeof content.external_id !== 'string' || !content.external_id.trim() || typeof content.title !== 'string' || !content.title.trim()) issues.push({ severity: 'ERROR', code: 'CASE_PACKAGE_CONTENT_INVALID', message: '原生包用例缺少有效编号或标题。' });
@@ -220,11 +218,10 @@ export class CaseLibraryManager {
           result.matched_case_ids.push(existing);
           continue;
         }
-        const { content } = candidate;
+        const content = normalizeTypedContent(candidate.content);
         if (numbers.has(content.external_id)) throw Error('CASE_ASSISTANT_EXTERNAL_ID_CONFLICT');
-        typedMetadata(content);
         caseTestData(content);
-        const item = importCase({ ...candidate, content_sha256: contentHash(content) },
+        const item = importCase({ ...candidate, content, content_sha256: contentHash(content) },
           { preview_id: batchId, source_type: 'case-assistant' }, project);
         project.cases.push(item);
         numbers.add(content.external_id);

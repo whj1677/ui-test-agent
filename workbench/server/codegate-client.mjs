@@ -184,6 +184,8 @@ export class CodeGateClient {
   fetchPrdPackage(id) { return this.request('/requirements/' + encodeURIComponent(id) + '/prd-package'); }
   listTestCases(id) { return this.request('/requirements/' + encodeURIComponent(id) + '/test-cases'); }
   syncTestCases(id, body) { return this.request('/requirements/' + encodeURIComponent(id) + '/test-cases/sync', {method: 'POST', body}); }
+  startDesignReview(id, body = {}) { return this.request('/requirements/' + encodeURIComponent(id) + '/test-cases/design-review', {method: 'POST', body}); }
+  designReview(id) { return this.request('/requirements/' + encodeURIComponent(id) + '/test-cases/design-review'); }
   watchPrds(items) { return this.request('/tester/prd-watch', {method: 'POST', body: {items}}); }
   createBatch(id, body) { return this.request('/requirements/' + encodeURIComponent(id) + '/batches', {method: 'POST', body}); }
   acceptance(id) { return this.request('/batches/' + encodeURIComponent(id) + '/acceptance'); }

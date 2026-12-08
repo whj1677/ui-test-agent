@@ -1,10 +1,13 @@
+import {scenarioTypes, priorities} from './case-dimensions.mjs';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {openPythonWorkbook} from './python-xlsx-workbook.mjs';
 
-export const CASE_FIELDS = ['external_id', 'title', 'module', 'preconditions', 'test_data', 'steps', 'expected', 'status', 'case_type'];
+export const CASE_FIELDS = ['external_id', 'title', 'module', 'preconditions', 'test_data', 'steps', 'expected', 'status', 'case_type', 'scenario_type', 'priority'];
 
+const scenarioAliases = new Map([['main_flow','主流程'], ['boundary','边界值'], ['rejection','异常拒绝'],
+  ['state_transition','状态流转'], ['idempotency','幂等'], ['permission','权限']]);
 const HEADER_ALIASES = {
   external_id: ['用例编号', '用例ID', '用例id', '测试用例编号', '测试用例ID'],
   title: ['用例标题', '标题', '用例名称', '测试用例标题'],
@@ -14,6 +17,8 @@ const HEADER_ALIASES = {
   steps: ['测试步骤', '步骤', '测试步骤/测试数据', '操作步骤'],
   expected: ['预期结果', '逐步预期', '预期'],
   status: ['内容状态', '用例内容状态'],
+  scenario_type: ['场景类型','测试类型','场景分类','scenario_type'],
+  priority: ['优先级','用例等级','priority'],
   case_type: ['用例层级', 'case_type'],
 };
 const REQUIRED_MAPPING_FIELDS = ['external_id', 'title', 'steps'];
@@ -233,12 +238,21 @@ export async function parseWorksheet(file, { sheet_name, mapping, upload_sha256,
     const rawType = values.case_type.trim();
     const caseType = ({ UI: 'UI', BACKEND: 'BACKEND', '前端': 'UI', '后端': 'BACKEND' })[rawType.toUpperCase()];
     if (rawType && !caseType) issues.push({ severity: 'ERROR', code: 'CASE_TYPE_INVALID', field: 'case_type', row: rowNumber, message: `第${rowNumber}行用例层级须为 UI 或 BACKEND。` });
+    const rawScenario = values.scenario_type.trim();
+    let scenario = scenarioAliases.get(rawScenario.toLowerCase()) ?? rawScenario;
+    // Older templates used this heading for polarity or test layer; retain that value in source_fields.
+    if (mapping.scenario_type === '测试类型' && !scenarioTypes.includes(scenario)) scenario = '';
+    const priority = values.priority.trim().toUpperCase();
+    for (const [field, value, choices] of [['scenario_type', scenario, scenarioTypes], ['priority', priority, priorities]]) {
+      if (value && !choices.includes(value)) issues.push({severity:'ERROR', code:'CASE_' + field.toUpperCase() + '_INVALID', field, row:rowNumber, message:`第${rowNumber}行“${mapping[field]}”须为 ${choices.join('、')}。`});
+    }
     const statusText = values.status.trim().toUpperCase();
     const hasAmbiguity = issues.some((issue) => ['ERROR', 'CLARIFICATION'].includes(issue.severity));
     const status = steps.length > 0 && !hasAmbiguity && ['已确认', 'CONFIRMED'].includes(statusText) ? 'CONFIRMED' : 'PENDING_CONFIRMATION';
     const content = {
       external_id: values.external_id.trim(), title: values.title.trim(), module: values.module.trim(),
       preconditions: values.preconditions, test_data: values.test_data, steps, status,
+      ...(scenario && {scenario_type: scenario}), ...(priority && {priority}),
       ...(caseType ? { case_type: caseType } : {}),
     };
     const sourceType = path.extname(file).toLowerCase() === '.csv' ? 'csv' : 'xlsx';

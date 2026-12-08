@@ -1,3 +1,4 @@
+import {designBadges, designFields} from './case-content-view.js';
 import { describeError, errorCode, isErrorCode } from './error-messages.js';
 import { getProjectWorkspaceSync, workspacePanel, mountWorkspacePanel } from './workspace-sync.js';
 import { caseAssistantApi } from './case-assistant-api.js';
@@ -146,7 +147,7 @@ function caseDraftEditor(item) {
       <label class="field"><span>用例编号</span><input name="external_id" maxlength="200" value="${esc(item.external_id)}"></label>
       <label class="field"><span>标题</span><input name="title" maxlength="500" value="${esc(item.title)}"></label>
       <label class="field"><span>类型</span><select name="case_type"><option value="">选择类型</option><option value="UI" ${item.case_type === 'UI' ? 'selected' : ''}>前端</option><option value="BACKEND" ${item.case_type === 'BACKEND' ? 'selected' : ''}>后端</option></select></label>
-      <label class="field"><span>模块</span><input name="module" maxlength="500" value="${esc(item.module)}"></label>
+      ${designFields(item)}<label class="field"><span>模块</span><input name="module" maxlength="500" value="${esc(item.module)}"></label>
       <label class="field"><span>前置条件</span><textarea name="preconditions" maxlength="5000" rows="2">${esc(item.preconditions)}</textarea></label>
       <label class="field"><span>测试数据</span><textarea name="test_data" maxlength="5000" rows="2">${esc(item.test_data)}</textarea></label>
     </div>
@@ -164,7 +165,7 @@ function caseHtml(item, index, { editable, editing, selected, open, projectId })
   return `<div class="ca-case">
     ${editable ? `<input type="checkbox" class="checkbox" data-ca-select="${index}" aria-label="选择 ${esc(label)}" ${selected ? 'checked' : ''} ${!ready || editing != null ? 'disabled' : ''}>` : ''}
     <details data-ca-preview="${index}" ${open || editing === index ? 'open' : ''}>
-      <summary><strong>${esc(label)} · ${esc(item.title)}</strong><span class="badge">${item.case_type === 'BACKEND' ? '后端' : item.case_type === 'UI' ? '前端' : '未分类'}</span><span class="badge ${ready || item.transferred_case_id ? '' : 'warning'}">${status}</span></summary>
+      <summary><strong>${esc(label)} · ${esc(item.title)}</strong>${designBadges(item)}<span class="badge">${item.case_type === 'BACKEND' ? '后端' : item.case_type === 'UI' ? '前端' : '未分类'}</span><span class="badge ${ready || item.transferred_case_id ? '' : 'warning'}">${status}</span></summary>
       <div class="ca-case-content">
         ${editing === index ? caseDraftEditor(item) : casePreviewHtml(item)}
         ${editable && editing == null && !item.transferred_case_id ? `<button class="button" type="button" data-ca-edit="${index}">编辑</button>` : ''}
@@ -503,9 +504,12 @@ export async function renderCaseAssistant({ project, query = new URLSearchParams
         if (!receipt?.batch_id) return;
         const matched = receipt.matched_case_ids.length;
         status.textContent = [receipt.added && `已转入 ${receipt.added} 条新增用例`,
-          matched && (turn.codegate?.mode === 'prd_diff_revision' ? `已原地修订 ${matched} 条` : `已有 ${matched} 条用例`)].filter(Boolean).join('，');
+          matched && ((turn.codegate?.mode === 'prd_diff_revision' || turn.codegate?.gap_source === 'design_review') ? `已原地修订 ${matched} 条` : `已有 ${matched} 条用例`)].filter(Boolean).join('，');
         toast?.(status.textContent);
-        go(`#/projects/${encodeURIComponent(projectId)}/cases?assistant_import=${encodeURIComponent(receipt.batch_id)}`);
+        const query = turn.codegate?.gap_source === 'design_review'
+          ? new URLSearchParams({selected:[...receipt.imported_case_ids, ...receipt.matched_case_ids].join(',')})
+          : new URLSearchParams({assistant_import:receipt.batch_id});
+        go(`#/projects/${encodeURIComponent(projectId)}/cases?${query}`);
       });
     }
     for (const button of all('[data-ca-edit]')) button.addEventListener('click', () => {
@@ -526,7 +530,7 @@ export async function renderCaseAssistant({ project, query = new URLSearchParams
     const baseRevision = sync.workspace.assistant.draft_edits[key]?.base_draft_revision ?? turn.draft_revision;
     const collect = () => {
       const data = new FormData(form);
-      const content = Object.fromEntries(['case_type', 'external_id', 'title', 'module', 'preconditions', 'test_data'].map(key => [key, data.get(key)]));
+      const content = Object.fromEntries(['case_type', 'scenario_type', 'priority', 'external_id', 'title', 'module', 'preconditions', 'test_data'].map(key => [key, data.get(key)]));
       content.steps = [...list.querySelectorAll('[data-ca-edit-step]')].map(step => ({
         source_order: Number(step.dataset.sourceOrder), action: step.querySelector('[name="action"]').value, expected: step.querySelector('[name="expected"]').value,
       }));

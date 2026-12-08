@@ -50,11 +50,29 @@ function remoteContent(row) {
   return content;
 }
 
+const activeCases = (state, cases) => cases.filter(c => !c.deletion && c.status !== 'DEPRECATED' && state.cases[c.case_id]?.remote_sync_status !== 'deprecated');
+export function localCasesDigest(state, cases) {
+  const rows = activeCases(state, cases).map(c => [c.case_id, versionOf(c).content_sha256, [...(state.cases[c.case_id]?.prd_refs ?? [])].sort()]);
+  rows.sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
+  return createHash('sha256').update(JSON.stringify(rows)).digest('hex');
+}
+function hasUnsynced(state, cases) {
+  return activeCases(state, cases).some(c => {
+    const meta = state.cases[c.case_id];
+    return !meta?.sync_key || meta.pending_sync_error || meta.last_synced_content_sha256 !== versionOf(c).content_sha256;
+  });
+}
+export function designReviewDirty(state, cases) {
+  const review = state.watch.design_review;
+  let reason = null;
+  if (!state.binding || !prdCurrent(state) || review && review.prd_id !== state.binding.synced_prd_id) reason = 'prd_changed';
+  else if (review?.stale) reason = review.stale_reason || 'cases_changed';
+  else if (!review || review.local_cases_digest !== localCasesDigest(state, cases) || hasUnsynced(state, cases)) reason = 'cases_changed';
+  return {local_dirty: Boolean(reason), reason};
+}
+const designGapWarning = '本地用例或 PRD 自上次设计预审后已有变更，请先执行「同步并重新预审」刷新缺口后再一键补全';
 function missingReqIds(state, cases) {
-  const covered = new Set(cases.flatMap(({case_id}) => {
-    const meta = state.cases[case_id];
-    return meta?.remote_sync_status === 'deprecated' ? [] : meta?.prd_refs ?? [];
-  }));
+  const covered = new Set(activeCases(state, cases).flatMap(({case_id}) => state.cases[case_id]?.prd_refs ?? []));
   return state.binding.synced_items.map(item => item.req_id).filter(ref => ref !== 'PRD-GLOBAL' && !covered.has(ref));
 }
 function prdCurrent(state) {
@@ -126,7 +144,9 @@ export class CodeGateSync {
   }
   async status(id) {
     const state = await this.read(id);
-    return {...state, missing_req_ids: await this.missingReqIds(id, state),
+    const cases = state.binding ? (await this.store.getProject(id)).cases : [];
+    return {...state, missing_req_ids: state.binding ? missingReqIds(state, cases) : [],
+      design_review: state.watch.design_review ?? null, design_review_local_dirty: designReviewDirty(state, cases).local_dirty,
       rebind_required: Boolean(state.binding && state.binding.server_url !== this.client.config.base_url)};
   }
   async pullPrd(id, {requirement_id, rebind = false} = {}) {
@@ -228,11 +248,14 @@ export class CodeGateSync {
     await this.save(id, state);
     try {
       this.bound(state);
-      const {receipts} = await this.client.syncTestCases(b.requirement_id, {request_id: request.request_id, mode, cases});
+      const {receipts, conflicts} = await this.client.syncTestCases(b.requirement_id, {request_id: request.request_id, mode, cases});
+      if (conflicts?.length) throw new CodeGateError(409, '请先解决用例同步冲突', {conflicts});
       const byKey = new Map(selected.map(item => [state.cases[item.case_id].sync_key, item]));
       if (!Array.isArray(receipts) || receipts.length !== selected.length || new Set(receipts.map(r => r?.sync_key)).size !== receipts.length ||
           receipts.some(r => !byKey.has(r?.sync_key) || !Number.isInteger(r.server_revision) || !r.sync_status))
         throw new CodeGateError(502, 'CodeGate 用例同步回执不完整，请重试');
+      const rejected = receipts.filter(r => r.sync_status === 'conflict');
+      if (rejected.length) throw new CodeGateError(409, '请先解决用例同步冲突', {conflicts:rejected});
       for (const receipt of receipts) {
         const item = byKey.get(receipt.sync_key);
         Object.assign(state.cases[item.case_id], {base_server_revision: receipt.server_revision, remote_sync_status: receipt.sync_status,
@@ -254,6 +277,31 @@ export class CodeGateSync {
     return state;
   }
   syncCases(id, ids = null) { return this.serial(id, state => this.push(id, state, ids, ids ? 'upsert' : 'full')); }
+  triggerDesignReview(id, {force = false, sync_first = true} = {}) {
+    return this.serial(id, async state => {
+      this.bound(state);
+      if (!prdCurrent(state)) fail('请先同步新版 PRD');
+      const {cases} = await this.store.getProject(id);
+      if (sync_first) await this.push(id, state, null, 'full');
+      if (hasUnsynced(state, cases)) fail('请先同步本地用例');
+      const review = await this.client.startDesignReview(this.bound(state).requirement_id, {force});
+      state.watch.design_review = {...review, local_cases_digest: localCasesDigest(state, cases)};
+      await this.save(id, state);
+      return {...state.watch.design_review, ...designReviewDirty(state, (await this.store.getProject(id)).cases)};
+    });
+  }
+  getDesignReview(id) {
+    return this.serial(id, async state => {
+      const remote = await this.client.designReview(this.bound(state).requirement_id);
+      const cached = state.watch.design_review, {cases} = await this.store.getProject(id);
+      const same = cached && cached.review_id === remote.review_id && cached.fingerprint === remote.fingerprint;
+      const digest = same && cached.local_cases_digest ? cached.local_cases_digest :
+        !remote.stale && !hasUnsynced(state, cases) ? localCasesDigest(state, cases) : null;
+      state.watch.design_review = {...remote, local_cases_digest: digest};
+      await this.save(id, state);
+      return {...state.watch.design_review, ...designReviewDirty(state, cases)};
+    });
+  }
   onCaseMutated(id, caseId) {
     return this.serial(id, state => {
       if (state.binding?.auto_sync_cases && state.binding.server_url === this.client.config.base_url)
@@ -385,6 +433,28 @@ export class CodeGateSync {
   }
   async assistantContext(id, input) {
     const state = await this.read(id), b = this.bound(state);
+    if (input.mode === 'prd_gap_addition' && input.gap_source === 'design_review') {
+      const {cases} = await this.store.getProject(id), review = state.watch.design_review;
+      if (input.source_id !== b.synced_source_id || !review?.gaps?.length || designReviewDirty(state, cases).local_dirty) fail(designGapWarning);
+      if (input.target_req_ids != null && !Array.isArray(input.target_req_ids)) fail('请选择当前 PRD 中的条目');
+      const items = b.synced_items.filter(i => !input.target_req_ids?.length || input.target_req_ids.includes(i.req_id));
+      if (input.gap_index !== undefined && input.fingerprint !== review.fingerprint) fail(designGapWarning);
+      const gaps = review.gaps.filter((g,index) => (input.gap_index === undefined || input.gap_index === index) && items.some(i => i.req_id === g.req_id));
+      const refs = [...new Set(gaps.map(g => g.req_id))];
+      if (!refs.length) fail('所选条目没有预审缺口');
+      const weakCodes = new Set(gaps.filter(g => g.kind === 'weak_assertion').flatMap(g => [...(g.case_ids ?? []), g.case_code].filter(Boolean)));
+      const existing_cases = [], weak_cases = [];
+      for (const c of activeCases(state, cases)) {
+        const meta = state.cases[c.case_id], content = versionOf(c).content;
+        const {case_id, external_id, title} = c, prd_refs = meta?.prd_refs ?? [];
+        if (prd_refs.some(ref => refs.includes(ref))) existing_cases.push({case_id, external_id, title, prd_refs,
+          case_type: content.case_type, scenario_type: content.scenario_type, priority: content.priority});
+        if ([case_id, external_id, meta?.sync_key].some(key => weakCodes.has(key))) weak_cases.push({case_id, external_id, prd_refs, content, version: c.current_version});
+      }
+      return {mode: input.mode, source_id: b.synced_source_id, gap_source: 'design_review', target_req_ids: refs,
+        items: items.filter(i => refs.includes(i.req_id)), gaps, existing_cases, weak_cases,
+        weak_case_map: Object.fromEntries(weak_cases.flatMap(c => [[c.case_id, c.case_id], [c.external_id, c.case_id]]))};
+    }
     if (!['prd_diff_revision', 'prd_gap_addition'].includes(input.mode) || input.source_id !== b.synced_source_id ||
         state.watch.remote_state?.latest_confirmed_prd?.version > b.synced_prd_version) fail('请先同步新版 PRD');
     const revision = input.mode === 'prd_diff_revision';
@@ -402,12 +472,27 @@ export class CodeGateSync {
       items: b.synced_items.filter(item => refs.includes(item.req_id)),
       gaps: (state.watch.uncovered_gaps ?? []).filter(item => refs.includes(item.req_id))};
   }
+  async reviseDraft(id, local, candidate, expectedVersion, rationale) {
+    const draft = candidate.root_source;
+    if (local.root_source.assistant_revision_id === draft.stable_id) return;
+    const content = {...candidate.content, external_id: local.external_id};
+    const previous = versionOf(local).content;
+    content.steps = content.steps.map(step => {
+      const old = previous.steps[step.order - 1];
+      if (old?.action !== step.action || old.expected !== step.expected) return step;
+      return {...step, ...(old.verification_mode && {verification_mode:old.verification_mode}),
+        ...(old.manual_expected && {manual_expected:old.manual_expected})};
+    });
+    await this.caseManager.reviseCaseFromAssistant(id, local.case_id, {content, expected_version:expectedVersion, rationale, silent:true,
+      root_source_update:{assistant_revision_id:draft.stable_id, step_sources:draft.step_sources}});
+  }
   transfer(id, context, batchId, candidates) {
     return this.serial(id, async state => {
       const b = this.bound(state);
       if (b.synced_source_id !== context.source_id || state.watch.remote_state?.latest_confirmed_prd?.version > b.synced_prd_version)
         fail('草稿对应的 PRD 已变更，请重新修订');
       let result;
+      if (context.gap_source === 'design_review') return this.transferDesignGaps(id, state, context, batchId, candidates);
       if (context.target_case_id) {
         if (candidates.length !== 1) fail('原地修订每次只能确认一份草稿');
         const candidate = candidates[0];
@@ -415,19 +500,7 @@ export class CodeGateSync {
         const draftId = candidate.root_source.stable_id;
         if (local.root_source.assistant_revision_id === draftId && state.cases[local.case_id]?.last_transfer === batchId)
           return {batch_id: batchId, added: 0, imported_case_ids: [], matched_case_ids: [local.case_id]};
-        if (local.root_source.assistant_revision_id !== draftId) {
-          candidate.content.external_id = local.external_id;
-          for (const step of candidate.content.steps) {
-            const old = versionOf(local).content.steps[step.order - 1];
-            if (old?.action === step.action && old.expected === step.expected) {
-              if (old.verification_mode) step.verification_mode = old.verification_mode;
-              if (old.manual_expected) step.manual_expected = old.manual_expected;
-            }
-          }
-          await this.caseManager.reviseCaseFromAssistant(id, local.case_id, {content: candidate.content,
-            expected_version: context.target_version, rationale: 'PRD_DIFF_REVISION', silent: true,
-            root_source_update: {assistant_revision_id: draftId, step_sources: candidate.root_source.step_sources}});
-        }
+        await this.reviseDraft(id, local, candidate, context.target_version, 'PRD_DIFF_REVISION');
         result = {batch_id: batchId, added: 0, imported_case_ids: [], matched_case_ids: [local.case_id]};
       } else result = await this.caseManager.transferAssistantCases(id, batchId, candidates, {silent: true});
       const ids = [...result.imported_case_ids, ...result.matched_case_ids];
@@ -443,6 +516,58 @@ export class CodeGateSync {
       if (b.auto_sync_cases && ids.length) void this.syncCases(id, ids).catch(error => this.onError(error.message));
       return result;
     });
+  }
+  async transferDesignGaps(id, state, context, batchId, candidates) {
+    const {cases} = await this.store.getProject(id), b = state.binding;
+    const revisions = new Map(), additions = [], refsByDraft = new Map();
+    const missing = [...new Set(context.gaps.filter(g => g.kind !== 'weak_assertion').map(g => g.req_id))];
+    const resolveWeak = key => Object.hasOwn(context.weak_case_map, key) ? context.weak_case_map[key] : null;
+    for (const candidate of candidates) {
+      const {external_id} = candidate.content;
+      const explicit = resolveWeak(candidate.target_case_id), byCode = resolveWeak(external_id);
+      const target = explicit || byCode;
+      if ((candidate.target_case_id && !target) || (explicit && byCode && explicit !== byCode) || revisions.has(target)) fail('原地修订的目标用例不一致');
+      let refs = inferredRefs(candidate, b).filter(ref => context.target_req_ids.includes(ref));
+      if (target) {
+        const local = cases.find(c => c.case_id === target), frozen = context.weak_cases.find(c => c.case_id === target);
+        if (!local || (local.current_version !== frozen.version && local.root_source.assistant_revision_id !== candidate.root_source.stable_id)) fail('目标用例已变更，请重新预审');
+        const codes = [target, local.external_id, state.cases[target]?.sync_key];
+        refs = [...new Set([...refs, ...context.gaps.filter(g => g.kind === 'weak_assertion' &&
+          [...(g.case_ids ?? []), g.case_code].some(code => code && codes.includes(code))).map(g => g.req_id)])];
+        revisions.set(target, {candidate, local});
+      } else {
+        if (cases.some(c => c.external_id === external_id && c.root_source.stable_id !== candidate.root_source.stable_id)) throw Error('CASE_ASSISTANT_EXTERNAL_ID_CONFLICT');
+        refs = refs.filter(ref => missing.includes(ref));
+        if (!refs.length) {
+          if (missing.length !== 1) fail('请在新增用例的步骤中引用对应缺口的 PRD 条目');
+          refs = missing;
+        }
+        additions.push(candidate);
+      }
+      refsByDraft.set(candidate.root_source.stable_id, refs);
+    }
+    function link(caseId, draftId) {
+      const meta = state.cases[caseId] ??= identity(b);
+      Object.assign(meta, {prd_refs: [...new Set([...meta.prd_refs, ...refsByDraft.get(draftId)])],
+        refs_explicit: true, prd_sync_basis: basis(b), last_transfer: batchId});
+    }
+    const revised = [];
+    for (const [caseId, {candidate, local}] of revisions) {
+      await this.reviseDraft(id, local, candidate, local.current_version, 'DESIGN_REVIEW_WEAK_ASSERTION');
+      link(caseId, candidate.root_source.stable_id);
+      await this.save(id, state);
+      revised.push(caseId);
+    }
+    const result = additions.length ? await this.caseManager.transferAssistantCases(id, batchId, additions, {silent: true})
+      : {batch_id: batchId, added: 0, imported_case_ids: [], matched_case_ids: []};
+    const added = [...result.imported_case_ids, ...result.matched_case_ids];
+    if (added.length) {
+      for (const local of (await this.store.getProject(id)).cases.filter(c => added.includes(c.case_id))) link(local.case_id, local.root_source.stable_id);
+      await this.save(id, state);
+    }
+    const ids = [...added, ...revised];
+    if (b.auto_sync_cases && ids.length) void this.syncCases(id, ids).catch(error => this.onError(error.message));
+    return {...result, matched_case_ids: [...result.matched_case_ids, ...revised]};
   }
   async freezeBuildRecords(previous, next) {
     if (!next.source?.project_id) return;

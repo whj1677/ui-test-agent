@@ -1,3 +1,4 @@
+import {designFields} from '../web-v2/case-content-view.js';
 import { manualCheckFields } from '../web-v2/manual-check-plan.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -75,7 +76,7 @@ function editorHarness() {
   const item = {case_id:'c',external_id:'CASE-1',current_version:1};
   const version = {version:1,content};
   const context=vm.createContext({
-    manualCheckFields, state, location, document, URLSearchParams, encodeURIComponent, structuredClone, esc,
+    manualCheckFields, designFields, state, location, document, URLSearchParams, encodeURIComponent, structuredClone, esc,
     route:()=>({query:new URLSearchParams(location.hash.split('?')[1] || '')}),
     setBreadcrumb(){}, showPage(){}, hasExecutionFeedbackDraft:()=>false, render(){rendered++;},
     confirm(){confirms++;return allowLeave;}, FormData:class {get(key){return fields[key] ?? null;}},

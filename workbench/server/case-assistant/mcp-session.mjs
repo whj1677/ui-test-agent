@@ -1,3 +1,4 @@
+import {scenarioTypes, priorities} from '../cases/case-dimensions.mjs';
 import http from 'node:http';
 import { randomUUID, createHash } from 'node:crypto';
 import { extractDocxImages } from '../requirements/documents.mjs';
@@ -12,6 +13,7 @@ const reference = object({ reference_id: string, source_id: string, segment_id: 
 const step = object({ order: { type: 'integer', minimum: 1 }, action: textSchema(3000), expected: textSchema(3000),
   source_refs: { type: 'array', maxItems: 30, items: reference } }, ['order', 'action', 'expected', 'source_refs']);
 const testCase = object({ case_id: string, case_type: { type: 'string', enum: ['UI', 'BACKEND'] }, external_id: string,
+  scenario_type: {type: 'string', enum: scenarioTypes}, priority: {type: 'string', enum: priorities}, target_case_id: string,
   title: textSchema(500), module: textSchema(500), preconditions: textSchema(5000), test_data: textSchema(5000),
   steps: { type: 'array', maxItems: 100, items: step }, pending_questions: strings }, ['case_type', 'title', 'steps']);
 const observation = object({ source_id: string, image_id: string,
@@ -299,6 +301,7 @@ export class CaseAssistantMcpSession {
     return rawCases.map((item, caseIndex) => {
       if (item.steps.length > 100) fail('CASE_ASSISTANT_RESPONSE_LIMIT_EXCEEDED');
       return { case_id: text(item.case_id, 200, true), case_type: item.case_type,
+        ...Object.fromEntries(['scenario_type', 'priority', 'target_case_id'].filter(key => item[key]?.trim()).map(key => [key, text(item[key], 200)])),
         external_id: text(item.external_id, 200, true), title: text(item.title, 500), module: text(item.module, 500, true),
         preconditions: text(item.preconditions, 5000, true), test_data: text(item.test_data, 5000, true),
         steps: item.steps.map((entry, index) => {

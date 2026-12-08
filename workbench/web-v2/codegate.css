@@ -23,3 +23,19 @@
 #codegate-message { white-space:pre-wrap; overflow-wrap:anywhere }
 @media(max-width:680px) { #codegate-dialog .cg-columns { grid-template-columns:1fr } }
 
+
+.prd-switch, .prd-summary, .prd-item header, .prd-item li { display:flex; flex-wrap:wrap; align-items:center; gap:.45rem .75rem }
+.prd-switch .button { white-space:normal }
+.prd-coverage, .prd-item, [data-design-review] { min-width:0; overflow-wrap:anywhere }
+.prd-coverage .panel-header { flex-wrap:wrap }
+.prd-summary { margin-bottom:1rem; padding:.75rem; border-radius:8px; background:var(--soft) }
+.prd-item { margin:.7rem 0; padding:.85rem 1rem; border:1px solid var(--line); border-radius:8px }
+.prd-item h3, .prd-item h4 { margin:.25rem 0 }
+.prd-item ul { padding:0; list-style:none }
+.prd-item li { padding:.35rem 0; border-bottom:1px solid var(--line) }
+.prd-item li small { flex-basis:100%; color:var(--muted) }
+
+@media (max-width:480px) {
+  .prd-coverage :is(.badge,.button), .workspace:has(.prd-coverage) .test-progress-bar__action { white-space:normal; min-width:0 }
+  .workspace:has(.prd-coverage) .test-progress-bar__action { flex-wrap:wrap }
+}

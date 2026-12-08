@@ -1,3 +1,4 @@
+import {reviewLabel} from './prd-coverage-view.js';
 import {api} from './api.js';
 import {esc} from './workflow.js';
 import {caseAssistantApi} from './case-assistant-api.js';
@@ -53,12 +54,13 @@ async function refresh() {
     card.innerHTML = usable ? `<div class="cg-pill"><span title="${esc(b.requirement_title)}">CodeGate · ${esc(b.requirement_title)} v${esc(b.synced_prd_version)}</span>
       <details ${expanded ? 'open' : ''}><summary>同步 ▾</summary><div class="cg-menu">
       ${button('pull','拉取最新 PRD 与云端用例')}${button('sync','一键全量同步用例')}
-      ${button('check','检查 PRD 变更')}${button('impact','查看 PRD 变更影响',id)}${button('bind','切换关联需求')}
+      ${button('design-review','设计覆盖预审')}${button('check','检查 PRD 变更')}${button('impact','查看 PRD 变更影响',id)}${button('bind','切换关联需求')}
       <label><input type="checkbox" data-cg-auto ${b.auto_sync_cases ? 'checked' : ''}>确认后自动同步</label>
       ${button('settings','连接与账号设置')}</div></details></div>
       ${state.missing_req_ids.length ? button('addition-missing',`补全 ${state.missing_req_ids.length} 条缺失用例`) : ''}` : button('bind','关联 CodeGate 需求');
   }
   decorate(state);
+  if (document.querySelector('.prd-coverage')) document.dispatchEvent(new CustomEvent('codegate-coverage', {detail:{id, state}}));
 }
 async function settings() {
   const c = await api(root + 'config');
@@ -103,7 +105,7 @@ async function impact(id) {
     const m = s.cases[c.case_id];
     return m.remote_sync_status === 'needs_review' && !m.pending_sync_error?.conflict && m.requested_status !== 'deprecated';
   });
-  open('PRD 变更影响处理', `<p>${esc(b.requirement_title)} · 本地 v${b.synced_prd_version} ${behind ? '· 请先同步新版 PRD' : ''} ${button('pull-impact','同步新版 PRD')}</p>
+  open('PRD 变更影响处理', `<p>${esc(b.requirement_title)} · 本地 v${b.synced_prd_version} ${behind ? '· 请先同步新版 PRD' : ''} ${button('pull-impact','同步新版 PRD')} ${button('design-review','设计覆盖预审')}</p>
     ${s.missing_req_ids?.length ? `<section><h3>尚未关联用例的 PRD 条目</h3>${button('addition-missing','为全部缺失条目生成用例')}
     ${b.synced_items.filter(item => s.missing_req_ids.includes(item.req_id)).map(item =>
       `<article><strong>${esc(item.req_id)} · ${esc(itemText(item))}</strong> ${button('addition','生成用例',item.req_id)}</article>`).join('')}</section>` : ''}
@@ -115,6 +117,40 @@ async function impact(id) {
       ${clash ? `<details><summary>云端修订 r${clash.server_revision}</summary><pre>${esc(JSON.stringify(clash.server_case?.content_json,null,2))}</pre></details><div data-revision="${clash.server_revision}">${button('cloud','采用云端',c.case_id)} ${button('local','保留本地重试',c.case_id)}</div>` :
       (eligible.includes(c) ? button('acknowledge','确认无需修改',c.case_id,behind) : '') + button('revision','用助手修订该用例',c.case_id) + button('deprecate','停用废弃用例',c.case_id) + button('retry','重试同步',c.case_id)}</article>`;
     }).join('') || '<p>暂无待处理用例</p>'}</section></div>`, id);
+}
+const gapLabels = {missing_coverage:'漏测场景', partial_coverage:'覆盖不全', weak_assertion:'断言薄弱', evidence_check:'缺少步骤实证'};
+async function designReview(id, force = false) {
+  const hash = location.hash;
+  open('设计覆盖预审', '<section data-design-review role="status">正在读取预审状态…</section>', id);
+  const panel = dialog.querySelector('[data-design-review]');
+  const visible = () => dialog.open && panel.isConnected && hash === location.hash;
+  const url = base(id) + 'design-review';
+  async function update(initial = false) {
+    try {
+      let r = initial && force ? await post(url, {force:true}) : await api(url);
+      if (!visible()) return;
+      if (initial && !force && r.state === 'not_run') r = await post(url);
+      if (!visible()) return;
+      const gaps = r.gaps ?? [], a = r.alignment, dirty = r.local_dirty || r.stale;
+      panel.innerHTML = `<div class="prd-summary"><strong>${esc(reviewLabel(r.state))}</strong>
+        ${a ? `<span>已覆盖 PRD 条目 ${esc(a.reqs_covered)} / ${esc(a.reqs_total)}</span><span>已覆盖验收条件 ${esc(a.criteria_covered)} / ${esc(a.criteria_total)}</span>` : ''}
+        ${button('design-review-force','同步并重新预审')}</div>
+        ${dirty ? '<p class="notice warning">本地用例或 PRD 已变更，请先点击「同步并重新预审」刷新缺口。</p>' : ''}
+        ${r.detail ? `<p>${esc(r.detail)}</p>` : ''}
+        ${gaps.map((g,index) => `<article class="prd-item"><h3>${esc(g.req_id)} <span class="badge">${esc(gapLabels[g.kind] ?? g.kind)}</span></h3><p>${esc(g.summary)}</p>
+          <ul>${g.missing_criteria.map(c => `<li>${esc(c)}</li>`).join('')}</ul><p>${g.case_ids.map(esc).join(' · ')}</p>
+          <button class="button small" data-cg="addition" data-gap-source="design_review" data-value="${esc(g.req_id)}" data-gap-index="${index}" data-fingerprint="${esc(r.fingerprint)}">补充此缺口</button></article>`).join('')}
+        ${gaps.length ? `<button class="button primary" data-cg="addition-design-gaps">按预审缺口一键补全用例（${gaps.length} 项）</button>` : ''}`;
+      if (['queued', 'running'].includes(r.state)) timer = setTimeout(() => update(), 2000);
+      else reload();
+    } catch (error) {
+      if (visible()) {
+        panel.innerHTML = button('design-review-force','同步并重新预审');
+        notice(error.status === 404 ? '当前 CodeGate 服务未提供设计覆盖预审接口。' : detail(error));
+      }
+    }
+  }
+  await update(true);
 }
 async function editRefs(id, key) {
   const s = await api(base(id) + 'state');
@@ -157,6 +193,7 @@ async function act(el) {
   if (key === 'logout') { await post(root + 'logout'); dialog.close(); location.reload(); return; }
   if (key === 'bind') return binding(id);
   if (key === 'edit-refs') return editRefs(id, value);
+  if (key === 'design-review' || key === 'design-review-force') return designReview(id, key === 'design-review-force');
   if (key === 'report') return reportDialog(id, value, el.dataset.build, el.dataset.env);
   if (key === 'upload') {
     const create = val('batch') === 'new';
@@ -177,13 +214,22 @@ async function act(el) {
       report?.verification_reason].filter(Boolean).join(' · ')); el.hidden = true;
     return reviewStatus(id, result.batch_id, dialog.querySelector('#cg-acceptance'));
   }
-  if (key === 'revision' || key === 'addition' || key === 'addition-missing') {
+  if (['revision','addition','addition-missing','addition-design-gaps'].includes(key)) {
     const s = await api(base(id) + 'state');
+    const design = key === 'addition-design-gaps' || el.dataset.gapSource === 'design_review';
+    const review = s.watch.design_review;
+    if (design && (!review?.gaps?.length || review.stale || s.design_review_local_dirty ||
+        el.dataset.fingerprint && el.dataset.fingerprint !== review.fingerprint)) {
+      if (!dialog.open) open('设计覆盖预审', button('design-review-force','同步并重新预审'), id);
+      return notice('请先点击「同步并重新预审」刷新缺口后再补全用例。');
+    }
     if (s.watch.remote_state?.latest_confirmed_prd?.version > s.binding.synced_prd_version) throw Error('请先同步新版 PRD');
     if (key === 'addition-missing' && !s.missing_req_ids?.length) throw Error('当前 PRD 条目均已关联测试用例');
+    const refs = key === 'addition-design-gaps' ? [...new Set(review.gaps.map(g => g.req_id))] : key === 'addition-missing' ? s.missing_req_ids : [value];
     const conversation = await caseAssistantApi.create(id);
     await caseAssistantApi.send(id, conversation.id, {request_id:crypto.randomUUID(), mode:key === 'revision' ? 'prd_diff_revision' : 'prd_gap_addition',
-      source_id:s.binding.synced_source_id, ...(key === 'revision' ? {target_case_id:value} : {target_req_ids:key === 'addition-missing' ? s.missing_req_ids : [value]})});
+      source_id:s.binding.synced_source_id, ...(key === 'revision' ? {target_case_id:value} : {target_req_ids:refs}),
+      ...(design && {gap_source:'design_review'}), ...(el.dataset.gapIndex !== undefined && {gap_index:Number(el.dataset.gapIndex), fingerprint:review.fingerprint})});
     dialog.close();
     const destination = '#/projects/' + id + '/requirements';
     if (location.hash === destination) location.reload();
