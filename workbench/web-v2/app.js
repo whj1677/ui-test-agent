@@ -179,7 +179,7 @@ async function loadCaseAssistantFeature() {
   const ui = await loadWorkspaceModule('/workspace/case-assistant.js');
   if (!document.querySelector('#case-assistant-styles')) {
     const link = document.createElement('link'); link.id = 'case-assistant-styles'; link.rel = 'stylesheet'; link.href = '/workspace/case-assistant.css';
-    const themeLink = document.querySelector('#emerald-theme');
+    const themeLink = document.querySelector('#apple-liquid-glass-theme');
     themeLink ? document.head.insertBefore(link, themeLink) : document.head.append(link);
   }
   return ui;
@@ -190,7 +190,7 @@ async function loadBackendFeature() {
   Object.assign(batchReasons, loadedBackendUi.backendReasons);
   if (!document.querySelector('#backend-styles')) {
     const link = document.createElement('link'); link.id = 'backend-styles'; link.rel = 'stylesheet'; link.href = '/workspace/backend.css';
-    const themeLink = document.querySelector('#emerald-theme');
+    const themeLink = document.querySelector('#apple-liquid-glass-theme');
     themeLink ? document.head.insertBefore(link, themeLink) : document.head.append(link);
   }
   return loadedBackendUi;
@@ -2150,6 +2150,13 @@ async function render(force = false) {
     return await renderCases(project);
   } catch (error) { if (!signal.aborted && error?.name !== 'AbortError' && epoch === renderEpoch && location.hash === requestedHash) showFatal(error); }
 }
+
+const workspaceHeader = document.querySelector('.workspace-header');
+function updateScrollEdge() {
+  workspaceHeader?.classList.toggle('scrolled', window.scrollY > 8);
+}
+window.addEventListener('scroll', updateScrollEdge, { passive: true });
+updateScrollEdge();
 
 window.addEventListener('hashchange', () => { if (state.allowNavigation) { state.allowNavigation = false; void render(); return; } if (isDirty() && !confirm('当前修改尚未保存，离开后草稿会丢失。是否继续？')) { history.forward(); return; } state.editing = null; state.environmentDirty = false; void render(); });
 await render(true);

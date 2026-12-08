@@ -112,7 +112,7 @@ export function openBackendBulkReview({ project, items, onUpdated = async () => 
   const active = () => !disposed && location.hash === initialHash && isCurrent();
   if (!document.querySelector('#backend-styles')) {
     const link = document.createElement('link'); link.id = 'backend-styles'; link.rel = 'stylesheet'; link.href = '/workspace/backend.css';
-    const themeLink = document.querySelector('#emerald-theme');
+    const themeLink = document.querySelector('#apple-liquid-glass-theme');
     themeLink ? document.head.insertBefore(link, themeLink) : document.head.append(link);
   }
   const backdrop = document.createElement('div'); backdrop.className = 'modal-backdrop';
