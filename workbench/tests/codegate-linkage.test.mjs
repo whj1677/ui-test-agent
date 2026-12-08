@@ -406,7 +406,7 @@ test('冻结运行与批次：轻量 multipart、即时建批、范围拒绝、�
   assert.equal(stale.status,409); assert.match(stale.value.detail,/旧 PRD/); assert.equal(f.remote.reports.length,1);
   const mixed=await make({scope:'project_latest',group_key:'latest_per_case'});
   const denied=await send({report_id:mixed.report_id,create_batch:true});
-  assert.equal(denied.status,409); assert.match(denied.value.detail,/混合多版本/);
+  assert.equal(denied.status,409); assert.match(denied.value.detail,/全项目最新汇总仅限本地预览/);
   assert.equal(f.remote.batches.length,1);
 });
 test('轮询定时器在 30 秒触发、按配置继续且可关闭',async t=>{
@@ -512,7 +512,7 @@ if (process.env.CODEGATE_TEST_OFFICIAL === '1') test('正式 4322 工作台连�
   if (projects.length) {
     const id=projects[0].project_id;
     await page.goto(origin+'/workspace/#/projects/'+id+'/cases');
-    await page.locator('#codegate-project').getByRole('button',{name:'关联 CodeGate 需求'}).waitFor();
+    if (!config.authenticated) await page.getByRole('button',{name:'连接 CodeGate'}).waitFor();
     const before=projects[0].revision;
     assert.equal((await fetch(origin+'/api/case-library/projects/'+id).then(r=>r.json())).revision,before);
   }
@@ -522,7 +522,7 @@ if (process.env.CODEGATE_TEST_OFFICIAL === '1') test('正式 4322 工作台连�
 test('report push dialog prefills the frozen build and environment', async t => {
   const project = {project_id:'project-test'}, reportId = 'report-test';
   const base = '/api/case-library/projects/' + project.project_id;
-  const snapshot = {report_id:reportId, scope:'native_task', codegate_context:{build_label:'build-172', environment:'QA "华东"'}};
+  const snapshot = {report_id:reportId, scope:'native_task', codegate_upload:{eligible:true,build_label:'build-172',environment:'QA "华东"'}, codegate_context:{build_label:'build-172', environment:'QA "华东"'}};
   const responses = new Map([
     [base + '/reports/' + reportId, snapshot], [base + '/codegate/package', {batches:[]}],
     [base + '/codegate/state', {cases:{}}], ['/api/codegate/config', {}], ['/api/codegate/alerts', []],
@@ -644,4 +644,33 @@ test('T-TA-02 批量回执仅推进 aligned，响应不完整时两条基准都�
   assert.equal(meta.b.prd_sync_basis.reviewed_prd_id,11);
   assert.equal(state.watch.remote_state.case_summary.needs_review,1);
   assert.equal(state.watch.unread_alert,true);
+});
+
+test('缺失条目单独展示，冲突计数与稍后提醒按修订去重',async t=>{
+  const f=await fixture(t);await f.bind();
+  assert.ok((await f.sync.status(f.id)).missing_req_ids.length);
+  await f.sync.serial(f.id,async s=>{s.watch.unread_alert=true;await f.sync.save(f.id,s);});
+  assert.deepEqual(await f.sync.alerts(),[]);assert.equal((await f.sync.read(f.id)).watch.unread_alert,false);
+  f.remote.seed('one');await f.sync.pullCases(f.id);
+  const clash=revision=>f.sync.serial(f.id,async s=>{
+    Object.values(s.cases)[0].pending_sync_error={conflict:{server_revision:revision}};
+    await f.sync.save(f.id,s);
+  });
+  await clash(2);let [alert]=await f.sync.alerts();assert.equal(alert.conflict_count,1);assert.equal(alert.needs_review_count,0);
+  assert.match(alert.summary,/1 个同步冲突/);
+  await f.sync.update(f.id,'dismiss',{});await f.sync.poll();assert.deepEqual(await f.sync.alerts(),[]);
+  await clash(3);assert.equal((await f.sync.alerts()).length,1);
+});
+
+test('报告资格覆盖范围、混版、登录、绑定地址、冻结上下文和构建环境',async t=>{
+  const f=await fixture(t);const check=r=>f.sync.uploadEligibility(f.id,r);
+  const snap={scope:'native_task',codegate_server_url:f.config.base_url,codegate_context:{requirement_id:2,build_label:'v2',environment:'qa'}};
+  assert.match((await check({...snap,scope:'project_latest'})).reason,/仅限本地预览/);
+  assert.match((await check({...snap,codegate_mixed_prd:true})).reason,/跨 PRD/);
+  assert.match((await check(snap)).reason,/尚未关联/);await f.bind();
+  for (const scope of ['run','batch','native_task']) assert.deepEqual(await check({...snap,scope}),{eligible:true,reason:null,build_label:'v2',environment:'qa'});
+  for (const override of [{codegate_context:null},{codegate_context:{requirement_id:9}},{codegate_server_url:'other'}])
+    assert.match((await check({...snap,...override})).reason,/冻结上下文/);
+  f.client.token=null;assert.match((await check(snap)).reason,/尚未关联/);
+  f.client.config.base_url='http://localhost:9999';assert.match((await check(snap)).reason,/重新关联需求/);
 });

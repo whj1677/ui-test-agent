@@ -8,6 +8,9 @@ import { PassThrough } from 'node:stream';
 import { createNativeDshRuntime, NATIVE_DSH_VERSION } from '../server/native-dsh/runtime.mjs';
 import { BROWSER_BRIDGE_PATCH_PATH } from '../server/native-dsh/browser-bridge.mjs';
 
+import {createDshSettings} from '../server/native-dsh/dsh-settings.mjs';
+import {NativeDshManager} from '../server/native-dsh/manager.mjs';
+
 const testKey = 'engineering-only-key-not-real', launchToken = 'engineering_launch_token_not_real';
 async function fixture() {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'native-dsh-host-'));
@@ -17,7 +20,7 @@ async function fixture() {
   await fs.writeFile(dshBin, '// fake CLI: never executed\n');
   await fs.writeFile(path.join(packageRoot, 'package.json'), JSON.stringify({ name: '@deepseek-ai/dsh', version: NATIVE_DSH_VERSION, bin: { dsh: 'lib/bin.js' } }));
   return { root, packageRoot, options: { dshBin, dshHome: path.join(root, 'managed-home'), workspace, startupTimeoutMs: 300, stopTimeoutMs: 200,
-    environment: { SystemRoot: 'C:/Windows', DEEPSEEK_API_KEY: testKey, DSH_HOME: path.join(root, 'user-home'), NODE_OPTIONS: '--unsafe', PERSONAL_SECRET: 'secret' } },
+    environment: { SystemRoot: 'C:/Windows', DEEPSEEK_API_KEY: testKey, DSH_HOME: path.join(root, 'user-home'), DSH_PERMISSION_MODE:'uncontrolled', NODE_OPTIONS: '--unsafe', PERSONAL_SECRET: 'secret' } },
   close: () => fs.rm(root, { recursive: true, force: true }) };
 }
 
@@ -39,6 +42,7 @@ function processes({ output = `dsh web: http://127.0.0.1:39999/?token=${launchTo
     child.emit('close', 0, null);
   };
   return { spawn, terminate, children, launches, stopped,
+    lockChecks:{processIdentity:pid=>({source:'windows-cim-creation-v1',pid,created_at:'2026-10-29T08:00:00.1234567Z'})},
     credentials: async ({ useStoredCredentials }) => useStoredCredentials ? null : ({ apiKey: testKey, baseUrl: 'https://api.deepseek.com', source: 'test' }) };
 }
 
@@ -55,7 +59,7 @@ test('managed host uses the fixed version, private home, loopback port zero and 
     assert.equal(p.launches[0].options.env.DSH_HOME, f.options.dshHome);
     assert.equal(p.launches[0].options.env.DEEPSEEK_API_KEY, testKey);
     assert.equal(p.launches[0].options.env.DEEPSEEK_BASE_URL, undefined);
-    assert.equal(p.launches[0].options.env.DSH_PERMISSION_MODE, undefined);
+    assert.equal(p.launches[0].options.env.DSH_PERMISSION_MODE, 'danger-full-access');
     assert.equal(p.launches[0].options.env.NODE_OPTIONS, undefined); assert.equal(p.launches[0].options.env.PERSONAL_SECRET, undefined);
     assert.equal(runtime.inspect().state, 'RUNNING'); assert.equal(runtime.inspect().version, NATIVE_DSH_VERSION);
     assert.ok(!JSON.stringify(events).includes(launchToken)); assert.ok(!JSON.stringify(events).includes(testKey));
@@ -156,7 +160,7 @@ test('stop during startup is terminal and unexpected exit invalidates readiness'
   const runtime = createNativeDshRuntime(f.options, p);
   try {
     const started = runtime.start(); started.catch(() => {});
-    while (!p.children.length) await new Promise(resolve => setTimeout(resolve, 5));
+    while (!p.children.length) await Promise.race([started,new Promise(resolve => setTimeout(resolve, 5))]);
     await runtime.stop(); await assert.rejects(started, /START_CANCELLED/);
     assert.equal(runtime.inspect().state, 'STOPPED'); assert.equal(p.stopped.length, 1);
     const q = processes(), next = createNativeDshRuntime(f.options, q);
@@ -164,4 +168,38 @@ test('stop during startup is terminal and unexpected exit invalidates readiness'
     assert.equal(next.inspect().state, 'ERROR'); assert.equal(next.inspect().publicUrl, null);
     await next.stop();
   } finally { await runtime.stop(); await f.close(); }
+});
+
+test('permission settings persist atomically, default to full access and reject unknown fields and modes', async t => {
+  const f = await fixture(); t.after(f.close);
+  const settings = createDshSettings(f.root);
+  assert.equal(await settings.read(),'danger-full-access');
+  assert.deepEqual(await settings.status(),{permission_mode:'danger-full-access',runtime_permission_mode:null,status:'saved_next_run',applied:false});
+  await settings.save('workspace-write');
+  assert.equal(await createDshSettings(f.root).read(),'workspace-write');
+  await assert.rejects(settings.save('auto'),{code:'DSH_PERMISSION_MODE_INVALID'});
+  await fs.writeFile(path.join(f.root,'dsh-settings.json'),JSON.stringify({permission_mode:'workspace-write',NODE_OPTIONS:'invalid'}));
+  await assert.rejects(settings.read(),{code:'DSH_PERMISSION_MODE_INVALID'});
+});
+
+test('permission change stops idle hosts, defers busy hosts, and resets only after stop',async t=>{
+  const f=await fixture(), p=processes(), settings=createDshSettings(f.root);
+  const runtime=createNativeDshRuntime({...f.options,permissionMode:settings.read},p);
+  t.after(async()=>{await runtime.stop();await f.close();});
+  let resets=0;
+  const manager=new NativeDshManager({root:f.root,dshSettings:settings,runtime,client:{resetConnection(){
+    assert.equal(runtime.inspect().permission_mode,null);resets++;
+  }}});
+  await runtime.start();
+  assert.equal((await manager.permissionStatus()).status,'applied');
+  manager.active={};
+  assert.equal((await manager.savePermission('workspace-write')).status,'pending_after_task');
+  await manager.applyPendingPermission();assert.equal(resets,0);
+  await manager.finishTask(manager.active);
+  assert.equal(resets,1);assert.equal((await manager.permissionStatus()).status,'saved_next_run');
+  await runtime.start(); assert.equal(runtime.inspect().permission_mode,'workspace-write');
+  assert.equal(p.launches.at(-1).options.env.DSH_PERMISSION_MODE,'workspace-write');
+  assert.equal((await manager.savePermission('danger-full-access')).applied,false);assert.equal(resets,2);
+  const invalid=createNativeDshRuntime({...f.options,permissionMode:'auto'},p);
+  await assert.rejects(invalid.start(),{code:'DSH_PERMISSION_MODE_INVALID'});assert.equal(p.launches.length,2);
 });

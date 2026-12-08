@@ -40,17 +40,23 @@ async function refresh() {
   const seq = ++refreshSequence, id = currentProject();
   const [config, alerts, state] = await Promise.all([api(root + 'config'), api(root + 'alerts'), id && api(base(id) + 'state')]);
   if (seq !== refreshSequence || id !== currentProject()) return;
-  connection.textContent = config.base_url ? `CodeGate ${config.authenticated ? '已登录' : '已配置'} · ${config.base_url} · ${config.username}` : '连接 CodeGate';
+  const usable = Boolean(config.authenticated && state?.binding && !state.rebind_required);
+  connection.hidden = usable;
+  connection.textContent = config.authenticated ? 'CodeGate 账号' : '连接 CodeGate';
   const alert = document.querySelector('#codegate-alert');
   alert.hidden = !alerts.length;
-  alert.innerHTML = alerts.map(a => `<div>⚠ 需求《${esc(a.title)}》PRD 已更新：${esc(a.summary || '有用例待复核')} ${button('impact', '查看影响', a.project_id)} ${button('dismiss', '关闭提醒', a.project_id)}</div>`).join('');
-  card.hidden = !id;
-  if (id) {
+  alert.innerHTML = alerts.map(a => `<div><strong>${esc(a.title)}</strong> · ${esc(a.summary)} ${button('impact','去处理变更影响',a.project_id)} ${button('dismiss','稍后提醒',a.project_id)}</div>`).join('');
+  card.hidden = !id || !config.authenticated;
+  if (!card.hidden) {
+    const b = state.binding, expanded = card.dataset.project === id && card.querySelector('details')?.open;
     card.dataset.project = id;
-    const b = state.binding, usable = b && !state.rebind_required;
-    const missing = usable && state.missing_req_ids?.length > 0
-      ? button('addition-missing', `AI 生成缺失条目用例（${state.missing_req_ids.length}）`) : '';
-    card.innerHTML = `<strong>CodeGate 需求</strong><span>${state.rebind_required ? '服务地址已切换，请重新关联' : b ? esc(b.project_name + ' / ' + b.requirement_title + ' · v' + b.synced_prd_version) : '尚未关联'}</span>${button('bind','关联 CodeGate 需求')}${usable ? button('pull','拉取最新 PRD 与云端用例') + button('sync','一键全量同步用例') + button('check','立即检查 PRD 变更') + button('impact','查看 PRD 变更影响',id) + missing + `<label><input type="checkbox" data-cg-auto ${b.auto_sync_cases ? 'checked' : ''}>确认后自动同步</label>` : ''}`;
+    card.innerHTML = usable ? `<div class="cg-pill"><span title="${esc(b.requirement_title)}">CodeGate · ${esc(b.requirement_title)} v${esc(b.synced_prd_version)}</span>
+      <details ${expanded ? 'open' : ''}><summary>同步 ▾</summary><div class="cg-menu">
+      ${button('pull','拉取最新 PRD 与云端用例')}${button('sync','一键全量同步用例')}
+      ${button('check','检查 PRD 变更')}${button('impact','查看 PRD 变更影响',id)}${button('bind','切换关联需求')}
+      <label><input type="checkbox" data-cg-auto ${b.auto_sync_cases ? 'checked' : ''}>确认后自动同步</label>
+      ${button('settings','连接与账号设置')}</div></details></div>
+      ${state.missing_req_ids.length ? button('addition-missing',`补全 ${state.missing_req_ids.length} 条缺失用例`) : ''}` : button('bind','关联 CodeGate 需求');
   }
   decorate(state);
 }
@@ -114,12 +120,14 @@ async function editRefs(id, key) {
   const s = await api(base(id) + 'state');
   open('关联 PRD 条目', s.binding.synced_items.map(i => `<label><input type="checkbox" name="ref" value="${esc(i.req_id)}" ${s.cases[key]?.prd_refs.includes(i.req_id) ? 'checked' : ''}>${esc(i.req_id)} · ${esc(itemText(i))}</label>`).join('') + button('refs-save','确认关联',key), id);
 }
-async function reportDialog(id, reportId, buildLabel, environment) {
+export async function reportDialog(id, reportId, buildLabel, environment) {
+  const route = location.hash;
   const [pkg, s] = await Promise.all([api(base(id) + 'package'), api(base(id) + 'state')]);
-  open('一键回传到 CodeGate', `${Object.values(s.cases).some(c => c.remote_sync_status === 'needs_review') ? '<p class="cg-review">仍有旧 PRD 用例待复核。报告将按执行时冻结的版本核验。</p>' : ''}
+  if (id !== currentProject() || route !== location.hash) return;
+  open('上传到 CodeGate', `${Object.values(s.cases).some(c => c.remote_sync_status === 'needs_review') ? '<p class="cg-review">仍有旧 PRD 用例待复核。报告将按执行时冻结的版本核验。</p>' : ''}
     ${select('batch', [...pkg.batches.filter(b => b.writable).map(b => [b.id,b.build_label + ' · ' + b.environment]), ['new','新建批次']], '目标批次')}
     <fieldset id="cg-new-batch"><label>构建号<input name="build" value="${esc(buildLabel || '')}"></label><label>环境<input name="environment" value="${esc(environment || '')}"></label></fieldset>
-    ${button('upload','回传冻结报告',reportId)}<pre id="cg-acceptance"></pre>`, id);
+    ${button('upload','回传冻结报告',reportId).replace('class="button"','class="button primary"')}<pre id="cg-acceptance"></pre>`, id);
   dialog.querySelector('#cg-new-batch').hidden = val('batch') !== 'new';
 }
 async function reviewStatus(id, batchId, node) {
@@ -144,13 +152,12 @@ async function act(el) {
     const config = {base_url: address.includes('://') ? address : 'http://' + address, username: val('username'), password: val('password'), poll_interval_seconds: Number(val('interval'))};
     const result = await post(root + 'test', config);
     if (key === 'test') return notice('登录成功 · ' + (result.name || config.username));
-    await post(root + 'config', config); await api(root + 'projects'); dialog.close(); return refresh();
+    await post(root + 'config', config); await api(root + 'projects'); dialog.close(); location.reload(); return;
   }
-  if (key === 'logout') { await post(root + 'logout'); dialog.close(); return refresh(); }
+  if (key === 'logout') { await post(root + 'logout'); dialog.close(); location.reload(); return; }
   if (key === 'bind') return binding(id);
   if (key === 'edit-refs') return editRefs(id, value);
   if (key === 'report') return reportDialog(id, value, el.dataset.build, el.dataset.env);
-  if (key === 'report-mixed') throw Error('请从单次运行或测试批次推送，避免混合多版本执行结果');
   if (key === 'upload') {
     const create = val('batch') === 'new';
     if (create && (!val('build').trim() || !val('environment').trim())) throw Error('请填写构建号和环境');
@@ -202,8 +209,14 @@ function showError(error) {
   if (!dialog.open) open('CodeGate', '');
   notice(detail(error));
 }
+function closeMenu(focus = false) {
+  const menu = document.querySelector('#codegate-project details[open]');
+  if (menu) { menu.open = false; if (focus) menu.querySelector('summary').focus(); }
+}
+document.addEventListener('keydown', event => { if (event.key === 'Escape') closeMenu(true); });
 document.addEventListener('click', async event => {
   const el = event.target.closest('[data-cg]');
+  if (el || !event.target.closest('.cg-pill')) closeMenu();
   if (!el || el.disabled) return;
   el.disabled = true;
   try { await act(el); } catch (error) { showError(error); }

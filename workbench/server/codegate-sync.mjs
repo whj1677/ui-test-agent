@@ -7,7 +7,7 @@ import {CodeGateError} from './codegate-client.mjs';
 import {structuredReportSnapshot} from './report-snapshots.mjs';
 
 const blank = () => ({binding: null, watch: {last_checked_at: null, remote_state: null,
-  last_notified_prd_id: null, last_notified_signature: null, unread_alert: false}, cases: {}});
+  dismissed: null, unread_alert: false}, cases: {}});
 const basis = b => ({reviewed_prd_id: b.synced_prd_id, reviewed_prd_content_sha256: b.synced_content_sha256});
 const versionOf = c => c.versions.find(v => v.version === c.current_version);
 const fail = message => { throw new CodeGateError(409, message); };
@@ -61,10 +61,37 @@ function prdCurrent(state) {
   const latest = state.watch.remote_state?.latest_confirmed_prd;
   return !latest || latest.id === state.binding.synced_prd_id && latest.content_sha256 === state.binding.synced_content_sha256;
 }
-function reconcileUnreadAlert(state, localCases) {
-  const count = localCases.filter(c => state.cases[c.case_id]?.remote_sync_status === 'needs_review').length;
-  if (state.watch.remote_state) state.watch.remote_state.case_summary.needs_review = count;
-  if (prdCurrent(state) && !count && !missingReqIds(state, localCases).length) state.watch.unread_alert = false;
+function alertChanges(state, localCases) {
+  const local = localCases.map(c => state.cases[c.case_id]).filter(Boolean);
+  const affected = local.filter(m => m.remote_sync_status === 'needs_review')
+    .map(m => [m.sync_key, m.review_revision ?? m.base_server_revision]);
+  const known = new Set(Object.values(state.cases).map(m => m.sync_key));
+  for (const pair of state.watch.remote_affected ?? []) if (!known.has(pair[0])) affected.push(pair);
+  const conflicts = local.filter(m => m.pending_sync_error?.conflict)
+    .map(m => [m.sync_key, m.pending_sync_error.conflict.server_revision]);
+  return {latest_prd_id:state.watch.remote_state?.latest_confirmed_prd?.id ?? state.binding.synced_prd_id,
+    affected_signature:affected.map(pair => JSON.stringify(pair)).sort(),
+    conflict_signature:conflicts.map(pair => JSON.stringify(pair)).sort()};
+}
+
+function reconcileUnreadAlert(state, cases) {
+  const changes = alertChanges(state, cases), dismissed = state.watch.dismissed;
+  state.watch.unread_alert = Boolean(!prdCurrent(state) && changes.latest_prd_id !== dismissed?.latest_prd_id ||
+    ['affected_signature','conflict_signature'].some(key => changes[key].some(value => !dismissed?.[key].includes(value))));
+  if (state.watch.remote_state) state.watch.remote_state.case_summary.needs_review = changes.affected_signature.length;
+  if (prdCurrent(state) && !changes.affected_signature.length && !changes.conflict_signature.length) delete state.watch.dismissed;
+  return changes;
+}
+
+export function reportUploadEligibility(snapshot, binding = null, reason = '尚未关联 CodeGate 需求') {
+  const deny = reason => ({eligible:false, reason});
+  if (!['run','batch','native_task'].includes(snapshot.scope)) return deny('全项目最新汇总仅限本地预览，请从固定任务/批次上传');
+  if (snapshot.codegate_mixed_prd) return deny('该快照跨 PRD 版本，请改选单次运行上传');
+  if (reason) return deny(reason);
+  const context = snapshot.codegate_context;
+  if (!context || context.requirement_id !== binding.requirement_id || snapshot.codegate_server_url !== binding.server_url)
+    return deny('该快照缺少当前需求的冻结上下文，请重新执行后上传');
+  return {eligible:true, reason:null, build_label:context.build_label || '', environment:context.environment || ''};
 }
 
 export class CodeGateSync {
@@ -153,6 +180,7 @@ export class CodeGateSync {
       prd_refs: row.prd_item_ids, refs_explicit: true, prd_sync_basis: {reviewed_prd_id: row.prd_id, reviewed_prd_content_sha256: row.prd_content_sha256},
       remote_sync_status: row.sync_status, impact_reason: row.impact_reason, requested_status: null, pending_request: null, pending_sync_error: null,
       last_synced_content_sha256: versionOf(local).content_sha256, remote_content_sha256: row.content_sha256};
+    reconcileUnreadAlert(state, (await this.store.getProject(id)).cases);
     await this.save(id, state);
   }
   pullCases(id) {
@@ -217,6 +245,7 @@ export class CodeGateSync {
         const clash = error.detail?.conflicts?.find(row => row.sync_key === meta.sync_key);
         meta.pending_sync_error = {message: error.message, ...(clash && {conflict: clash})};
       }
+      reconcileUnreadAlert(state, project.cases);
       await this.save(id, state);
       throw error;
     }
@@ -234,7 +263,10 @@ export class CodeGateSync {
   update(id, action, input) {
     return this.serial(id, async state => {
       const b = this.bound(state);
-      if (action === 'dismiss') state.watch.unread_alert = false;
+      if (action === 'dismiss') {
+        state.watch.dismissed = alertChanges(state, (await this.store.getProject(id)).cases);
+        state.watch.unread_alert = false;
+      }
       else if (action === 'acknowledge' || action === 'acknowledge-all') {
         if (!prdCurrent(state)) fail('请先同步新版 PRD');
         const {cases} = await this.store.getProject(id);
@@ -280,6 +312,23 @@ export class CodeGateSync {
       .map(async e => [e.name, await this.read(e.name)]));
     return states.filter(([, s]) => s.binding && s.binding.server_url === this.client.config.base_url);
   }
+  async alerts() {
+    const alerts = [];
+    for (const [project_id] of await this.bindings()) {
+      await this.serial(project_id, async state => {
+        const unread = state.watch.unread_alert;
+        const changes = reconcileUnreadAlert(state, (await this.store.getProject(project_id)).cases);
+        if (unread !== state.watch.unread_alert) await this.save(project_id, state);
+        if (!state.watch.unread_alert) return;
+        const prd_updated = !prdCurrent(state), needs_review_count = changes.affected_signature.length,
+          conflict_count = changes.conflict_signature.length;
+        const summary = [prd_updated && '云端确认版 PRD 已更新', needs_review_count && needs_review_count + ' 条用例待复核',
+          conflict_count && conflict_count + ' 个同步冲突待解决'].filter(Boolean).join('，');
+        alerts.push({project_id, title:state.binding.requirement_title, summary, prd_updated, needs_review_count, conflict_count});
+      });
+    }
+    return alerts;
+  }
   poll() {
     this.polling ??= this.checkBindings().finally(() => { this.polling = null; });
     return this.polling;
@@ -301,7 +350,7 @@ export class CodeGateSync {
           if (item.sync_status === 'needs_review') affected.push([item.sync_key, item.server_revision]);
           const meta = Object.values(state.cases).find(m => m.sync_key === item.sync_key);
           if (!meta) continue;
-          Object.assign(meta, {remote_sync_status: item.sync_status, impact_reason: item.impact_reason});
+          Object.assign(meta, {remote_sync_status: item.sync_status, review_revision:item.server_revision, impact_reason: item.impact_reason});
           if (meta.remote_content_sha256 === item.content_sha256 && !meta.pending_sync_error &&
               JSON.stringify(meta.prd_refs) === JSON.stringify(item.prd_item_ids)) {
             meta.base_server_revision = item.server_revision;
@@ -309,12 +358,7 @@ export class CodeGateSync {
           }
         }
       }
-      const signature = JSON.stringify(affected.sort(([a], [b]) => a.localeCompare(b)));
-      const latestId = row.latest_confirmed_prd?.id;
-      if (row.changed && latestId !== watch.last_notified_prd_id || affected.length && signature !== watch.last_notified_signature)
-        watch.unread_alert = true;
-      Object.assign(watch, {remote_state: row, last_checked_at: new Date().toISOString(), last_notified_prd_id: latestId,
-        last_notified_signature: signature, uncovered_gaps: row.uncovered_gaps});
+      Object.assign(watch, {remote_state:row, remote_affected:affected, last_checked_at:new Date().toISOString(), uncovered_gaps:row.uncovered_gaps});
       if (row.prd_diff) watch.prd_diff = row.prd_diff;
       reconcileUnreadAlert(state, (await this.store.getProject(id)).cases);
       await this.save(id, state);
@@ -429,28 +473,36 @@ export class CodeGateSync {
           prd_refs: meta?.prd_refs ?? [], case_code: item.external_id, actual_executed_at: executed_at};
       })};
   }
+  uploadBindingReason(binding) {
+    if (binding && binding.server_url !== this.client.config.base_url) return 'CodeGate 服务地址已变更，请重新关联需求';
+    return binding && this.client.publicConfig().authenticated ? null : '尚未关联 CodeGate 需求';
+  }
+  async uploadEligibility(id, snapshot, state) {
+    const {binding} = state ?? await this.read(id);
+    return reportUploadEligibility(snapshot, binding, this.uploadBindingReason(binding));
+  }
   async pushReport(id, input) {
     const snapshot = await this.reportSnapshots.get(input.report_id, id);
-    if (!['run', 'batch', 'native_task'].includes(snapshot.scope)) fail('请从单次运行或测试批次推送，避免混合多版本执行结果');
-    if (snapshot.codegate_mixed_prd) fail('批次执行期间 PRD 绑定已变化，请从单次运行推送');
-    const b = this.bound(await this.read(id));
-    if (!snapshot.codegate_context || snapshot.codegate_server_url !== b.server_url || snapshot.codegate_context.requirement_id !== b.requirement_id)
-      fail('该执行缺少当前需求的冻结上下文，请重新运行');
-    const pkg = await this.client.fetchPrdPackage(b.requirement_id);
-    let batchId = input.batch_id;
-    if (this.client.config.base_url !== b.server_url) fail('CodeGate 地址已变更');
-    if (input.create_batch) batchId = (await this.client.createBatch(b.requirement_id, {build_label: input.build_label, environment: input.environment})).id;
-    else if (!pkg.batches.some(batch => batch.id === batchId)) fail('请选择此需求的批次');
-    if (this.client.config.base_url !== b.server_url) fail('CodeGate 地址已变更');
-    const report = structuredReportSnapshot(snapshot);
-    delete report.codegate_server_url;
-    try {
-      const result = await this.client.uploadReport(batchId, report);
-      return {batch_id: batchId, result};
-    } catch (error) {
-      if (error instanceof CodeGateError) error.batch_id = batchId;
-      throw error;
-    }
+    return this.serial(id, async state => {
+      const eligibility = await this.uploadEligibility(id, snapshot, state);
+      if (!eligibility.eligible) fail(eligibility.reason);
+      const b = state.binding;
+      const pkg = await this.client.fetchPrdPackage(b.requirement_id);
+      let batchId = input.batch_id;
+      if (this.client.config.base_url !== b.server_url) fail('CodeGate 地址已变更');
+      if (input.create_batch) batchId = (await this.client.createBatch(b.requirement_id, {build_label: input.build_label, environment: input.environment})).id;
+      else if (!pkg.batches.some(batch => batch.id === batchId)) fail('请选择此需求的批次');
+      if (this.client.config.base_url !== b.server_url) fail('CodeGate 地址已变更');
+      const report = structuredReportSnapshot(snapshot);
+      delete report.codegate_server_url;
+      try {
+        const result = await this.client.uploadReport(batchId, report);
+        return {batch_id: batchId, result};
+      } catch (error) {
+        if (error instanceof CodeGateError) error.batch_id = batchId;
+        throw error;
+      }
+    });
   }
 }
 

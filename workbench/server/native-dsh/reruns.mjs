@@ -241,7 +241,7 @@ export function createNativeRerun(manager, projectId, input = {}) {
       const sourceRefs = new Map(selected.map(({selection, index, ref}) => [selection.case_id, {index, ref}]));
       const active = { projectId, taskId: task.id, task, sourceRefs, controller: new AbortController(), token: randomUUID() + randomUUID(), executePromise: null };
       manager.active = active;
-      manager.completion = processNativeRerun(manager, active, task, volumePaths, defaultSession).finally(() => { if (manager.active === active && !active.unconfirmed) manager.active = null; });
+      manager.completion = processNativeRerun(manager, active, task, volumePaths, defaultSession).finally(() => manager.finishTask(active));
       manager.completion.catch(() => {});
       return structuredClone(task);
     } finally { manager.starting = false; }

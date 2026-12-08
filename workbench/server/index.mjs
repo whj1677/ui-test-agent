@@ -46,6 +46,7 @@ import { confirmDesignedCases } from './cases/design.mjs';
 import { deploymentPolicy } from './licensing/deployment-policy.mjs';
 import { ensureLicensedStartup } from './licensing/activation.mjs';
 import { FrontendHandoffs } from './frontend-handoffs.mjs';
+import {createDshSettings} from './native-dsh/dsh-settings.mjs';
 import { NativeDshManager } from './native-dsh/manager.mjs';
 import { createNativeDshClient } from './native-dsh/client.mjs';
 import { createNativeDshRuntime } from './native-dsh/runtime.mjs';
@@ -241,6 +242,7 @@ const projectEnvironments = new ProjectEnvironments({root:paths.dataRoot,caseSto
 await projectEnvironments.init();
 buildManager.projectEnvironments = projectEnvironments;
 backendManager.projectEnvironments = projectEnvironments;
+const dshSettings = createDshSettings(paths.dataRoot);
 const nativeRuntimeRoot = path.join(paths.dataRoot, 'native-dsh');
 let nativeRuntime = null;
 let nativeWorkspaceRuntime = null, nativeWorkspaceError = null;
@@ -251,22 +253,23 @@ if (process.env.WORKBENCH_NATIVE_DSH_BIN || process.env.WORKBENCH_NATIVE_DSH_URL
 if (managedNativeDsh) {
   const workspace = path.join(nativeRuntimeRoot, 'host-workspace');
   await fs.mkdir(workspace, { recursive: true });
-  nativeRuntime = createNativeDshRuntime({ dshBin: managedNativeDsh.binary,
+  nativeRuntime = createNativeDshRuntime({ permissionMode:() => nativeDshManager?.active?.permissionMode ?? dshSettings.read(), dshBin: managedNativeDsh.binary,
     dshHome: path.join(nativeRuntimeRoot, 'runtime-home'), workspace,
     credentialProvider: modelCredentialProvider });
 }
-const nativeTransport = createNativeDshClient({ baseUrl: process.env.WORKBENCH_NATIVE_DSH_URL,
-  ...(nativeRuntime ? { resolveBaseUrl: () => nativeRuntime.start() } : {}) });
+const nativeTransport = createNativeDshClient(nativeRuntime ? {resolveBaseUrl:() => nativeRuntime.start()}
+  : {baseUrl:process.env.WORKBENCH_NATIVE_DSH_URL});
 const nativeReadiness = nativeWorkspaceError ? { available: false, error: nativeWorkspaceError } : nativeTransport.available ? await startupPhase('NATIVE_HOST',()=>nativeTransport.inspect()) : { available: false };
 const nativeClient = {
   get available() { return nativeReadiness.available && nativeTransport.available; },
   get identity() { return { ...nativeTransport.identity, ...(nativeRuntime ? { runtime: nativeRuntime.inspect() } : {}), workspace_runtime: nativeWorkspaceRuntime, error: nativeReadiness.error || null }; },
+  resetConnection: () => nativeTransport.resetConnection(),
   run: args => nativeTransport.run(args),
   ...(nativeRuntime ? { openBrowserSession: args => nativeTransport.openBrowserSession(args) } : {}),
   close: async () => { try { return await nativeTransport.close(); } finally { await nativeRuntime?.stop(); } },
 };
 nativeDshManager = new NativeDshManager({ root:path.join(paths.dataRoot,'native-dsh'), workspaceRoot:nativeWorkspaceRuntime?.projectsRoot, caseStore, projectEnvironments, buildManager,
-  client:nativeClient,
+  client:nativeClient, dshSettings, runtime:nativeRuntime,
   accepting:()=>serviceState.accepting && !manager.storageFault && !buildManager.storageFault,
   otherActive:()=>Boolean(manager.active || manager.starting || buildManager.active || buildManager.starting || buildManager.generationOwner || buildManager.generationStarting ||
     batchManager.active || batchManager.starting || scriptOperations.active || scriptOperations.starting || requirementsManager.active || requirementsManager.starting ||

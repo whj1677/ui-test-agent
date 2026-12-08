@@ -177,7 +177,9 @@ async function loadRequirementsFeature() {
 async function loadCaseAssistantFeature() {
   const ui = await loadWorkspaceModule('/workspace/case-assistant.js');
   if (!document.querySelector('#case-assistant-styles')) {
-    const link = document.createElement('link'); link.id = 'case-assistant-styles'; link.rel = 'stylesheet'; link.href = '/workspace/case-assistant.css'; document.head.append(link);
+    const link = document.createElement('link'); link.id = 'case-assistant-styles'; link.rel = 'stylesheet'; link.href = '/workspace/case-assistant.css';
+    const themeLink = document.querySelector('#emerald-theme');
+    themeLink ? document.head.insertBefore(link, themeLink) : document.head.append(link);
   }
   return ui;
 }
@@ -186,7 +188,9 @@ async function loadBackendFeature() {
   loadedBackendUi ||= await loadWorkspaceModule('/workspace/backend.js');
   Object.assign(batchReasons, loadedBackendUi.backendReasons);
   if (!document.querySelector('#backend-styles')) {
-    const link = document.createElement('link'); link.id = 'backend-styles'; link.rel = 'stylesheet'; link.href = '/workspace/backend.css'; document.head.append(link);
+    const link = document.createElement('link'); link.id = 'backend-styles'; link.rel = 'stylesheet'; link.href = '/workspace/backend.css';
+    const themeLink = document.querySelector('#emerald-theme');
+    themeLink ? document.head.insertBefore(link, themeLink) : document.head.append(link);
   }
   return loadedBackendUi;
 }
@@ -2016,7 +2020,7 @@ async function render(force = false) {
     if (isProjectIndex && (!state.projectsLoaded || force)) await loadProjects(() => epoch === renderEpoch && location.hash === requestedHash);
     if (epoch !== renderEpoch || location.hash !== requestedHash) return;
     const value = requestedRoute; const parts = value.parts;
-    if(parts[0]==='model-settings') {setSidebarNavigation(null);setBreadcrumb([{label:'项目',href:'#/projects'},{label:'模型设置'}]);const dispose=await renderModelSettings({showPage:html=>{if(epoch===renderEpoch)showPage(html);},isCurrent:()=>epoch===renderEpoch});if(epoch===renderEpoch)activeProjectDispose=dispose;else dispose?.();return;}
+    if(parts[0]==='model-settings') {setSidebarNavigation(null);setBreadcrumb([{label:'项目',href:'#/projects'},{label:'模型与执行设置'}]);const dispose=await renderModelSettings({showPage:html=>{if(epoch===renderEpoch)showPage(html);},isCurrent:()=>epoch===renderEpoch});if(epoch===renderEpoch)activeProjectDispose=dispose;else dispose?.();return;}
     if(parts[0]==='history'){setSidebarNavigation(null);setBreadcrumb([{label:'项目',href:'#/projects'},{label:'历史记录'}]);return await renderHistory({query:value.query,showPage,go,signal});}
     if (!parts.length || parts[0] !== 'projects') return go('#/projects', true);
     if (parts.length === 1) { state.activeProjectId = null; state.selected.clear(); state.caseType = ''; state.query = ''; state.module = ''; state.status = ''; return renderProjects(); }

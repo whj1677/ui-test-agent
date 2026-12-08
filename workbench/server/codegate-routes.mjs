@@ -21,8 +21,7 @@ export async function codegateRoute({request, response, url, sync, sendJson, rea
         case 'POST test': value = await client.testConnection(input); break;
         case 'GET projects': value = await client.projects(); break;
         case 'GET requirements': value = await client.requirements(url.searchParams.get('project_id')); break;
-        case 'GET alerts': value = (await sync.bindings()).filter(([, s]) => s.watch.unread_alert)
-          .map(([project_id, s]) => ({project_id, title: s.binding.requirement_title, summary: s.watch.prd_diff?.summary})); break;
+        case 'GET alerts': value = await sync.alerts(); break;
         default: throw new CodeGateError(404, '未知 CodeGate 操作');
       }
     } else {

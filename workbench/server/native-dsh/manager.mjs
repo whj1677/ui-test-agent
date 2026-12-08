@@ -98,13 +98,35 @@ function matchesWorkspace(directory, workspace) {
 }
 
 export class NativeDshManager {
-  constructor({ root, workspaceRoot = root, caseStore, projectEnvironments, buildManager, client, accepting = () => true, otherActive = () => false, execute = executeNativeScript, diskPreflight = checkDiskPreflight }) {
-    Object.assign(this, { root, workspaceRoot, caseStore, projectEnvironments, buildManager, client, accepting, otherActive, execute, diskPreflight });
+  constructor({ root, workspaceRoot = root, caseStore, projectEnvironments, buildManager, client, dshSettings, runtime, accepting = () => true, otherActive = () => false, execute = executeNativeScript, diskPreflight = checkDiskPreflight }) {
+    Object.assign(this, { root, workspaceRoot, caseStore, projectEnvironments, buildManager, client, dshSettings, runtime, accepting, otherActive, execute, diskPreflight });
     this.active = null; this.starting = false; this.shutdownRequested = false; this.queue = Promise.resolve(); this.sessionIoQueues = new Map();
     this.startingRequests = new StartingRequests();
     this.unconfirmedTasks = new Set();
     this.consoleReads = new Map();
     this.manualChecks = new ManualChecks(this);
+  }
+  permissionStatus() { return this.dshSettings.status(this.runtime?.inspect().permission_mode); }
+  async stopPermissionHost() {
+    await this.runtime.stop();
+    this.client.resetConnection();
+  }
+  savePermission(mode) {
+    return this.serial(async () => {
+      await this.dshSettings.save(mode);
+      if (!this.active && !this.starting && this.runtime?.inspect().state === 'RUNNING') await this.stopPermissionHost();
+      return this.permissionStatus();
+    });
+  }
+  async applyPendingPermission() {
+    const running = this.runtime?.inspect().permission_mode;
+    if (!this.active && running && running !== await this.dshSettings.read()) await this.stopPermissionHost();
+  }
+  finishTask(active) {
+    return this.serial(async () => {
+      if (this.active === active && !active.unconfirmed) this.active = null;
+      await this.applyPendingPermission();
+    });
   }
   directory(projectId) {
     if (!idPattern.test(projectId) || !projectId.startsWith('project-')) throw Error('NATIVE_DSH_PROJECT_INVALID');
@@ -221,7 +243,7 @@ export class NativeDshManager {
     const value = await this.load(projectId);
     if (!value.session_id) throw Error('NATIVE_DSH_NO_PROJECT_SESSION');
     if (!this.client?.available || !this.client.openBrowserSession) throw Error('NATIVE_DSH_BROWSER_UNAVAILABLE');
-    return this.client.openBrowserSession({ sessionId: value.session_id });
+    return this.serial(() => this.client.openBrowserSession({ sessionId: value.session_id }));
   }
 
   /**
@@ -474,11 +496,12 @@ export class NativeDshManager {
           environment_snapshot: environmentSnapshot,
           items: frozen, runs: [], reply: '', runtime: this.client.identity, usage: null, revision_notes: input.revision_notes?.trim() || '',
           preflight: registrationOnly ? null : combinePreflight(preflightStatic, null) };
+        const permissionMode = await this.dshSettings?.read();
         if (!await this.acceptTask(value, task)) return structuredClone(task);
-        const active = { projectId, taskId: task.id, controller: new AbortController(), token: randomUUID() + randomUUID(), executePromise: null, registrationOnly };
+        const active = { permissionMode, projectId, taskId: task.id, controller: new AbortController(), token: randomUUID() + randomUUID(), executePromise: null, registrationOnly };
         active.task = task;
         this.active = active;
-        this.completion = this.process(active, task).finally(() => { if (this.active === active && !active.unconfirmed) this.active = null; });
+        this.completion = this.process(active, task).finally(() => this.finishTask(active));
         this.completion.catch(() => {});
         return structuredClone(task);
       } finally { this.starting = false; }
@@ -592,7 +615,7 @@ export class NativeDshManager {
         await this.update(active.projectId, task.id, t => { t.batch_progress = { current: index + 1, total: batches.length, submitted_cases: task.items.length }; t.stage = `正在处理第 ${index + 1}/${batches.length} 批（${batch.length} 条）`; });
         phase = 'RUN_MODEL';
         if (!this.acceptingWork() || active.controller.signal.aborted) break;
-        result = await this.client.run({ workspace, prompt: prompt + `\n当前为第 ${index + 1}/${batches.length} 批，只处理 current-task.json 本批列出的 ${batch.length} 条；结束后由程序推进下一批。` + (task.revision_notes ? `\n${registrationOnly ? '本批登记说明（不得生成、修改或执行脚本）' : '本批修订说明（仅补齐原用例覆盖，不能改写固定输入或扩大范围）'}：\n${task.revision_notes}` : ''), sessionId, signal: active.controller.signal, completionSignal: active.batchCompletion.signal, closeoutCheck: () => closeoutReason(active),
+        result = await this.client.run({ workspace, permissionMode:active.permissionMode, prompt: prompt + `\n当前为第 ${index + 1}/${batches.length} 批，只处理 current-task.json 本批列出的 ${batch.length} 条；结束后由程序推进下一批。` + (task.revision_notes ? `\n${registrationOnly ? '本批登记说明（不得生成、修改或执行脚本）' : '本批修订说明（仅补齐原用例覆盖，不能改写固定输入或扩大范围）'}：\n${task.revision_notes}` : ''), sessionId, signal: active.controller.signal, completionSignal: active.batchCompletion.signal, closeoutCheck: () => closeoutReason(active),
         deadline, onTimeout: () => active.controller.abort('timeout'),
         isExternallyActive: () => Boolean(active.executePromise || this.manualChecks.pending.size),
         progressToken: () => {
@@ -833,7 +856,7 @@ export class NativeDshManager {
     });
     if (saved.status !== 'CANCELLED') return saved;
     this.unconfirmedTasks.delete(taskId);
-    if (owned && this.active === active) { active.release?.(); this.active = null; }
+    if (owned && this.active === active) { active.release?.(); this.active = null; await this.serial(() => this.applyPendingPermission()); }
     return saved;
   }
   async artifact(projectId, taskId, artifactId) {

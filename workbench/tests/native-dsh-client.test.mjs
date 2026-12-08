@@ -10,7 +10,7 @@ const prior = [...idle, e(1, 'turn/start', { turn: 1 }), e(2, 'user/message', { 
   e(4, 'turn/end', { turn: 1, reason: { kind: 'completed' } })];
 
 function mockHost({ initial = prior, initialQueued = [], initialNextStep = [], states, status = 200, cookie = false, rejectPrompt = false, lostPromptReply = false,
-  busyAfterPrompt = false, authFailure = false, cancelHook, onCall, paginate = false, modelSelection, permissions } = {}) {
+  switchResult = "success", confirmSwitch = true, busyAfterPrompt = false, authFailure = false, cancelHook, onCall, paginate = false, modelSelection, permissions } = {}) {
   const calls = [], gets = [], selected = [];
   let requestId, count = 0, current = { events: initial, queued: initialQueued, nextStep: initialNextStep }, cancelled = false;
   const reply = (body, value) => Response.json({ type: 'server-response', rpcId: body.rpcId, result: { ok: true, value } });
@@ -30,6 +30,12 @@ function mockHost({ initial = prior, initialQueued = [], initialNextStep = [], s
     if (status !== 200) return new Response(null, { status });
     if (cookie) assert.equal(init.headers.Cookie, 'dsh-auth-local=opaque_signature');
     switch (body.method) {
+      case 'commands/execute': {
+        const args=body.payload.args;
+        assert.deepEqual(args,{agentId:'session-owned',line:'/permission danger-full-access',submittedAttachments:[]});
+        if(confirmSwitch && switchResult==='success') permissions={currentValue:'danger-full-access'};
+        return reply(body,{result:{kind:switchResult}});
+      }
       case 'session/canOpenWorkspacePath': return reply(body, true);
       case 'session/create': return reply(body, { sessionId: request.sessionId || 'session-owned', agentPreset: 'standard' });
       case 'session/projections': {
@@ -41,7 +47,7 @@ function mockHost({ initial = prior, initialQueued = [], initialNextStep = [], s
         return reply(body, { asOfSeq: current.events.at(-1)?.seq ?? -1,
           values: { inbox: { 'next-turn': current.queued || [], 'next-step': current.nextStep || [] },
             modelSelection: current.modelSelection || modelSelection || { next: { provider: 'deepseek-official', model: 'deepseek-flash' } },
-            permissions: current.permissions || permissions || { currentValue: 'workspace-write' } } });
+            permissions: current.permissions || permissions || { currentValue: 'danger-full-access' } } });
       }
       case 'session/page': {
         const matching = current.events.filter(event => event.seq <= request.throughSeq && (request.beforeSeq === undefined || event.seq < request.beforeSeq));
@@ -519,4 +525,24 @@ test('absolute parent deadline survives group changes and expires during externa
   }});
   const result=await clientFor(second,{cancelTimeoutMs:15000}).run({workspace,prompt:'group two',deadline,isExternallyActive:()=>true});
   assert.equal(result.error,'NATIVE_DSH_TASK_DEADLINE_EXCEEDED');assert.equal(result.stop_confirmed,true);
+});
+
+test('history permission command is confirmed before dispatch, including failure paths', async()=>{
+  for(const [options,error] of [[{},null],[{switchResult:'error'},'NATIVE_DSH_PERMISSION_SWITCH_FAILED'],
+    [{confirmSwitch:false},'NATIVE_DSH_PERMISSION_NOT_CONFIRMED']]){
+    const host=mockHost({...options,permissions:{currentValue:'workspace-write'},states:({requestId})=>turn(prior,requestId)});
+    const result=await clientFor(host).run({workspace,prompt:'task',sessionId:'session-owned',permissionMode:'danger-full-access'});
+    const methods=host.calls.map(c=>c.method), index=methods.indexOf('commands/execute');
+    assert.ok(index>0);assert.equal(result.error,error);
+    if(!error){assert.equal(methods[index+1],'session/projections');assert.ok(methods.indexOf('session/prompt')>index+1);}
+    else assert.ok(!methods.includes('session/prompt'));
+  }
+});
+
+test('reset resolves and authenticates the new managed host and respects close',async()=>{
+  const host=mockHost({cookie:true});let port=3201;
+  const client=createNativeDshClient({resolveBaseUrl:()=>`http://127.0.0.1:${port}/?token=local${port}`,fetchImpl:host.fetchImpl});
+  assert.equal((await client.inspect()).available,true);client.resetConnection();port++;
+  assert.equal((await client.inspect()).host,'http://127.0.0.1:3202');assert.equal(host.gets.length,2);
+  await client.close();assert.throws(()=>client.resetConnection(),/CLOSED/);
 });

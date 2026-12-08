@@ -111,7 +111,9 @@ export function openBackendBulkReview({ project, items, onUpdated = async () => 
   let disposed = false, loading = false, rows = [], session = null, status = '', loadNumber = 0;
   const active = () => !disposed && location.hash === initialHash && isCurrent();
   if (!document.querySelector('#backend-styles')) {
-    const style = document.createElement('link'); style.id = 'backend-styles'; style.rel = 'stylesheet'; style.href = '/workspace/backend.css'; document.head.append(style);
+    const link = document.createElement('link'); link.id = 'backend-styles'; link.rel = 'stylesheet'; link.href = '/workspace/backend.css';
+    const themeLink = document.querySelector('#emerald-theme');
+    themeLink ? document.head.insertBefore(link, themeLink) : document.head.append(link);
   }
   const backdrop = document.createElement('div'); backdrop.className = 'modal-backdrop';
   backdrop.innerHTML = `<section class="modal script-dialog backend-bulk-review" role="dialog" aria-modal="true" aria-labelledby="backend-bulk-title"><header><h2 id="backend-bulk-title">集中核对后端计划</h2><button class="icon-button" data-close aria-label="关闭核对窗口">×</button></header><div class="modal-body"><p data-review-intro>正在读取计划状态…</p><p class="notice" data-review-notice>确认后可以进入运行核对；本操作不会生成脚本或开始测试，确认计划不代表产品验收通过。</p><div class="actions"><label><input type="checkbox" data-select-all> 全选可核对项</label><button class="button" data-reload>重新载入核对结果</button></div><p data-status role="status" aria-live="polite"></p><div data-rows></div></div><footer class="bulk-review-footer"><label class="field" data-review-field><span>核对人</span><input data-reviewer maxlength="100" autocomplete="name"></label><label class="backend-check" data-review-field><input type="checkbox" data-reviewed> 我已逐项核对全部所选计划的原业务预期、请求、断言与本次清理范围，同意确认并冻结这些计划。</label><div class="actions"><button class="button" data-close>关闭</button><button class="button primary" data-confirm disabled>确认所选 0 条</button></div></footer></section>`;

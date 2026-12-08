@@ -1,5 +1,6 @@
 import fs from 'node:fs/promises';
 import { BROWSER_BRIDGE_PATCH_PATH } from './browser-bridge.mjs';
+import {validatePermissionMode} from './dsh-settings.mjs';
 import path from 'node:path';
 import { spawn as spawnProcess } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
@@ -60,7 +61,7 @@ function redact(line, key) {
 /** Starts one owned, loopback-only Web Host. It never attaches to or terminates a user's Host. */
 export function createNativeDshRuntime({ dshBin, nodePath = process.execPath, dshHome, workspace,
   profile = 'web', startupTimeoutMs = NATIVE_STARTUP_TIMEOUT_MS, stopTimeoutMs = NATIVE_STOP_TIMEOUT_MS, useStoredCredentials = true,
-  credentialHome, credentialProvider, environment = process.env, onEvent = () => {} } = {},
+  permissionMode = 'danger-full-access', credentialHome, credentialProvider, environment = process.env, onEvent = () => {} } = {},
 { spawn = spawnProcess, terminate = terminateOwnedTree, credentials = resolveModelCredentials, lockChecks } = {}) {
   if (profile !== 'web') throw failure('NATIVE_DSH_WEB_PROFILE_REQUIRED');
   if (!Number.isFinite(startupTimeoutMs) || startupTimeoutMs < 1 || startupTimeoutMs > 120_000) throw failure('NATIVE_DSH_STARTUP_TIMEOUT_INVALID');
@@ -111,7 +112,7 @@ export function createNativeDshRuntime({ dshBin, nodePath = process.execPath, ds
 
   const runtime = {
     inspect() {
-      return { state, version: binaryIdentity?.version || null, expected_version: NATIVE_DSH_VERSION, profile,
+      return { state, permission_mode: state === 'RUNNING' ? ready.permission_mode : null, version: binaryIdentity?.version || null, expected_version: NATIVE_DSH_VERSION, profile,
         publicUrl: ready?.publicUrl || null, browser_bridge: true, pid: child?.exitCode === null ? child.pid ?? null : null,
         binary_sha256: binaryIdentity?.binary_sha256 || null, error: lastError };
     },
@@ -122,6 +123,7 @@ export function createNativeDshRuntime({ dshBin, nodePath = process.execPath, ds
       stopRequested = false; state = 'STARTING'; lastError = null;
       pending = (async () => {
         try {
+          const resolvedMode = validatePermissionMode(typeof permissionMode === 'function' ? await permissionMode() : permissionMode);
           binaryIdentity = await verifyBinary(dshBin, nodePath);
           await prepareHome();
           let secret;
@@ -137,8 +139,7 @@ export function createNativeDshRuntime({ dshBin, nodePath = process.execPath, ds
           const env = Object.fromEntries(inheritedEnvironment.flatMap(name => environment[name] ? [[name, environment[name]]] : []));
           // 0.2's official provider uses its own /anthropic default. The legacy
           // credential broker's OpenAI-compatible base URL is not this protocol.
-          // Permission defaults stay workspace-write + ask; no personal override is inherited.
-          Object.assign(env, { DSH_HOME: dshHome, DEEPSEEK_API_KEY: secret.apiKey, NO_COLOR: '1' });
+          Object.assign(env, { DSH_PERMISSION_MODE: resolvedMode, DSH_HOME: dshHome, DEEPSEEK_API_KEY: secret.apiKey, NO_COLOR: '1' });
           const args = [dshBin, '--profile', profile, '--patch', BROWSER_BRIDGE_PATCH_PATH, '--host', '127.0.0.1', '--port', '0', '--no-open'];
           child = spawn(nodePath, args, { cwd: workspace, env, windowsHide: true, shell: false, detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe'] });
           const owned = child;
@@ -156,7 +157,7 @@ export function createNativeDshRuntime({ dshBin, nodePath = process.execPath, ds
               if (stream === 'stdout' && !settled) {
                 try {
                   const address = launchAddress(text);
-                  if (address) finish(null, { ...address, version: binaryIdentity.version, pid: owned.pid ?? null, dshHome, profile });
+                  if (address) finish(null, { ...address, permission_mode:resolvedMode, version: binaryIdentity.version, pid: owned.pid ?? null, dshHome, profile });
                 } catch (error) { finish(error); }
               }
               emit({ type: 'runtime_output', stream, text: redact(text, secret.apiKey) });
@@ -194,7 +195,7 @@ export function createNativeDshRuntime({ dshBin, nodePath = process.execPath, ds
           emit({ type: 'runtime_ready', public_url: ready.publicUrl, version: ready.version, pid: ready.pid });
           return { ...ready };
         } catch (error) {
-          const safe = failure(/^(?:NATIVE_DSH|MODEL_CREDENTIAL)_[A-Z_]+$/.test(error?.message || '') ? error.message : 'NATIVE_DSH_START_FAILED');
+          const safe = failure(/^(?:DSH_PERMISSION|NATIVE_DSH|MODEL_CREDENTIAL)_[A-Z_]+$/.test(error?.message || '') ? error.message : 'NATIVE_DSH_START_FAILED');
           state = 'ERROR'; lastError = safe.code; ready = null;
           await ownedStop().catch(stopError => { lastError = stopError.code || 'NATIVE_DSH_STOP_NOT_CONFIRMED'; });
           if (!child || child.exitCode !== null) await releaseLock();

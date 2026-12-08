@@ -8,6 +8,8 @@ import { esc } from './workflow.js';
 const activeStates = new Set(['QUEUED', 'PREPARING', 'RUNNING', 'STOPPING', 'STOP_UNCONFIRMED']);
 const labels = { INCOMPLETE: '未完成 · 人工未确认', QUEUED: '待开始', PREPARING: '准备中', RUNNING: '执行中', STOPPING: '正在停止', STOP_UNCONFIRMED: '停止尚未确认', COMPLETED: '任务结束', PARTIAL: '部分完成', FINISHED: '任务结束', PASSED: '通过', FAILED: '失败', BLOCKED: '阻塞', CANCELLED: '已取消', INTERRUPTED: '服务中断', NOT_RUN: '未运行', ERROR: '执行异常', TIMED_OUT: '达到时间上限' };
 const errors = {
+  NATIVE_DSH_PERMISSION_SWITCH_FAILED: '会话权限切换失败，任务尚未派发。请核对模型与执行设置。',
+  NATIVE_DSH_PERMISSION_NOT_CONFIRMED: '未能确认会话权限，任务尚未派发。请检查 DSH 会话后重试。',
   NATIVE_DSH_NO_PROGRESS_TIMEOUT: '原生 DSH 长时间没有执行进展，已停止本次任务。',
   NATIVE_DSH_TASK_DEADLINE_EXCEEDED: '整个任务已达到总时限，已停止并保留已有结果。',
   NATIVE_DSH_UNAVAILABLE: '原生 dsh 运行环境尚未就绪，请检查工作台运行配置。',
@@ -116,7 +118,7 @@ export function nativeDshProcessHtml(task, { historyOpen = false } = {}) {
   }));
   const rows = values => values.map(event => `<li class="${event.is_error ? 'notice danger' : event.type === 'approval/asked' ? 'notice warning' : ''}"><p><time datetime="${esc(event.at)}">${esc(eventTime(event.at))}</time> · <strong>${esc(event.is_error ? '工具错误' : eventLabels[event.type])}</strong>${event.tool_name ? ` · ${esc(event.tool_name)}` : ''}</p>${event.summary ? `<p class="preserve-text">${esc(event.is_error || isErrorCode(event.summary) ? describeError(event.summary) : event.summary)}</p>` : ''}</li>`).join('');
   return `<h3>执行过程</h3><p role="status"><strong>当前阶段：</strong>${esc(taskStage(task, activeStates.has(task.status) ? '等待运行进度' : statusLabel(task.status)))}</p>
-    ${approvals.length ? `<aside class="notice warning" role="status"><strong>等待权限操作（${approvals.length} 项）</strong>${approvals.map(item => `<p>${esc(item.tool_name || '工具操作')} · ${esc(item.purpose || '需要你确认后继续')}</p>`).join('')}<p>请在原生 dsh 窗口处理权限请求。</p><button type="button" class="button primary" data-native-approval>打开 DSH 处理审批</button></aside>` : ''}
+    ${approvals.length ? `<aside class="notice warning" role="status"><strong>等待权限操作（${approvals.length} 项）</strong>${approvals.map(item => `<p>${esc(item.tool_name || '工具操作')} · ${esc(item.purpose || '需要你确认后继续')}</p>`).join('')}<button type="button" class="button primary" data-native-approval title="在原生 dsh 窗口处理本次审批">打开 DSH 处理审批</button></aside>` : ''}
     <p class="muted">工具动作 ${events.filter(event => event.type === 'tool/call').length} 次 · ${toolErrors} · 脚本修订后自测 ${nativeDshRevisionCount(task)} 次</p>
     ${recent.length ? `<ol aria-label="最近执行过程">${rows(recent)}</ol>` : '<p class="muted">尚未收到过程记录。</p>'}
     ${earlier.length ? `<details data-native-events-history${historyOpen ? ' open' : ''}><summary>展开更早过程（${earlier.length} 条）</summary><ol aria-label="更早执行过程">${rows(earlier)}</ol></details>` : ''}

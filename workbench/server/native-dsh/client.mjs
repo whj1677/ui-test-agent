@@ -180,6 +180,13 @@ export function createNativeDshClient({ baseUrl, resolveBaseUrl, fetchImpl = glo
   }
 
   const client = {
+    resetConnection() {
+      if (closed) throw fail('NATIVE_DSH_CLIENT_CLOSED');
+      address = endpoint(baseUrl);
+      browserLaunchUrl = address?.launchUrl || null;
+      resolving = authentication = runtimeVersion = null;
+      cookie = '';
+    },
     get available() { return Boolean((address || typeof resolveBaseUrl === 'function') && !closed); },
     get identity() { return identity(); },
     async inspect() {
@@ -202,7 +209,7 @@ export function createNativeDshClient({ baseUrl, resolveBaseUrl, fetchImpl = glo
       url.hash = `workbench-session=${encodeURIComponent(sessionId)}`;
       return { session_id: sessionId, url: url.href };
     },
-    async run({ workspace, prompt, sessionId, signal, completionSignal, closeoutCheck, deadline = Date.now() + taskTimeoutMs,
+    async run({ workspace, prompt, sessionId, permissionMode = 'danger-full-access', signal, completionSignal, closeoutCheck, deadline = Date.now() + taskTimeoutMs,
       isExternallyActive, progressToken, onTimeout, onEvent = async () => {} }) {
       if (closed) throw fail('NATIVE_DSH_CLIENT_CLOSED');
       if (!address && typeof resolveBaseUrl !== 'function') throw fail('NATIVE_DSH_NOT_CONFIGURED');
@@ -332,6 +339,19 @@ export function createNativeDshClient({ baseUrl, resolveBaseUrl, fetchImpl = glo
           for (const event of initial.events) { observeMetadata(event); await observeApproval(event, false); }
           observeProjection(initial.projections.values);
           if (!isIdle(initial)) return result('NATIVE_DSH_SESSION_BUSY', true, false);
+          if (permissions?.currentValue !== permissionMode) {
+            const command = await rpc('commands/execute', undefined, {deadline, args:{
+              agentId:id, line:'/permission ' + permissionMode, submittedAttachments:[]
+            }});
+            if (command?.result?.kind !== 'success') throw fail('NATIVE_DSH_PERMISSION_SWITCH_FAILED');
+            const confirmed = await snapshot(id, cursor, deadline);
+            if (confirmed.projections.values.permissions?.currentValue !== permissionMode) throw fail('NATIVE_DSH_PERMISSION_NOT_CONFIRMED');
+            for (const event of confirmed.events) { observeMetadata(event); await observeApproval(event, false); }
+            observeProjection(confirmed.projections.values);
+            lastEvent = latestTurn(confirmed.events) || lastEvent;
+            if (!isIdle(confirmed)) return result('NATIVE_DSH_SESSION_BUSY', true, false);
+            baseline = cursor = confirmed.cursor;
+          }
           await emit({ type: 'session_ready', model: initial.projections.values.modelSelection || null,
             selected_model: model, permissions });
           if (controller.signal.aborted) return result('NATIVE_DSH_CANCELLED');

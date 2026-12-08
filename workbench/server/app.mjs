@@ -22,6 +22,7 @@ import { importedScriptFile } from './cases/script-package.mjs';
 import { frontendHandoffRoute } from './frontend-handoffs.mjs';
 import { nativeDshRoute } from './native-dsh/routes.mjs';
 import {CodeGateError} from './codegate-client.mjs';
+import {reportUploadEligibility} from './codegate-sync.mjs';
 import {codegateRoute} from './codegate-routes.mjs';
 import { changeCaseLifecycle } from './cases/lifecycle.mjs';
 import {diagnostics,diagnosticValue} from './diagnostics.mjs';
@@ -74,7 +75,7 @@ async function sendStatic(response, workspaceRoot, pathname) {
     ['/workspace/premium-workbench.css', ['premium-workbench.css', 'text/css; charset=utf-8']],
   ]);
   for (const name of ['record-polling.js','manual-check-plan.js','manual-check-ui.js','backend.js','backend-bulk-review.js','test-blockers.js','test-accounts.js','test-progress.js','project-test-progress.js','test-progress.css','backend.css','script-actions.js','reports.js','history.js','product.css','requirements.js','requirements-api.js','requirements.css','execution-list.js','execution-list.css','project-target-access.js','project-setup.js','project-workflow.js','case-selection.js','project-workflow.css','project-setup.css','workspace-v2.css','batch-view.js','execution-notes.js','service-restart.js','demonstrations.js','demonstration-control.js','demonstration-control.css']) workspaceFiles.set('/workspace/'+name,[name,name.endsWith('.css')?'text/css; charset=utf-8':'text/javascript; charset=utf-8']);
-  for (const name of ['codegate.js', 'codegate.css', 'case-assistant.js', 'case-assistant-api.js', 'case-assistant.css', 'case-review.js', 'case-review.css', 'case-lifecycle.js', 'xlsx-coverage.js']) workspaceFiles.set('/workspace/' + name, [name, name.endsWith('.css') ? 'text/css; charset=utf-8' : 'text/javascript; charset=utf-8']);
+  for (const name of ['theme-emerald.css', 'codegate.js', 'codegate.css', 'case-assistant.js', 'case-assistant-api.js', 'case-assistant.css', 'case-review.js', 'case-review.css', 'case-lifecycle.js', 'xlsx-coverage.js']) workspaceFiles.set('/workspace/' + name, [name, name.endsWith('.css') ? 'text/css; charset=utf-8' : 'text/javascript; charset=utf-8']);
   workspaceFiles.set('/workspace/frontend-handoffs.js', ['frontend-handoffs.js', 'text/javascript; charset=utf-8']);
   workspaceFiles.set('/workspace/native-dsh.js', ['native-dsh.js', 'text/javascript; charset=utf-8']);
   workspaceFiles.set('/workspace/native-console-view.js', ['native-console-view.js', 'text/javascript; charset=utf-8']);
@@ -340,6 +341,15 @@ export function createWorkbenchServer(options = {}) {
         response.once?.('finish',release);
         response.once?.('close',release);
       }
+      if (url.pathname === '/api/dsh-settings') {
+        if (!/^(127\.0\.0\.1|localhost):4322$/.test(request.headers.host || '')) return sendJson(response,403,{error:'UNTRUSTED_LOCAL_ORIGIN'});
+        if (request.method === 'GET') return sendJson(response,200,await options.nativeDshManager.permissionStatus());
+        if (request.method !== 'POST' || !trustedMutation(request)) return sendJson(response,403,{error:'UNTRUSTED_LOCAL_ORIGIN'});
+        const body = await readJsonBody(request,1024);
+        if (!body || Object.keys(body).length !== 1 || !Object.hasOwn(body,'permission_mode')) return sendJson(response,400,{error:'DSH_PERMISSION_MODE_INVALID'});
+        try { return sendJson(response,200,await options.nativeDshManager.savePermission(body.permission_mode)); }
+        catch (error) { if (error.code === 'DSH_PERMISSION_MODE_INVALID') return sendJson(response,400,{error:error.code}); throw error; }
+      }
       if(url.pathname==='/api/model-settings') {
         if(!/^(127\.0\.0\.1|localhost):4322$/.test(request.headers.host||''))return sendJson(response,403,{error:'UNTRUSTED_LOCAL_ORIGIN'});
         try {
@@ -603,8 +613,14 @@ export function createWorkbenchServer(options = {}) {
         const [,rawProject,kind,rawId,action]=productRoute,projectId=decodeURIComponent(rawProject),id=rawId&&decodeURIComponent(rawId);
         if(!await caseStore?.getProject(projectId))return sendJson(response,404,{error:'CASE_PROJECT_NOT_FOUND'});
         if(kind==='reports'&&reportSnapshots){
+          const withUpload = async (snapshot, state) => ({...snapshot, codegate_upload:options.codegate
+            ? await options.codegate.uploadEligibility(projectId,snapshot,state) : reportUploadEligibility(snapshot)});
           if(request.method==='GET'){
-            if(!id)return sendJson(response,200,{reports:await reportSnapshots.list(projectId)});
+            if(!id){
+              const [reports,state] = await Promise.all([reportSnapshots.list(projectId),options.codegate?.read(projectId)]);
+              return sendJson(response,200,{reports:await Promise.all(reports.map(r=>withUpload(r,state))),
+                codegate_upload_blocker:options.codegate ? options.codegate.uploadBindingReason(state.binding) : '尚未关联 CodeGate 需求'});
+            }
             if(id==='latest-preview'&&!action)return sendJson(response,200,await reportSnapshots.latestPreview(projectId,url.searchParams.get('group_key')||'all'));
             const snapshot=await reportSnapshots.get(id,projectId);
             if(action==='html'){
@@ -617,9 +633,9 @@ export function createWorkbenchServer(options = {}) {
               response.writeHead(200,{'content-type':'application/json; charset=utf-8','cache-control':'no-store','x-content-type-options':'nosniff','content-disposition':reportDownloadDisposition(snapshot,'.json')});
               return response.end(JSON.stringify(json));
             }
-            return sendJson(response,200,snapshot);
+            return sendJson(response,200,await withUpload(snapshot));
           }
-          if(request.method==='POST'&&!id){if(!trustedMutation(request))return sendJson(response,403,{error:'UNTRUSTED_LOCAL_ORIGIN'});return sendJson(response,201,await reportSnapshots.create(projectId,await readJsonBody(request)));}
+          if(request.method==='POST'&&!id){if(!trustedMutation(request))return sendJson(response,403,{error:'UNTRUSTED_LOCAL_ORIGIN'});return sendJson(response,201,await withUpload(await reportSnapshots.create(projectId,await readJsonBody(request))));}
           if(request.method==='POST'&&id==='cancel'){if(!trustedMutation(request))return sendJson(response,403,{error:'UNTRUSTED_LOCAL_ORIGIN'});return sendJson(response,200,await reportSnapshots.cancel(projectId,await readJsonBody(request)));}
         }
         if(kind==='script-operations'&&scriptOperations){

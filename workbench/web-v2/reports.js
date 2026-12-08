@@ -322,6 +322,13 @@ export async function readReportWithTimeout(path, timeoutMs=15000, signal) {
   } finally {clearTimeout(timer); signal?.removeEventListener('abort', abort);}
 }
 
+function uploadAction(report, detail = false) {
+  const upload = report.codegate_upload;
+  if (upload?.eligible) return `<button class="button primary small" type="button" data-cg="report" data-value="${esc(report.report_id)}" data-build="${esc(upload.build_label)}" data-env="${esc(upload.environment)}">上传到 CodeGate</button>`;
+  const reason = upload?.reason || '上传资格暂未取得';
+  return `<span class="cg-local" title="${esc(reason)}">${!detail && report.scope==='project_latest' ? '本地汇总' : esc(reason)}</span>`;
+}
+
 export async function renderReports({project,signal,query,showPage,go,isCurrent=()=>true,readTimeoutMs=15000}) {
   let disposed=false;
   const controller = new AbortController();
@@ -353,7 +360,7 @@ export async function renderReports({project,signal,query,showPage,go,isCurrent=
           ? `任务覆盖 ${n(r.counts,'requested')} 条用例，未执行 ${n(r.counts,'not_run')} 条；这是任务范围快照，不是指定用例的单次运行。`
         : `请求 ${n(r.counts,'requested')} 条，未执行 ${n(r.counts,'not_run')} 条。`;
     const htmlUrl=`${base}/${encodeURIComponent(r.report_id)}/html`;
-    showPage(`<div class="page-heading"><div><h1>测试报告预览</h1><p>固定快照 · ${label(r.scope)}${scopeDetail} · 创建 ${esc(formatReportTime(r.created_at))}</p></div><button class="button" type="button" data-cg="${['run', 'batch', 'native_task'].includes(r.scope) ? 'report' : 'report-mixed'}" data-value="${esc(r.report_id)}" data-build="${esc(r.codegate_context?.build_label || '')}" data-env="${esc(r.codegate_context?.environment || '')}">一键回传到 CodeGate</button><a id="report-download" class="button primary" href="${htmlUrl}?download=1" download>下载离线 HTML 报告</a><a class="button" href="${base}/${encodeURIComponent(r.report_id)}/json" download>下载结构化 JSON 报告（供 AIcode 导入）</a></div><p id="report-download-status" class="report-download-status" role="status" aria-live="polite"></p><p class="notice">这是已保存快照；后续复测不更新此报告。${countNote}未携带的媒体会在报告中明确列出。</p><a data-nav href="#/projects/${encodeURIComponent(project.project_id)}/reports">返回报告列表</a> · <a href="${htmlUrl}" target="_blank" rel="noopener noreferrer">在新标签页打开完整报告</a><p id="report-frame-status" role="status" aria-live="polite">正在加载报告预览…</p><button id="report-frame-retry" class="button" type="button" hidden>重试加载预览</button><iframe class="report-preview" title="固定快照报告预览" sandbox="allow-same-origin allow-downloads"></iframe>`);
+    showPage(`<div class="page-heading"><div><h1>测试报告预览</h1><p>固定快照 · ${label(r.scope)}${scopeDetail} · 创建 ${esc(formatReportTime(r.created_at))}</p></div>${uploadAction(r,true)}<a id="report-download" class="button" href="${htmlUrl}?download=1" download>下载离线 HTML 报告</a><a class="button" href="${base}/${encodeURIComponent(r.report_id)}/json" download>下载结构化 JSON 报告（供 AIcode 导入）</a></div><p id="report-download-status" class="report-download-status" role="status" aria-live="polite"></p><p class="notice">这是已保存快照；后续复测不更新此报告。${countNote}未携带的媒体会在报告中明确列出。</p><a data-nav href="#/projects/${encodeURIComponent(project.project_id)}/reports">返回报告列表</a> · <a href="${htmlUrl}" target="_blank" rel="noopener noreferrer">在新标签页打开完整报告</a><p id="report-frame-status" role="status" aria-live="polite">正在加载报告预览…</p><button id="report-frame-retry" class="button" type="button" hidden>重试加载预览</button><div class="report-frame-shell"><iframe class="report-preview" title="固定快照报告预览" sandbox="allow-same-origin allow-downloads"></iframe></div>`);
     const frame=document.querySelector('.report-preview'),status=document.querySelector('#report-frame-status'),retry=document.querySelector('#report-frame-retry'),download=document.querySelector('#report-download'),downloadStatus=document.querySelector('#report-download-status');
     const onDownload=()=>{if(live()&&downloadStatus)downloadStatus.textContent='已发起下载，请查看浏览器下载列表';};
     download?.addEventListener('click',onDownload);
@@ -394,19 +401,21 @@ export async function renderReports({project,signal,query,showPage,go,isCurrent=
   const retryLink=`<a data-nav href="${reportHome}">重新加载报告列表</a>`;
   const unavailableSelection=unknownRun||unknownBatch||unknownTask
     ? `<p class="notice danger" role="status">指定范围的记录暂未读取，无法确认是否存在，也不会自动替换其他范围。${retryLink}</p>` : '';
-  const savedContent=savedResult.error
+  const savedContent=()=>savedResult.error
     ? `<p class="notice danger">已保存报告暂未读取。${retryLink}</p>`
-     : saved.reports.length ? `<div class="table-wrap"><table><thead><tr><th scope="col">生成时间 / 范围</th><th scope="col">用例数量</th><th scope="col">操作</th></tr></thead><tbody>${saved.reports.map(r=>`<tr><td>${esc(formatReportTime(r.created_at))}<small>${label(r.scope)}${r.scope==='project_latest'?` · ${esc(r.group_key==='latest_per_case'?'每条用例最新一次':r.group_key==='all'?'所有历史范围展开（含重复用例）':scopeTitle(r.groups?.[0]?.scope))}`:''}</small></td><td>${r.scope==='project_latest'&&r.group_key==='all'?`${n(r,'case_count')} 条不同用例 / ${n(r,'entry_count')} 行`:`${n(r,'entry_count')} 条`}</td><td><a data-nav href="${reportHome}?report_id=${encodeURIComponent(r.report_id)}">预览报告</a></td></tr>`).join('')}</tbody></table></div>` : '<div class="history-empty"><h3>尚未保存测试报告</h3><p>选择左侧范围，生成报告后即可预览和下载。</p></div>';
+     : saved.reports.length ? `<div class="table-wrap"><table><thead><tr><th scope="col">生成时间 / 范围</th><th scope="col">用例数量</th><th scope="col">操作</th></tr></thead><tbody>${saved.reports.map(r=>`<tr><td>${esc(formatReportTime(r.created_at))}<small>${label(r.scope)}${r.scope==='project_latest'?` · ${esc(r.group_key==='latest_per_case'?'每条用例最新一次':r.group_key==='all'?'所有历史范围展开（含重复用例）':scopeTitle(r.groups?.[0]?.scope))}`:''}</small></td><td>${r.scope==='project_latest'&&r.group_key==='all'?`${n(r,'case_count')} 条不同用例 / ${n(r,'entry_count')} 行`:`${n(r,'entry_count')} 条`}</td><td><a data-nav href="${reportHome}?report_id=${encodeURIComponent(r.report_id)}">预览报告</a> ${uploadAction(r)}</td></tr>`).join('')}</tbody></table></div>` : '<div class="history-empty"><h3>尚未保存测试报告</h3><p>选择左侧范围，生成报告后即可预览和下载。</p></div>';
   const options=(latest.value?.group_options||[]).filter(o=>!['all','latest_per_case'].includes(o.group_key)), initialGroup='latest_per_case';
   const targetControl=`<details><summary>高级筛选：按被测范围或展开历史范围</summary><label class="field">结果选择<select id="report-group"><option value="latest_per_case" selected>全项目（每条用例最新一次）</option>${options.map((o,index)=>`<option value="${esc(o.group_key)}">仅范围 ${index+1} · ${esc(scopeOptionTitle(o.scope))}</option>`).join('')}<option value="all">所有历史范围展开（含重复用例）</option></select><small>测试时间和配置版本帮助区分同地址的历史范围；不同登记、配置、角色和软件版本仍分别保留。展开历史范围会重复列出用例，分组计数不能相加。</small></label></details>`;
   const latestControl=latest.error
     ? `<p class="notice danger">${esc(reportErrorMessage(latest.error,'读取全项目最新结果'))}</p>${errorDetailsHtml(latest.error)}<button class="button" id="report-reload-preview" type="button">重试加载预览</button>`
     : targetControl;
-  showPage(`<div class="page-heading report-heading"><div><h1>测试报告</h1><p>选择测试范围，保存可预览、可导出的结果快照。</p></div><a class="button" data-nav href="#/projects/${encodeURIComponent(project.project_id)}/batches">查看测试记录</a></div>${unavailableSelection}<div class="report-layout"><section class="panel"><div class="panel-body"><h2>创建固定快照报告</h2><label class="field">报告范围<select id="report-scope"><option value="project_latest" ${runId||batchId||nativeTaskId?'':'selected'}>全项目（每条用例最新一次，仅本地报告）</option><option value="batch" ${batchId?'selected':''}>指定测试批次（可回传 CodeGate）</option><option value="run" ${runId?'selected':''}>单用例指定运行（可回传 CodeGate）</option><option value="native_task" ${nativeTaskId?'selected':''}>指定前端测试任务（可回传 CodeGate）</option></select></label><div id="report-latest-controls"><p>默认每条当前用例只展示最新一次结果；结果可能来自不同时间、被测系统、角色或软件版本，不能当作同一版本的一轮全量验证。</p>${latestControl}</div><label class="field" id="report-batch-field">测试批次<select id="report-batch"><option value="">请选择</option>${batches.filter(b=>['FINISHED','CANCELLED','INTERRUPTED'].includes(b.state)).map(b=>`<option value="${esc(b.batch_id)}" ${batchId===b.batch_id?'selected':''}>${esc(formatReportTime(b.created_at))} · ${esc(b.software_version||'版本未提供')} · ${b.items.length} 条 · ${esc(stateLabel(b.state))}</option>`).join('')}</select>${batchResult.error?`<small>测试批次暂未读取，不能选择或生成该范围。${retryLink}</small>`:''}</label><label class="field" id="report-run-field">具体运行<select id="report-run"><option value="">请选择</option>${records.map(row=>runOption(row,runId)).join('')}</select>${recordResult.error?`<small>普通运行暂未读取；已读取的前端运行仍可选择。${retryLink}</small>`:''}${nativeData.error?`<small>前端 DSH 运行暂未读取；已读取的普通运行仍可选择。${retryLink}</small>`:''}</label><label class="field" id="report-native-task-field">前端测试任务<select id="report-native-task"><option value="">请选择</option>${nativeTasks.map(task=>nativeTaskOption(task,nativeTaskId)).join('')}</select><small>这是前端测试任务范围，不是普通测试批次；请选择已结束的任务；如无法生成，请根据提示核对任务状态后重试。</small>${nativeData.error?`<small>前端任务列表暂未读取，不能选择或替代任务。${retryLink}</small>`:''}</label><details class="workflow-details"><summary>附件选项：视频与 Trace</summary><p>截图默认内嵌；可选择原始录像、中文回放和 Trace。附件合计上限 80 MB；超限或缺失项明确标记，不输出本机链接冒充离线附件。</p><label><input type="checkbox" id="report-video">携带视频（可能较大）</label><label><input type="checkbox" id="report-trace">携带 Trace（请确认无敏感业务资料）</label></details><div id="report-message" role="status" aria-live="polite"></div><button class="button primary" id="report-create" type="button">生成快照并预览</button><button class="button" id="report-cancel" type="button" hidden>取消生成</button></div></section><section class="panel report-saved"><div class="panel-header"><h2>已保存报告</h2></div>${savedContent}</section></div><section class="panel" id="report-latest-panel"><div class="panel-body"><h2>全项目最新结果预览</h2><div id="report-latest-preview" aria-live="polite"><p class="notice">正在加载每条用例的最新结果…</p></div></div></section>`);
+  showPage(`<div class="page-heading report-heading"><div><h1>测试报告</h1><p>选择测试范围，保存可预览、可导出的结果快照。</p></div><a class="button" data-nav href="#/projects/${encodeURIComponent(project.project_id)}/batches">查看测试记录</a></div>${unavailableSelection}<div class="report-layout"><section class="panel"><div class="panel-body"><h2>创建固定快照报告</h2><label class="field">报告范围<select id="report-scope"><option value="project_latest" ${runId||batchId||nativeTaskId?'':'selected'}>全项目（每条用例最新一次，仅本地报告）</option><option value="batch" ${batchId?'selected':''}>指定测试批次（可回传 CodeGate）</option><option value="run" ${runId?'selected':''}>单用例指定运行（可回传 CodeGate）</option><option value="native_task" ${nativeTaskId?'selected':''}>指定前端测试任务（可回传 CodeGate）</option></select></label><div id="report-latest-controls"><p>默认每条当前用例只展示最新一次结果；结果可能来自不同时间、被测系统、角色或软件版本，不能当作同一版本的一轮全量验证。</p>${latestControl}</div><label class="field" id="report-batch-field">测试批次<select id="report-batch"><option value="">请选择</option>${batches.filter(b=>['FINISHED','CANCELLED','INTERRUPTED'].includes(b.state)).map(b=>`<option value="${esc(b.batch_id)}" ${batchId===b.batch_id?'selected':''}>${esc(formatReportTime(b.created_at))} · ${esc(b.software_version||'版本未提供')} · ${b.items.length} 条 · ${esc(stateLabel(b.state))}</option>`).join('')}</select>${batchResult.error?`<small>测试批次暂未读取，不能选择或生成该范围。${retryLink}</small>`:''}</label><label class="field" id="report-run-field">具体运行<select id="report-run"><option value="">请选择</option>${records.map(row=>runOption(row,runId)).join('')}</select>${recordResult.error?`<small>普通运行暂未读取；已读取的前端运行仍可选择。${retryLink}</small>`:''}${nativeData.error?`<small>前端 DSH 运行暂未读取；已读取的普通运行仍可选择。${retryLink}</small>`:''}</label><label class="field" id="report-native-task-field">前端测试任务<select id="report-native-task"><option value="">请选择</option>${nativeTasks.map(task=>nativeTaskOption(task,nativeTaskId)).join('')}</select><small>这是前端测试任务范围，不是普通测试批次；请选择已结束的任务；如无法生成，请根据提示核对任务状态后重试。</small>${nativeData.error?`<small>前端任务列表暂未读取，不能选择或替代任务。${retryLink}</small>`:''}</label><details class="workflow-details"><summary>附件选项：视频与 Trace</summary><p>截图默认内嵌；可选择原始录像、中文回放和 Trace。附件合计上限 80 MB；超限或缺失项明确标记，不输出本机链接冒充离线附件。</p><label><input type="checkbox" id="report-video">携带视频（可能较大）</label><label><input type="checkbox" id="report-trace">携带 Trace（请确认无敏感业务资料）</label></details><div id="report-message" role="status" aria-live="polite"></div><button class="button primary" id="report-upload" type="button" hidden>生成并上传到 CodeGate</button><small id="report-upload-reason"></small><button class="button primary" id="report-create" type="button">生成快照并预览</button><button class="button" id="report-cancel" type="button" hidden>取消生成</button></div></section><section class="panel report-saved"><div class="panel-header"><h2>已保存报告</h2></div><div id="report-saved-list">${savedContent()}</div></section></div><section class="panel" id="report-latest-panel"><div class="panel-body"><h2>全项目最新结果预览</h2><div id="report-latest-preview" aria-live="polite"><p class="notice">正在加载每条用例的最新结果…</p></div></div></section>`);
   if(!live())return dispose;
   // Capture this page's controls so a late reply cannot select another page's DOM.
-  const controls=new Map(['scope','group','message','create','cancel','latest-controls','latest-panel','batch-field','run-field','native-task-field','latest-preview','reload-preview','video','trace','batch','run','native-task'].map(id=>[`#report-${id}`,document.querySelector(`#report-${id}`)]));
+  const controls=new Map(['scope','group','message','create','upload','upload-reason','saved-list','cancel','latest-controls','latest-panel','batch-field','run-field','native-task-field','latest-preview','reload-preview','video','trace','batch','run','native-task'].map(id=>[`#report-${id}`,document.querySelector(`#report-${id}`)]));
   const $=selector=>controls.get(selector), message=$('#report-message'), button=$('#report-create'), cancel=$('#report-cancel');
+  const upload=$('#report-upload'), uploadReason=$('#report-upload-reason');
+  const bindingReason=savedResult.error?'未能读取 CodeGate 关联状态':savedData.codegate_upload_blocker;
   const livePage=()=>live()&&Boolean($('#report-scope'))&&$('#report-scope').isConnected!==false;
   const tracker=createReportRequestTracker(undefined,project.project_id); let sending=false,ready=false,sequence=0,pendingId=null;
   const recoveryNotice=()=>tracker.hasUnresolved?'有未确认的报告生成请求；用原范围和附件重试可核对原请求，也可查看已保存报告。':'';
@@ -417,7 +426,13 @@ export async function renderReports({project,signal,query,showPage,go,isCurrent=
   const unlockForm=()=>{if(previousDisabled){lockable.forEach((control,index)=>{control.disabled=previousDisabled[index];});previousDisabled=null;}};
   const selectedGroup=()=>$('#report-group')?.value||initialGroup;
   const scope=()=>$('#report-scope').value;
-  const toggle=()=>{ if(!livePage())return; $('#report-latest-controls').hidden=scope()!=='project_latest'; $('#report-latest-panel').hidden=scope()!=='project_latest'; $('#report-batch-field').hidden=scope()!=='batch'; $('#report-run-field').hidden=scope()!=='run'; $('#report-native-task-field').hidden=scope()!=='native_task'; button.disabled=sending||scope()==='project_latest'&&(!ready||!selectedGroup())||scope()==='batch'&&Boolean(batchResult.error)||scope()==='native_task'&&Boolean(nativeData.error)||scope()==='run'&&records.length===0&&Boolean(recordResult.error||nativeData.error); };
+  const toggle=()=>{ if(!livePage())return; $('#report-latest-controls').hidden=scope()!=='project_latest'; $('#report-latest-panel').hidden=scope()!=='project_latest'; $('#report-batch-field').hidden=scope()!=='batch'; $('#report-run-field').hidden=scope()!=='run'; $('#report-native-task-field').hidden=scope()!=='native_task'; button.disabled=sending||scope()==='project_latest'&&(!ready||!selectedGroup())||scope()==='batch'&&Boolean(batchResult.error)||scope()==='native_task'&&Boolean(nativeData.error)||scope()==='run'&&records.length===0&&Boolean(recordResult.error||nativeData.error);
+    upload.hidden=scope()==='project_latest';
+    upload.disabled=button.disabled||Boolean(bindingReason);
+    uploadReason.textContent=upload.hidden?'':bindingReason;
+    button.classList.toggle('primary',upload.hidden);
+    button.textContent=upload.hidden?'生成快照并预览':'仅生成预览';
+  };
   const load=async (group, initialPreview)=>{
     if(!livePage())return;
     const token=++sequence;ready=false;toggle();
@@ -449,7 +464,7 @@ export async function renderReports({project,signal,query,showPage,go,isCurrent=
     try {const result=await api(base+'/cancel',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({request_id:cancellingId})});if(!livePage()||pendingId!==cancellingId)return;message.textContent=result.state==='FINISHED'?'快照已先完成，保留已生成结果。':result.state==='CANCEL_REQUESTED'?'已请求取消，等待服务端确认。':'未找到待取消的生成请求。请核对已保存报告列表；不会据此新建快照。';}
     catch(error){if(!livePage()||pendingId!==cancellingId)return;renderErrorBox(message, error, { message: reportErrorMessage(error,'取消生成') });cancel.disabled=false;}
   };
-  button.onclick=async()=>{
+  const generate=async(withUpload)=>{
     if (!livePage()||sending) return;
     const kind=scope(), payload={scope:kind,include_video:$('#report-video').checked,include_trace:$('#report-trace').checked};
     if (kind==='batch'&&batchResult.error||kind==='native_task'&&nativeData.error||kind==='run'&&!records.some(row=>row.run_id===$('#report-run').value)) {message.textContent='所选范围尚未读取或未选择，请重新加载并选择已取得的记录。';return;}
@@ -458,14 +473,27 @@ export async function renderReports({project,signal,query,showPage,go,isCurrent=
     payload.request_id=tracker.forPayload(payload);
     pendingId=payload.request_id;
     const storageWarning=()=>tracker.hasPersistentRecovery?'':'当前浏览器无法在刷新后保留请求，请勿刷新；如需离开，请先查看已保存报告。';
-    sending=true;lockForm();button.disabled=true;cancel.hidden=false;cancel.disabled=false;message.textContent=`正在核对证据并保存快照；范围和附件暂不可更改。${storageWarning()}`;
+    sending=true;lockForm();toggle();cancel.hidden=false;cancel.disabled=false;message.textContent=`正在核对证据并保存快照；范围和附件暂不可更改。${storageWarning()}`;
     const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),120000);
-    try {const report=await api(base,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(payload),signal:controller.signal});if(!report?.report_id)throw Error('REPORT_RESPONSE_INCOMPLETE');if(!livePage())return;tracker.reset();pendingId=null;go(`#/projects/${encodeURIComponent(project.project_id)}/reports?report_id=${encodeURIComponent(report.report_id)}`);}
+    try {const report=await api(base,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(payload),signal:controller.signal});if(!report?.report_id)throw Error('REPORT_RESPONSE_INCOMPLETE');if(!livePage())return;tracker.reset();pendingId=null;
+      if(withUpload && report.codegate_upload.eligible){
+        saved.reports=[{...report,entry_count:report.entry_count ?? report.entries.length},...saved.reports.filter(r=>r.report_id!==report.report_id)];
+        $('#report-saved-list').innerHTML=savedContent();
+        sending=false;cancel.hidden=true;unlockForm();toggle();message.textContent='固定快照已保存。';
+        try {
+          const {reportDialog}=await import('./codegate.js');
+          if(livePage()) await reportDialog(project.project_id, report.report_id, report.codegate_upload.build_label, report.codegate_upload.environment);
+        } catch(error) { if(livePage()) renderErrorBox(message,error,{message:'报告已保存，上传窗口未能打开。可从已保存报告重试。'}); }
+        return;
+      }
+      go(`#/projects/${encodeURIComponent(project.project_id)}/reports?report_id=${encodeURIComponent(report.report_id)}`);}
     catch(error){if(!livePage())return;const code=errorCode(error),cancelled=code==='REPORT_CANCELLED',preSaveRejections=new Set(['REPORT_SCOPE_INVALID','REPORT_TASK_NOT_IN_PROJECT','REPORT_TASK_NOT_FINISHED','REPORT_BATCH_NOT_FINISHED','REPORT_RUN_NOT_IN_PROJECT','REPORT_RUN_IDENTITY_MISMATCH','REPORT_RUN_NOT_FINISHED','NATIVE_DSH_TASK_NOT_FOUND']);
       const definite=Number.isInteger(error.status)&&error.status>=400&&error.status<500&&preSaveRejections.has(code);
       renderErrorBox(message, error, { message: definite?reportErrorMessage(error,'生成报告'):`${cancelled?'本次请求已取消。':'生成结果暂未确认。'}报告可能已保存；请先查看已保存报告，或用相同范围和附件重试：已有报告会返回，未保存时会继续生成。${storageWarning()}${error.status>=500?`（${reportErrorMessage(error,'生成报告')}）`:''}` });
       if(definite)tracker.reset();pendingId=null;sending=false;cancel.hidden=true;unlockForm();toggle();}
     finally {clearTimeout(timer);}
   };
+  button.onclick=()=>generate(false);
+  upload.onclick=()=>generate(true);
   return dispose;
 }

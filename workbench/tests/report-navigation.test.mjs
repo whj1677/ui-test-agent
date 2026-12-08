@@ -56,10 +56,10 @@ test('failed or timed out report fetch offers retry and ignores stale responses'
 const preview={group_key:'latest_per_case',case_count:1,entry_count:1,groups:[],group_options:[],counts:{requested:1}};
 const makeNodes=(scope='run')=>{
  const nodes=new Map();
- for(const id of ['scope','group','message','create','cancel','latest-controls','latest-panel','batch-field','run-field','native-task-field','latest-preview','reload-preview','video','trace','batch','run','native-task'])nodes.set(`#report-${id}`,{isConnected:true,value:id==='scope'?scope:id==='run'?'run-one':id==='native-task'?'native-task-one':id==='group'?'latest_per_case':'',checked:false,disabled:false,hidden:false,textContent:'',innerHTML:'',handlers:new Map(),addEventListener(name,handler){this.handlers.set(name,handler);}});
+ for(const id of ['scope','group','message','create','upload','upload-reason','saved-list','cancel','latest-controls','latest-panel','batch-field','run-field','native-task-field','latest-preview','reload-preview','video','trace','batch','run','native-task'])nodes.set(`#report-${id}`,{classList:{toggle(){}},isConnected:true,value:id==='scope'?scope:id==='run'?'run-one':id==='native-task'?'native-task-one':id==='group'?'latest_per_case':'',checked:false,disabled:false,hidden:false,textContent:'',innerHTML:'',handlers:new Map(),addEventListener(name,handler){this.handlers.set(name,handler);}});
  return nodes;
 };
-function fixture(t,{holdInitial=false,holdPreview=false,detail=false,nativeRun=false,nativeTask=false,ordinaryRecords,nativeRecords,savedReports=[],holdPaths=[],readTimeoutMs=15000}={}){
+function fixture(t,{holdInitial=false,holdPreview=false,detail=false,nativeRun=false,nativeTask=false,ordinaryRecords,nativeRecords,savedReports=[],uploadBlocker=null,holdPaths=[],readTimeoutMs=15000}={}){
  const original={fetch:globalThis.fetch,document:globalThis.document};t.after(()=>Object.assign(globalThis,original));
  const nodes=makeNodes(nativeTask?'native_task':'run'),replacement=makeNodes(),requests=[],paints=[],navigations=[],initial=[],posts=[],previews=[];
  let current=true,selectedNodes=nodes,initialPhase=holdInitial,holdPathsActive=true;
@@ -68,7 +68,7 @@ function fixture(t,{holdInitial=false,holdPreview=false,detail=false,nativeRun=f
   if(url.includes('latest-preview'))return {...preview,project_id:'project-one',native_records:nativeRecords??(nativeRun?[{project_id:'project-one',run_id:'run-native',task_id:'native-task',case_id:'case-native',external_id:'UI-N',case_version:3,purpose:'case',recorded_counts_for_case:true,counts_for_case:false,binding_status:'HISTORICAL',status:'PASSED',evidence_status:'INCOMPLETE',started_at:'2026-10-27T01:00:00Z'}]:[]),native_tasks:nativeTask?[{project_id:'project-one',task_id:'native-task-one',kind:'FROZEN_SCRIPT_RERUN',status:'RUNNING',created_at:'2026-10-27T01:00:00Z',items:[{case_id:'one'}]}]:[]};
   if(url.endsWith('/execution-records'))return {records:ordinaryRecords??[{schema:'workbench/backend-run-v1',project_id:'project-one',run_id:'run-one',status:'FAILED',executed_external_id:'C1',executed_case_version:1}]};
   if(url.endsWith('/batches'))return {batches:[]};
-  return detail?{scope:'run',run_id:'run-one',report_id:'report-one',counts:{requested:1},entry_count:1}:{reports:savedReports};
+  return detail?{scope:'run',run_id:'run-one',report_id:'report-one',counts:{requested:1},entry_count:1}:{reports:savedReports,codegate_upload_blocker:uploadBlocker};
  };
  globalThis.fetch=(url,options={})=>{
   requests.push({url,method:options.method||'GET',body:options.body});
@@ -411,4 +411,22 @@ test('saved report preview offers adjacent offline HTML and structured JSON down
  try {
   assert.match(f.paints.at(-1), /下载离线 HTML 报告<\/a>\s*<a class="button" href="\/api\/case-library\/projects\/project-one\/reports\/report-one\/json" download>下载结构化 JSON 报告（供 AIcode 导入）<\/a>/);
  } finally { dispose(); }
+});
+
+test('fixed-scope upload shares preview request identity and shows binding or mixed-version decisions',async t=>{
+ const blocked=fixture(t,{uploadBlocker:'CodeGate 服务地址已变更，请重新关联需求'});await blocked.render();
+ assert.equal(blocked.nodes.get('#report-upload').disabled,true);
+ assert.equal(blocked.nodes.get('#report-create').disabled,false);
+ assert.match(blocked.nodes.get('#report-upload-reason').textContent,/重新关联/);
+ const f=fixture(t);await f.render();
+ const upload=f.nodes.get('#report-upload').onclick();
+ const first=JSON.parse(f.requests.find(r=>r.method==='POST').body);
+ f.posts[0].reject(Error('response lost'));await upload;
+ const preview=f.nodes.get('#report-create').onclick();
+ assert.equal(JSON.parse(f.requests.filter(r=>r.method==='POST')[1].body).request_id,first.request_id);
+ f.posts[1].resolve(response({report_id:'saved'}));await preview;
+ assert.match(f.navigations.at(-1),/report_id=saved/);
+ const mixed=fixture(t);await mixed.render();const create=mixed.nodes.get('#report-upload').onclick();
+ mixed.posts[0].resolve(response({report_id:'mixed',codegate_upload:{eligible:false,reason:'该快照跨 PRD 版本，请改选单次运行上传'}}));
+ await create;assert.match(mixed.navigations.at(-1),/report_id=mixed/);
 });

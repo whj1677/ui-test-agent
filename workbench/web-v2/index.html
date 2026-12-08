@@ -17,6 +17,7 @@
   <link rel="stylesheet" href="/workspace/test-progress.css">
   <link rel="stylesheet" href="/workspace/test-history.css">
   <link rel="stylesheet" href="/workspace/codegate.css">
+  <link id="emerald-theme" rel="stylesheet" href="/workspace/theme-emerald.css">
 </head>
 <body>
   <a class="skip-link" href="#main">跳到主要内容</a>
@@ -32,7 +33,7 @@
       </nav>
       <div class="side-spacer"></div>
       <div class="nav-section-label">系统</div>
-      <a class="side-link" data-nav href="#/model-settings"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M4 7h10M18 7h2M4 17h2M10 17h10M14 4v6M6 14v6"/></svg></span>模型设置</a>
+      <a class="side-link" data-nav href="#/model-settings"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M4 7h10M18 7h2M4 17h2M10 17h10M14 4v6M6 14v6"/></svg></span>模型与执行设置</a>
       <div id="workbench-version" class="workbench-version" aria-label="工作台版本">版本待确认</div>
       <button id="export-diagnostics" class="side-link" type="button"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M12 3v12m0 0 4-4m-4 4-4-4M5 17v4h14v-4"/></svg></span>导出诊断日志</button>
       <div class="connection"><span></span><div><strong>本机服务已连接</strong><small>数据保存在当前工作台</small></div></div>
@@ -41,13 +42,12 @@
       <div class="workspace-header">
         <header class="topbar">
           <div id="breadcrumbs" class="breadcrumbs"></div>
-          <div class="top-status"><button class="button small" id="codegate-connection" data-cg="settings" type="button">连接 CodeGate</button><span id="service-dot"></span><span id="service-label">正在连接服务…</span><button class="button small" id="service-restart" type="button" disabled title="正在读取服务状态">重启工作台</button><span id="service-restart-status" role="status" aria-live="polite"></span></div>
+          <div class="top-status"><div id="codegate-project" hidden></div><button class="button small" id="codegate-connection" data-cg="settings" type="button">连接 CodeGate</button><span id="service-dot"></span><span id="service-label">正在连接服务…</span><button class="button small" id="service-restart" type="button" disabled title="正在读取服务状态">重启工作台</button><span id="service-restart-status" role="status" aria-live="polite"></span></div>
         </header>
         <div id="codegate-alert" role="status" hidden></div>
         <nav id="project-stage-nav" aria-label="项目测试流程" hidden></nav>
       </div>
       <main id="main" class="content" tabindex="-1">
-        <div id="codegate-project" class="panel" hidden></div>
         <div id="project-test-progress" hidden></div>
         <div id="page-loading" class="loading-panel"><span class="spinner"></span>正在读取真实后端数据…</div>
         <div id="app" hidden></div>
