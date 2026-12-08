@@ -827,3 +827,40 @@ test('覆盖视图按条目列出有效用例及未关联项，只在有验收�
   assert.match(second,/data-cg="addition-design-gaps"/);
   assert.match(coverageView(project,{...state,rebind_required:true}),/data-cg="bind"/);
 });
+
+test('覆盖视图显示条目和全局预审缺口，已匹配验收条件的缺口只显示一次', () => {
+  const criterion = '验证查询结果';
+  const itemGaps = [
+    {kind:'weak_assertion', case_ids:['TC-01'], summary:'缺少结果断言', label:'断言薄弱'},
+    {kind:'partial_coverage', case_ids:['TC-02'], summary:'缺少边界分支', label:'覆盖不全'},
+    {kind:'evidence_check', case_ids:['TC-03','TC-04'], summary:'核对响应契约', label:'契约核对'},
+  ];
+  const state = {
+    binding:{synced_prd_version:2,synced_items:[{req_id:'R1',title:'查询',acceptance_criteria:[criterion]}]},
+    cases:{},
+    design_review:{state:'pending_review',mappings:[{req_id:'R1',status:'partial',criteria_results:[{criterion,status:'covered'}]}],gaps:[
+      ...itemGaps.map(({kind,case_ids,summary}) => ({req_id:'R1',kind,case_ids,summary,missing_criteria:[]})),
+      {req_id:'R1',summary:'补充结果检查',missing_criteria:[criterion,'旧验收条件']},
+      {req_id:'R1',summary:'补充旧条件检查',missing_criteria:['旧验收条件']},
+      {req_id:'PRD-GLOBAL',kind:'missing_coverage',summary:'补充全局检查',missing_criteria:[]},
+      {req_id:'R99',summary:'补充其他条目检查',missing_criteria:[]},
+    ]},
+  };
+  const project = {project_id:'p',cases:[]};
+  const view = coverageView(project,state);
+  const item = view.match(/<article class="prd-item">[\s\S]*?<\/article>/)[0];
+  const gaps = item.match(/<ul class="prd-gaps">([\s\S]*?)<\/ul>/)[1];
+  const rows = gaps.match(/<li>[\s\S]*?<\/li>/g);
+  for (const {label,case_ids,summary} of itemGaps) {
+    const row = rows.find(row => row.includes(`<small>${summary}</small>`));
+    assert.ok(row?.includes(`<span class="badge warning">${label}</span>`),summary);
+    for (const id of case_ids) assert.ok(row.includes(`<span class="badge">${id}</span>`));
+  }
+  assert.match(gaps,/补充旧条件检查/);
+  assert.doesNotMatch(gaps,/补充结果检查/);
+  assert.equal(view.match(/补充结果检查/g)?.length,1);
+  assert.match(view,/class="prd-item"><h3>未归入上述条目的预审缺口<\/h3>[\s\S]*?PRD-GLOBAL[\s\S]*?覆盖缺口[\s\S]*?补充全局检查[\s\S]*?R99[\s\S]*?补充其他条目检查/);
+  assert.match(view,/<span class="badge warning">待复核<\/span>/);
+  state.design_review.state = 'passed';
+  assert.match(coverageView(project,state),/<span class="badge success">预审通过<\/span>/);
+});

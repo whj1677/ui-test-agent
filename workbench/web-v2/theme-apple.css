@@ -316,6 +316,7 @@ input:focus, select:focus, textarea:focus, .manual-check-dialog :is(input, texta
 .prd-item:hover { transform: translateY(-2px); box-shadow: var(--sh-lift); }
 .prd-item li { border-bottom: 1px solid var(--hairline); padding: 8px 0; }
 .prd-item li:last-child { border-bottom: 0; }
+.prd-item .prd-gaps { padding: 4px 12px; background: var(--bg); border-radius: var(--r-sheet); }
 .test-progress-bar, .test-progress-dialog {
   --test-progress-accent: var(--text-2);
   --test-progress-soft: var(--soft);
@@ -418,7 +419,9 @@ pre, .ca-message pre, [data-ca-results] pre, .native-transcript-body pre, .nativ
   margin: 12px 0;
   background: rgba(245, 245, 247, 0.55);
 }
-#dsh-settings fieldset { display: grid; gap: 8px; }
+#dsh-settings fieldset legend { padding: 0 6px; }
+#dsh-settings fieldset label { display: block; }
+#dsh-settings fieldset label + label { margin-top: 8px; }
 #dsh-settings input { width: auto; }
 @starting-style {
   .cg-menu { opacity: 0; transform: translateY(-6px) scale(.97); }

@@ -5,8 +5,16 @@ const reviewLabels = {not_run:'待预审', queued:'排队中', running:'预审�
   env_blocked:'环境受阻', model_unconfigured:'模型未配置', timeout:'预审超时', interrupted:'预审中断'};
 export const reviewLabel = state => reviewLabels[state] ?? '待预审';
 const coverageLabels = {covered:'已覆盖', partial:'部分覆盖', missing:'未覆盖'};
-const pill = (text, warning = false) => `<span class="badge${warning ? ' warning' : ''}">${esc(text)}</span>`;
-const coverageBadge = status => pill(coverageLabels[status] ?? '待预审', status === 'missing' || status === 'partial');
+const reviewWarnings = ['pending_review', 'env_blocked', 'model_unconfigured', 'timeout', 'interrupted'];
+const gapLabels = {weak_assertion:'断言薄弱', partial_coverage:'覆盖不全', evidence_check:'契约核对'};
+const pill = (text, tone = '') => `<span class="badge${tone ? ` ${tone}` : ''}">${esc(text)}</span>`;
+const coverageBadge = status => pill(coverageLabels[status] ?? '待预审', status === 'missing' || status === 'partial' ? 'warning' : '');
+
+function gapList(gaps, showReqId = false) {
+  return `<ul class="prd-gaps">${gaps.map(g => `<li>${showReqId ? pill(g.req_id) : ''}
+    ${pill(gapLabels[g.kind] ?? '覆盖缺口', 'warning')} ${(g.case_ids ?? []).map(code => pill(code)).join(' ')}
+    <small>${esc(g.summary)}</small></li>`).join('')}</ul>`;
+}
 
 export function caseViewSwitch(id, query) {
   return `<nav class="prd-switch" aria-label="用例视图">${[['list','用例列表'],['prd','按 PRD 条目覆盖视图']].map(([key,label]) => {
@@ -23,7 +31,8 @@ export function coverageView(project, state) {
   const review = state.design_review ?? state.watch.design_review;
   const dirty = state.design_review_local_dirty;
   const items = b.synced_items.filter(i => i.req_id !== 'PRD-GLOBAL' || i.acceptance_criteria?.length);
-  const cleanGaps = !dirty && !review?.stale && review?.gaps?.length;
+  const reviewGaps = review?.gaps ?? [];
+  const cleanGaps = !dirty && !review?.stale && reviewGaps.length;
   const active = project.cases.filter(c => !c.deletion && c.status !== 'DEPRECATED' && state.cases[c.case_id]?.remote_sync_status !== 'deprecated');
   const groups = new Map(items.map(i => [i.req_id, []])), unlinked = [];
   for (const c of active) {
@@ -43,10 +52,12 @@ export function coverageView(project, state) {
       ${edit ? `<button class="button small" data-cg="edit-refs" data-value="${esc(c.case_id)}">关联 PRD 条目</button>` : ''}</li>`;
   }
   const cards = items.map(i => {
-    const cases = groups.get(i.req_id), gaps = (review?.gaps ?? []).filter(g => g.req_id === i.req_id);
+    const cases = groups.get(i.req_id), gaps = reviewGaps.filter(g => g.req_id === i.req_id);
     const mapping = review?.mappings?.find(m => m.req_id === i.req_id);
     const types = [...new Set(cases.map(c => content(c).scenario_type).filter(Boolean))];
-    const criteria = (i.acceptance_criteria ?? []).map(criterion => {
+    const acceptanceCriteria = i.acceptance_criteria ?? [];
+    const itemGaps = gaps.filter(g => !g.missing_criteria?.some(criterion => acceptanceCriteria.includes(criterion)));
+    const criteria = acceptanceCriteria.map(criterion => {
       const match = (mapping?.criteria_results ?? mapping?.criteria ?? []).find(c => c.criterion === criterion);
       const matchingGaps = gaps.filter(g => g.missing_criteria?.includes(criterion));
       const codes = [...new Set([...(match?.case_ids ?? []), ...matchingGaps.flatMap(g => g.case_ids ?? [])])];
@@ -55,16 +66,20 @@ export function coverageView(project, state) {
       return `<li>${esc(criterion)} ${coverageBadge(status)} ${codes.map(code => pill(code)).join(' ')}
         ${summaries.map(summary => `<small>${esc(summary)}</small>`).join('')}</li>`;
     });
-    return `<article class="prd-item"><header><h3>${esc(i.req_id)} · ${esc(i.title || i.text)}</h3>${pill(cases.length + ' 条用例', !cases.length)}
+    return `<article class="prd-item"><header><h3>${esc(i.req_id)} · ${esc(i.title || i.text)}</h3>${pill(cases.length + ' 条用例', cases.length ? '' : 'warning')}
       ${types.map(t => pill(t)).join(' ')} ${coverageBadge(mapping?.status)}</header>
       ${criteria.length ? `<h4>验收条件</h4><ul>${criteria.join('')}</ul>` : ''}
+      ${itemGaps.length ? gapList(itemGaps) : ''}
       <ul>${cases.map(c => caseRow(c)).join('')}</ul><button class="button small" data-cg="addition" data-value="${esc(i.req_id)}" ${cleanGaps && gaps.length ? 'data-gap-source="design_review"' : ''}>${cleanGaps && gaps.length ? '补全此条目预审缺口' : '为此条目生成用例'}</button></article>`;
   });
+  const remainingGaps = reviewGaps.filter(g => !groups.has(g.req_id));
+  const reviewTone = review?.state === 'passed' ? 'success' : reviewWarnings.includes(review?.state) ? 'warning' : '';
   return `<div class="prd-summary"><strong>PRD v${esc(b.synced_prd_version)}</strong><span>本地有效用例 ${active.length}</span>
     <span>已关联条目 ${mapped} · 缺失条目 ${items.length - mapped}</span><span>未关联用例 ${unlinked.length}</span>
-    ${pill(reviewLabel(review?.state))} ${dirty && review && review.state !== 'not_run' ? pill('本地有未同步修改', true) : ''}
+    ${pill(reviewLabel(review?.state), reviewTone)} ${dirty && review && review.state !== 'not_run' ? pill('本地有未同步修改', 'warning') : ''}
     <button class="button" data-cg="design-review">设计覆盖预审</button>
     ${cleanGaps ? '<button class="button primary" data-cg="addition-design-gaps">按预审缺口一键补全用例</button>' : ''}</div>
-    ${cards.join('')}<section class="prd-item"><h3>未关联 PRD 条目的用例 · ${unlinked.length}</h3>
+    ${cards.join('')}${remainingGaps.length ? `<section class="prd-item"><h3>未归入上述条目的预审缺口</h3>${gapList(remainingGaps, true)}</section>` : ''}
+    <section class="prd-item"><h3>未关联 PRD 条目的用例 · ${unlinked.length}</h3>
     ${unlinked.length ? `<ul>${unlinked.map(c => caseRow(c, true)).join('')}</ul>` : '<p>暂无未关联用例</p>'}</section>`;
 }
