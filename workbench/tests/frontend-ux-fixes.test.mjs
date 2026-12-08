@@ -182,6 +182,7 @@ test('05 · overview refreshes recent task and next action only for its own moun
     task.status='COMPLETED';finish('other');
   });
   assert.match(await page.locator('.recent-native-tasks').innerText(),/运行中/);
+  assert.match(await page.locator('.recent-native-tasks + .recent-batch-empty').innerText(),/暂无记录/);
   await page.evaluate(()=>finish('p'));
   await page.waitForFunction(()=>$('.project-next').textContent.includes('查看最近前端测试任务结果'));
   assert.match(await page.locator('.recent-native-tasks').innerText(),/已完成/);

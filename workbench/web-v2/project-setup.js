@@ -97,7 +97,6 @@ function readinessText(ui) {
 export function projectSetupHtml(project, environment, v) {
   const pid=encodeURIComponent(project.project_id), configured=Boolean(environment.ui_environment_id || environment.backend_environment_id);
   return `<div class="project-setup-page"><div class="page-heading"><div><h1>${configured?'项目设置':'配置测试环境'}</h1><p>设置一次，后续生成与运行沿用本项目环境。${configured?'':' 尚未保存时可返回全部项目，稍后从此项目继续配置。'}</p></div><a class="button" data-nav href="${configured?`#/projects/${pid}`:'#/projects'}">${configured?'返回工作台':'返回全部项目'}</a></div>
-    <ol class="setup-steps" aria-label="项目测试流程"><li aria-current="step"><span>1</span>配置环境</li><li><span>2</span>准备测试用例</li><li><span>3</span>生成脚本</li><li><span>4</span>运行与结果</li></ol>
     ${configured?`<section class="panel setup-saved" aria-label="已保存的项目环境"><h2>当前项目环境</h2>${environment.ui ? `<p id="setup-readiness" role="status">${esc(readinessText(environment.ui))}</p><button class="button" type="button" id="setup-recheck">重新检查</button>` : ''}<p>已保存 · 下方修改仅在保存后生效</p><dl>${environment.ui_environment_id?`<div><dt>前端 Base URL</dt><dd>${esc(v.base_url || '运行时准备，详见高级环境设置')}</dd></div>`:''}${environment.backend_environment_id?`<div><dt>后端 Base URL</dt><dd>${esc(v.backend_url)}</dd></div>`:''}<div><dt>登录方式</dt><dd>${environment.ui_environment_id?(v.login_required?'由你在被测系统中登录，登录状态需单独检查':'当前前端环境无需登录'):'未配置前端环境'}</dd></div></dl></section>`:''}
     <div class="setup-layout"><section class="panel project-setup"><div class="panel-body"><form id="project-setup-form">
       <h2>基本设置</h2>

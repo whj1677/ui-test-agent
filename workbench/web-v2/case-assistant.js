@@ -130,7 +130,11 @@ function transferable(item) {
 
 function casePreviewHtml(item) {
   return `<dl><dt>模块</dt><dd>${esc(item.module || '未提供')}</dd><dt>前置条件</dt><dd>${esc(item.preconditions || '未提供')}</dd><dt>测试数据</dt><dd>${esc(item.test_data || '未提供')}</dd></dl>
-    ${rows(item.steps).map(step => `<div class="ca-step"><strong>步骤 ${esc(step.order)}</strong><p>${esc(step.action)}</p><small>预期结果</small><p>${esc(step.expected || '待补充')}</p></div>`).join('')}
+    ${rows(item.steps).map(step => `<div class="ca-step">
+      <span class="ca-step-number"><span class="ca-sr-only">步骤 </span>${esc(step.order)}</span>
+      <div><strong>操作步骤</strong><p>${esc(step.action)}</p></div>
+      <div><strong>预期结果</strong><p>${esc(step.expected || '待补充')}</p></div>
+    </div>`).join('')}
     ${rows(item.checks?.issues).length ? `<ul>${item.checks.issues.map(issue => `<li>${issue.step_order ? `步骤 ${esc(issue.step_order)} · ` : ''}${esc(issueText(issue))}</li>`).join('')}</ul>` : ''}`;
 }
 
@@ -210,7 +214,7 @@ export function assistantResultContext(conversation, selectedTurnId) {
   return { heading: `第 ${index + 1} 轮用例${suffix}`, notice: running ? `本轮正在处理，以下为第 ${index + 1} 轮已保存结果。` : '' };
 }
 
-export function assistantResultHtml(turn, { heading = '本轮用例', notice = '', allowEdit = true, editing = null, selected = new Set(), opened = new Set(), projectId = '' } = {}) {
+export function assistantResultHtml(turn, { heading = '本轮用例', notice = '', turnPicker = '', allowEdit = true, editing = null, selected = new Set(), opened = new Set(), projectId = '' } = {}) {
   if (!turn) return '';
   const cases = rows(turn.cases);
   const ui = cases.filter(item => item.case_type === 'UI' && item.checks?.ready === true).length;
@@ -221,14 +225,20 @@ export function assistantResultHtml(turn, { heading = '本轮用例', notice = '
   const failed = ['FAILED', 'INTERRUPTED', 'CANCELLED'].includes(turn.status);
   const terminalNotice = failed ? `<div class="notice warning"><strong>${turn.status === 'CANCELLED' ? '本轮已停止' : turn.status === 'INTERRUPTED' ? '本轮处理已中断' : '本轮未完成'}</strong><p>${esc(turn.status === 'CANCELLED' ? '已保存的对话和资料保留，可以继续补充。' : assistantErrorText(turn.error))}</p>${turn.partial_draft ? `<p>已保留 ${cases.length} 条暂存草稿，可核对后转入。</p>` : ''}${allowEdit && turn.status !== 'CANCELLED' ? '<button class="button" type="button" data-ca-retry-turn>重试本轮</button>' : ''}${turn.error ? `<details><summary>查看原因</summary><p>${esc(assistantFailureReason(turn))}</p></details>` : ''}</div>` : '';
   const imageWarnings = rows(turn.execution?.image_warnings).map(message => `<p class="notice warning">${esc(message)}</p>`).join('');
-  if (!cases.length && !issues.length) return terminalNotice + imageWarnings;
+  if (!cases.length && !issues.length) return turnPicker + terminalNotice + imageWarnings;
   const canExport = turn.status === 'COMPLETED' || turn.partial_draft;
   const editable = allowEdit && canExport;
   const eligible = cases.filter(transferable).length;
-  return `${terminalNotice}${imageWarnings}<div class="ca-result-header"><div><h2>${esc(heading)}</h2>${notice ? `<p>${esc(notice)}</p>` : ''}<p>可下载草稿 ${ui + backend} 条${pending ? ` · 格式待修正 ${pending} 条` : ''}${contentWarnings ? ` · 含内容提示 ${contentWarnings} 条` : ''}</p></div></div>
+  return `<div class="ca-result-header">${turnPicker}
+      ${turnPicker ? `<h2 class="ca-sr-only">${esc(heading)}</h2>` : `<h2>${esc(heading)}</h2>`}
+      <p>可下载草稿 ${ui + backend} 条${pending ? ` · 格式待修正 ${pending} 条` : ''}${contentWarnings ? ` · 含内容提示 ${contentWarnings} 条` : ''}</p>
+    </div>
+    ${notice ? `<p class="ca-result-note">${esc(notice)}</p>` : ''}${terminalNotice}${imageWarnings}
+    ${editable && cases.length ? `<div class="ca-transfer-actions">
+      <button class="button primary" type="button" data-ca-transfer disabled>转入用例库（${selected.size}）</button>
+      <button class="button" type="button" data-ca-select-ready ${!eligible || editing != null ? 'disabled' : ''}>选择可转入（${eligible}）</button>
+    </div>` : ''}
     <div class="ca-downloads">
-      ${editable && cases.length ? `<button class="button primary" type="button" data-ca-transfer disabled>转入用例库（${selected.size}）</button>
-        <button class="button" type="button" data-ca-select-ready ${!eligible || editing != null ? 'disabled' : ''}>选择可转入（${eligible}）</button>` : ''}
       <button class="button" type="button" data-ca-export="UI" data-turn-id="${esc(turn.id)}" ${!ui || !canExport || editing != null ? 'disabled' : ''}>下载前端 Excel 草稿（${ui}）</button>
       <button class="button" type="button" data-ca-export="BACKEND" data-turn-id="${esc(turn.id)}" ${!backend || !canExport || editing != null ? 'disabled' : ''}>下载后端 Excel 草稿（${backend}）</button>
     </div>
@@ -238,22 +248,24 @@ export function assistantResultHtml(turn, { heading = '本轮用例', notice = '
     ${imageObservationsHtml(turn)}${cases.map((item, index) => caseHtml(item, index, { editable, editing, selected: selected.has(index), open: opened.has(index), projectId })).join('')}`;
 }
 
+const assistantMark = '<span class="ca-sparkle" aria-hidden="true">✦</span>';
+
 export function assistantMessagesHtml(conversation) {
   const turns = rows(conversation?.turns);
   const messages = rows(conversation?.messages);
-  if (!messages.length) return '<div class="ca-empty"><h2>把资料交给助手，一起把用例写清楚</h2><p>上传 PRD、业务说明或墨刀截图，说明测试范围。助手整理成 Excel 草稿，你可以继续对话修改，也可以下载后自行编辑、核对。</p></div>';
+  if (!messages.length) return `<div class="ca-empty">${assistantMark}<h2>从资料开始设计用例</h2><p>上传 PRD、业务说明或截图，并说明测试范围，助手会整理成可核对的 Excel 草稿。</p></div>`;
   return messages.map(message => {
     const assistant = message.role === 'assistant';
     const turn = turns.find(item => item.user_message_id === message.id);
     const responseAlreadySaved = turn && messages.some(item => item.role === 'assistant' && (item.turn_id === turn.id || (turn.reply && item.text === turn.reply)));
-    const response = turn && !responseAlreadySaved && turn.reply ? `<article class="ca-message ca-message-assistant"><header><strong>用例助手</strong></header><p>${esc(turn.reply)}</p></article>` : '';
+    const response = turn && !responseAlreadySaved && turn.reply ? `<article class="ca-message ca-message-assistant"><header>${assistantMark}<strong>用例助手</strong></header><p>${esc(turn.reply)}</p></article>` : '';
     const questionTurn = assistant ? turns.find(item => item.id === message.turn_id) : responseAlreadySaved ? null : turn;
     const latestQuestions = questionTurn?.id === turns.at(-1)?.id && questionTurn?.status === 'COMPLETED';
     const questionList = questionTurn && rows(questionTurn.questions).length ? `<ol>${questionTurn.questions.map(q => `<li>${esc(issueText(q))}</li>`).join('')}</ol>` : '';
     const questions = !questionList ? '' : latestQuestions
       ? `<div class="ca-questions"><h3>待核对的业务信息</h3>${questionList}<p>可在下方补充，也可在 Excel 草稿中修改。</p></div>`
       : `<details class="ca-history-questions"><summary>第 ${turns.indexOf(questionTurn) + 1} 轮当时的待补充问题（${questionTurn.questions.length} 项）</summary>${questionList}</details>`;
-    return `<article class="ca-message ca-message-${assistant ? 'assistant' : 'user'}"><header><strong>${assistant ? '用例助手' : '你'}</strong></header><p>${esc(message.text)}</p></article>${response}${questions}`;
+    return `<article class="ca-message ca-message-${assistant ? 'assistant' : 'user'}"><header>${assistant ? `${assistantMark}<strong>用例助手</strong>` : '<strong>你</strong>'}</header><p>${esc(message.text)}</p></article>${response}${questions}`;
   }).join('');
 }
 
@@ -398,7 +410,10 @@ export async function renderCaseAssistant({ project, query = new URLSearchParams
 
   function paintConversation() {
     if (!current()) return;
-    find('[data-ca-messages]').innerHTML = assistantMessagesHtml(conversation);
+    const feed = find('.ca-feed');
+    const messages = find('[data-ca-messages]');
+    const atBottom = feed && messages.firstElementChild && feed.scrollHeight - feed.clientHeight - feed.scrollTop < 32;
+    messages.innerHTML = assistantMessagesHtml(conversation);
     find('[data-ca-progress]').innerHTML = assistantProgressHtml(activeTurn());
     const turns = rows(conversation?.turns).filter(turn => !activeStatus(turn.status));
     if (!turns.some(turn => turn.id === selectedTurnId)) selectedTurnId = turns.at(-1)?.id || '';
@@ -419,9 +434,11 @@ export async function renderCaseAssistant({ project, query = new URLSearchParams
       if (i >= 0) editingCase = i;
     }
     resultNode.hidden = !selected;
-    resultNode.innerHTML = `${turns.length > 1 ? `<label class="ca-turn-select">查看结果<select data-ca-turn ${editingCase != null ? 'disabled' : ''}>${turns.map((turn, i) => `<option value="${esc(turn.id)}" ${turn.id === selectedTurnId ? 'selected' : ''}>第 ${rows(conversation.turns).indexOf(turn) + 1} 轮${i === turns.length - 1 ? '（最新记录）' : ''}</option>`).join('')}</select></label>` : ''}${assistantResultHtml(selected, {
-      ...assistantResultContext(conversation, selectedTurnId), allowEdit: !readOnly && !activeTurn(), editing: editingCase, selected: selectedDrafts, opened, projectId,
-    })}`;
+    const turnPicker = turns.length > 1 ? `<label class="ca-turn-select"><span class="ca-sr-only">查看结果</span><select data-ca-turn ${editingCase != null ? 'disabled' : ''}>${turns.map((turn, i) => `<option value="${esc(turn.id)}" ${turn.id === selectedTurnId ? 'selected' : ''}>第 ${rows(conversation.turns).indexOf(turn) + 1} 轮${i === turns.length - 1 ? '（最新记录）' : ''}</option>`).join('')}</select></label>` : '';
+    resultNode.innerHTML = assistantResultHtml(selected, {
+      ...assistantResultContext(conversation, selectedTurnId), turnPicker, allowEdit: !readOnly && !activeTurn(), editing: editingCase, selected: selectedDrafts, opened, projectId,
+    });
+    if (atBottom && !historical) feed.scrollTop = feed.scrollHeight;
     find('[data-ca-turn]')?.addEventListener('change', event => { selectedTurnId = event.target.value; selectedDrafts.clear(); if (!readOnly) saveSelection(); paintConversation(); });
     find('[data-ca-retry-turn]')?.addEventListener('click', event => send(event, selected));
     if ((selected?.status === 'COMPLETED' || selected?.partial_draft) && !activeTurn() && !readOnly) bindDraftActions(selected, resultNode);
@@ -653,7 +670,66 @@ export async function renderCaseAssistant({ project, query = new URLSearchParams
     paintControls();
   }
 
-  showPage(`<div class="case-assistant"><div class="page-heading"><div><h1>AI 用例助手</h1><p>辅助测试工程师编写用例，整理为可导入的 Excel 草稿；业务内容由你核对。</p></div><div class="actions"><a class="button" data-nav href="#/projects/${encodeURIComponent(projectId)}/cases">返回用例库</a></div></div>${historical ? `<p>历史对话 · 只读 <a class="button" data-nav href="${route}">返回当前工作台</a></p>` : ''}${workspacePanel}<div data-ca-error class="ca-inline-error"></div><details class="ca-history"><summary>历史对话与旧版资料</summary><div data-ca-history class="ca-history-list"></div><p class="ca-history-link"><a data-nav href="${route}?view=legacy">查看旧版资料与用例设计记录</a></p></details><div class="ca-layout"><section class="panel"><div class="panel-header"><h2>和助手一起设计用例</h2></div><div class="panel-body"><div data-ca-messages></div><div data-ca-progress class="ca-progress" role="status" aria-live="polite"></div><section data-ca-results hidden></section><form class="ca-composer" data-ca-form><label class="field"><span>告诉助手测试范围，或回答问题、提出修改意见</span><textarea data-ca-text placeholder="例如：根据这份 PRD 和页面截图，设计电价管理的前后端测试用例。重点覆盖新增、修改、权限和边界情况。" maxlength="12000"></textarea></label><p data-ca-compose-hint role="alert" class="ca-compose-hint"></p><section class="ca-local-drop" aria-label="本机文档读取"><p data-ca-local-status role="status" aria-live="polite"></p><div data-ca-local-files class="ca-local-files"></div><div class="actions"><button class="button" type="button" data-ca-open-workbench hidden>打开程序工作台窗口</button><button class="button" type="button" data-ca-retry-local hidden>重试未读取资料</button><button class="button" type="button" data-ca-remove-local hidden>移除未读取资料</button></div></section><div data-ca-files class="ca-file-list"></div><details class="ca-materials"><summary>选择项目里已上传的资料</summary><div data-ca-source-list class="ca-source-list"></div></details><div class="ca-compose-actions"><button class="button" type="button" data-ca-local>添加本机 Word/Excel</button><label class="button ca-upload-button">添加 Markdown/截图<input data-ca-upload type="file" multiple accept=".md,.markdown,.png,.jpg,.jpeg" aria-label="添加 Markdown 或截图资料"></label><div class="actions"><button class="button primary" data-ca-send type="submit" disabled>读取对话中…</button></div></div><p class="ca-upload-help">将 Word（.docx）、Excel（.xlsx）原件直接拖到对话输入区即可读取，适用于企业加密文档；每次最多 10 份，单份不超过 10 MiB。普通浏览器请先打开程序工作台窗口。Markdown、PNG/JPEG 可粘贴或拖入。旧版 .xls 请另存为 .xlsx。</p></form></div></section></div></div>`);
+  showPage(`<div class="case-assistant">
+    <header class="ca-topbar">
+      <h1>AI 用例助手</h1>
+      <p class="ca-subtitle">整理测试需求，生成可核对的 Excel 草稿。</p>
+      <details class="ca-history">
+        <summary class="button small" aria-label="历史对话与旧版资料">历史对话</summary>
+        <div class="ca-history-menu">
+          <div data-ca-history class="ca-history-list"></div>
+          <p class="ca-history-link"><a data-nav href="${route}?view=legacy">查看旧版资料与用例设计记录</a></p>
+        </div>
+      </details>
+      ${workspacePanel}
+      <a class="button small ca-back" data-nav href="#/projects/${encodeURIComponent(projectId)}/cases">返回用例库</a>
+    </header>
+    ${historical ? `<p class="ca-readonly">历史对话 · 只读 <a class="button small" data-nav href="${route}">返回当前工作台</a></p>` : ''}
+    <div data-ca-error class="ca-inline-error"></div>
+    <div class="ca-layout">
+      <section class="ca-chat-pane">
+        <div class="ca-feed" role="region" aria-label="对话记录" tabindex="0">
+          <div data-ca-messages></div>
+          <div data-ca-progress class="ca-progress" role="status" aria-live="polite"></div>
+        </div>
+        <form class="ca-composer" data-ca-form>
+          <div class="ca-composer-box">
+            <div data-ca-files class="ca-file-list"></div>
+            <label class="ca-text-field">
+              <span class="ca-sr-only">告诉助手测试范围，或回答问题、提出修改意见</span>
+              <textarea data-ca-text placeholder="描述测试范围、补充业务规则或提出修改意见…" maxlength="12000"></textarea>
+            </label>
+            <p data-ca-compose-hint role="alert" class="ca-compose-hint"></p>
+            <section class="ca-local-drop" aria-label="本机文档读取">
+              <p data-ca-local-status role="status" aria-live="polite"></p>
+              <div data-ca-local-files class="ca-local-files"></div>
+              <div class="actions">
+                <button class="button small" type="button" data-ca-open-workbench hidden>打开程序工作台窗口</button>
+                <button class="button small" type="button" data-ca-retry-local hidden>重试未读取资料</button>
+                <button class="button small" type="button" data-ca-remove-local hidden>移除未读取资料</button>
+              </div>
+            </section>
+            <div class="ca-compose-actions">
+              <div class="ca-compose-tools">
+                <button class="button small" type="button" data-ca-local aria-label="添加本机 Word/Excel">+ Word/Excel</button>
+                <label class="button small ca-upload-button">+ Markdown/截图<input data-ca-upload type="file" multiple accept=".md,.markdown,.png,.jpg,.jpeg" aria-label="添加 Markdown 或截图资料"></label>
+                <details class="ca-materials">
+                  <summary class="button small" aria-label="选择项目里已上传的资料">已上传资料</summary>
+                  <div data-ca-source-list class="ca-source-list"></div>
+                </details>
+              </div>
+              <button class="button small primary" data-ca-send type="submit" disabled>读取对话中…</button>
+            </div>
+          </div>
+          <details class="ca-upload-help-toggle">
+            <summary>支持格式与拖拽说明</summary>
+            <p class="ca-upload-help">将 Word（.docx）、Excel（.xlsx）原件直接拖到对话输入区即可读取，适用于企业加密文档；每次最多 10 份，单份不超过 10 MiB。普通浏览器请先打开程序工作台窗口。Markdown、PNG/JPEG 可粘贴或拖入。旧版 .xls 请另存为 .xlsx。</p>
+          </details>
+        </form>
+      </section>
+      <div class="ca-draft-pane"><section data-ca-results hidden></section></div>
+    </div>
+  </div>`);
   paintControls();
   find('[data-ca-text]').value = draft.text;
   find('[data-ca-text]').addEventListener('input', event => { draft.text = event.target.value; find('[data-ca-compose-hint]').textContent = ''; sync.change({ assistant: { input_text: draft.text } }); paintControls(); });

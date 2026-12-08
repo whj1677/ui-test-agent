@@ -3,14 +3,9 @@
 .project-setup-page .page-heading{margin-bottom:28px}
 .project-setup-page .page-heading h1{font-size:28px;letter-spacing:-.02em}
 .project-setup-page .page-heading p{font-size:14px;line-height:1.7;max-width:70ch}
-.project-setup-page .setup-steps{display:flex;list-style:none;gap:26px;padding:0 0 22px;margin:0 0 30px;border-bottom:1px solid var(--line)}
-.project-setup-page .setup-steps li{display:flex;align-items:center;gap:8px;color:var(--muted);font-size:12px}
-.project-setup-page .setup-steps li>span{display:grid;place-items:center;width:24px;height:24px;border:1px solid var(--line);border-radius:50%;flex-shrink:0;font-size:11px;font-variant-numeric:tabular-nums}
-.project-setup-page .setup-steps [aria-current]{color:var(--ink);font-weight:600}
-.project-setup-page .setup-steps [aria-current]>span{background:var(--accent);border-color:var(--accent);color:#fff}
-.project-setup-page .setup-layout{display:grid;grid-template-columns:minmax(0,1fr) 264px;gap:48px;align-items:start}
-.project-setup-page .project-setup{border:0;border-radius:0;box-shadow:none;margin:0}
-.project-setup-page .project-setup .panel-body{padding:0}
+.project-setup-page .setup-layout{display:grid;grid-template-columns:minmax(0,1fr) 284px;gap:24px;align-items:start}
+.project-setup-page .project-setup{border:0;border-radius:var(--r-panel);margin:0}
+.project-setup-page .project-setup .panel-body{padding:20px}
 .project-setup-page h2{font-size:18px;line-height:1.5;margin:0 0 20px;font-weight:650}
 .project-setup-page .field{margin:0}
 .project-setup-page .field>span{font-size:13px;font-weight:600}
@@ -36,8 +31,9 @@
 .project-setup-page .setup-footer{display:flex;justify-content:space-between;align-items:center;gap:16px;margin-top:26px;padding-top:22px;border-top:1px solid var(--line)}
 .project-setup-page .setup-footer>span{font-size:12px}
 .project-setup-page .setup-footer .button{min-height:40px;white-space:nowrap;padding:8px 16px}
-.project-setup-page .setup-account{position:sticky;top:90px;background:none;border:0;border-left:1px solid var(--line);border-radius:0;box-shadow:none}
-.project-setup-page .setup-account .panel-body{padding:0 0 0 24px}
+.project-setup-page .setup-account{position:sticky;top:90px;background:var(--surface);border:1px solid var(--hairline);border-radius:var(--r-panel);box-shadow:var(--sh-card);padding:20px}
+.project-setup-page .setup-account .panel-body{padding:0}
+.project-setup-page .setup-account p:last-child{margin-bottom:0}
 .project-setup-page .setup-account-icon{display:block;width:22px;height:22px;color:var(--muted);margin-bottom:14px}
 .project-setup-page .setup-account-icon svg{width:22px;height:22px}
 .project-setup-page .setup-account h2{font-size:15px;margin-bottom:10px}
@@ -69,5 +65,5 @@
 .handoff-file-picker:focus-within{outline:2px solid var(--accent);outline-offset:3px}
 .handoff-file-button{flex-shrink:0;padding:5px 9px;border-radius:4px;background:var(--soft);font-size:12px;font-weight:600}
 .handoff-file-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted);font-size:12px}
-@media(max-width:1100px){.project-setup-page .setup-layout{grid-template-columns:minmax(0,1fr);gap:30px}.project-setup-page .setup-account{position:static;border:0;border-top:1px solid var(--line);padding-top:24px}.project-setup-page .setup-account .panel-body{padding:0;max-width:72ch}.project-setup-page .setup-steps{gap:18px}}
-@media(max-width:650px){.project-setup-page .page-heading h1{font-size:24px}.project-setup-page .setup-steps{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;padding-bottom:20px;margin-bottom:24px}.project-setup-page .form-grid{grid-template-columns:minmax(0,1fr)}.project-setup-page .setup-footer{flex-direction:column;align-items:stretch}.project-setup-page dl>div{flex-direction:column;gap:4px}.project-setup-page dd{text-align:left}.project-setup-page .setup-handoff-action{font-size:0}.project-setup-page .setup-handoff-action:after{width:7px;height:7px}.project-setup-page #project-frontend-handoffs form{flex-direction:column;align-items:stretch;padding:12px}.project-setup-page #project-frontend-handoffs form .field{width:100%;min-width:0}.handoff-file-picker{width:100%;min-width:0}.project-setup-page .setup-saved{padding:16px}}
+@media(max-width:1100px){.project-setup-page .setup-layout{grid-template-columns:minmax(0,1fr)}.project-setup-page .setup-account{position:static}.project-setup-page .setup-account .panel-body{max-width:72ch}}
+@media(max-width:650px){.project-setup-page .page-heading h1{font-size:24px}.project-setup-page .form-grid{grid-template-columns:minmax(0,1fr)}.project-setup-page .setup-footer{flex-direction:column;align-items:stretch}.project-setup-page dl>div{flex-direction:column;gap:4px}.project-setup-page dd{text-align:left}.project-setup-page .setup-handoff-action{font-size:0}.project-setup-page .setup-handoff-action:after{width:7px;height:7px}.project-setup-page #project-frontend-handoffs form{flex-direction:column;align-items:stretch;padding:12px}.project-setup-page #project-frontend-handoffs form .field{width:100%;min-width:0}.handoff-file-picker{width:100%;min-width:0}.project-setup-page .setup-saved{padding:16px}}

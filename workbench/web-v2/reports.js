@@ -207,7 +207,7 @@ export function bindReportFrame({frame,status,retry,url,isCurrent=()=>true,setTi
     if(!live())return;
     clearTimer(timer);controller?.abort();const token=++generation;controller=new AbortController();
     unwatch();
-    status.textContent='正在加载报告预览…';retry.hidden=true;
+    status.classList?.remove('sr-only');status.textContent='正在加载报告预览…';retry.hidden=true;
     timer=setTimer(()=>{if(live()&&token===generation){++generation;controller.abort();failed();}},30000);
     try {
       const response=await fetchReport(url,{signal:controller.signal});
@@ -252,7 +252,7 @@ export function bindReportFrame({frame,status,retry,url,isCurrent=()=>true,setTi
       const MutationObserverClass=previewWindow?.MutationObserver||globalThis.MutationObserver;
       if(MutationObserverClass){mutationObserver=new MutationObserverClass(resize);mutationObserver.observe(doc.body,{subtree:true,childList:true,attributes:true,attributeFilter:['open','hidden','src','srcset']});}
       resize();positionPopover();
-      clearTimer(timer);status.textContent='报告预览已加载';retry.hidden=true;
+      clearTimer(timer);status.classList?.add('sr-only');status.textContent='报告预览已加载';retry.hidden=true;
     } catch(error) {if(error.name!=='AbortError'&&token===generation){clearTimer(timer);unwatch();failed();}}
   };
   retry.addEventListener('click',load);load();
@@ -324,7 +324,7 @@ export async function readReportWithTimeout(path, timeoutMs=15000, signal) {
 
 function uploadAction(report, detail = false) {
   const upload = report.codegate_upload;
-  if (upload?.eligible) return `<button class="button small ${detail ? 'primary' : 'cg-upload-inline'}" type="button" data-cg="report" data-value="${esc(report.report_id)}" data-build="${esc(upload.build_label)}" data-env="${esc(upload.environment)}">上传到 CodeGate</button>`;
+  if (upload?.eligible) return `<button class="button ${detail ? 'primary' : 'small cg-upload-inline'}" type="button" data-cg="report" data-value="${esc(report.report_id)}" data-build="${esc(upload.build_label)}" data-env="${esc(upload.environment)}">上传到 CodeGate</button>`;
   const reason = upload?.reason || '上传资格暂未取得';
   return `<span class="cg-local" title="${esc(reason)}">${!detail && report.scope==='project_latest' ? '本地汇总' : esc(reason)}</span>`;
 }
@@ -360,7 +360,12 @@ export async function renderReports({project,signal,query,showPage,go,isCurrent=
           ? `任务覆盖 ${n(r.counts,'requested')} 条用例，未执行 ${n(r.counts,'not_run')} 条；这是任务范围快照，不是指定用例的单次运行。`
         : `请求 ${n(r.counts,'requested')} 条，未执行 ${n(r.counts,'not_run')} 条。`;
     const htmlUrl=`${base}/${encodeURIComponent(r.report_id)}/html`;
-    showPage(`<div class="page-heading"><div><h1>测试报告预览</h1><p>固定快照 · ${label(r.scope)}${scopeDetail} · 创建 ${esc(formatReportTime(r.created_at))}</p></div>${uploadAction(r,true)}<a id="report-download" class="button" href="${htmlUrl}?download=1" download>下载离线 HTML 报告</a><a class="button" href="${base}/${encodeURIComponent(r.report_id)}/json" download>下载结构化 JSON 报告（供 AIcode 导入）</a></div><p id="report-download-status" class="report-download-status" role="status" aria-live="polite"></p><p class="notice">这是已保存快照；后续复测不更新此报告。${countNote}未携带的媒体会在报告中明确列出。</p><a data-nav href="#/projects/${encodeURIComponent(project.project_id)}/reports">返回报告列表</a> · <a href="${htmlUrl}" target="_blank" rel="noopener noreferrer">在新标签页打开完整报告</a><p id="report-frame-status" role="status" aria-live="polite">正在加载报告预览…</p><button id="report-frame-retry" class="button" type="button" hidden>重试加载预览</button><div class="report-frame-shell"><iframe class="report-preview" title="固定快照报告预览" sandbox="allow-same-origin allow-downloads"></iframe></div>`);
+    showPage(`<div class="page-heading report-preview-heading">
+      <div><h1>测试报告预览</h1><p>固定快照 · ${label(r.scope)}${scopeDetail} · 创建 ${esc(formatReportTime(r.created_at))}</p></div>
+      <div class="actions">${uploadAction(r,true)}<a id="report-download" class="button" href="${htmlUrl}?download=1" download>下载 HTML</a><a class="button" href="${base}/${encodeURIComponent(r.report_id)}/json" download>导出 JSON</a></div>
+    </div><p id="report-download-status" class="report-download-status" role="status" aria-live="polite"></p><p class="notice">这是已保存快照；后续复测不更新此报告。${countNote}未携带的媒体会在报告中明确列出。</p>
+    <nav class="actions report-preview-links" aria-label="报告预览导航"><a class="text-link" data-nav href="#/projects/${encodeURIComponent(project.project_id)}/reports">返回报告列表</a><a class="text-link" href="${htmlUrl}" target="_blank" rel="noopener noreferrer">在新标签页打开完整报告</a></nav>
+    <p id="report-frame-status" role="status" aria-live="polite">正在加载报告预览…</p><button id="report-frame-retry" class="button" type="button" hidden>重试加载预览</button><div class="report-frame-shell"><iframe class="report-preview" title="固定快照报告预览" sandbox="allow-same-origin allow-downloads"></iframe></div>`);
     const frame=document.querySelector('.report-preview'),status=document.querySelector('#report-frame-status'),retry=document.querySelector('#report-frame-retry'),download=document.querySelector('#report-download'),downloadStatus=document.querySelector('#report-download-status');
     const onDownload=()=>{if(live()&&downloadStatus)downloadStatus.textContent='已发起下载，请查看浏览器下载列表';};
     download?.addEventListener('click',onDownload);

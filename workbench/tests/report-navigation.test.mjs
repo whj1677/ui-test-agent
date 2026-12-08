@@ -410,7 +410,7 @@ test('saved report preview offers adjacent offline HTML and structured JSON down
  const f=fixture(t,{detail:true});
  const dispose=await f.render();
  try {
-  assert.match(f.paints.at(-1), /下载离线 HTML 报告<\/a>\s*<a class="button" href="\/api\/case-library\/projects\/project-one\/reports\/report-one\/json" download>下载结构化 JSON 报告（供 AIcode 导入）<\/a>/);
+  assert.match(f.paints.at(-1), /下载 HTML<\/a>\s*<a class="button" href="\/api\/case-library\/projects\/project-one\/reports\/report-one\/json" download>导出 JSON<\/a>/);
  } finally { dispose(); }
 });
 

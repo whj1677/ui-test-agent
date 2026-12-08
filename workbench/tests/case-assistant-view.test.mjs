@@ -101,6 +101,14 @@ test('download counts use server ready flags and never infer readiness from a co
   assert.match(assistantResultHtml({ id: 't', status: 'FAILED', cases: [goodCase] }), /data-ca-export="UI"[^>]*disabled/);
 });
 
+test('draft results group the turn picker, counts, actions and step columns', () => {
+  const turnPicker = '<select data-ca-turn><option>第 1 轮</option></select>';
+  const html = assistantResultHtml({ id: 't', status: 'COMPLETED', cases: [goodCase] }, { turnPicker });
+  assert.match(html, /class="ca-result-header">.*data-ca-turn.*可下载草稿 1 条/s);
+  assert.match(html, /class="ca-transfer-actions">[^]*data-ca-transfer[^]*data-ca-select-ready[^]*?<\/div>\s*<div class="ca-downloads">[^]*data-ca-export/);
+  assert.match(html, /class="ca-step-number">.*步骤 <\/span>1<\/span>\s*<div><strong>操作步骤<\/strong><p>点击保存<\/p><\/div>\s*<div><strong>预期结果<\/strong><p>列表出现新记录<\/p><\/div>/s);
+});
+
 test('content warnings leave format-valid drafts downloadable and keep engineer confirmation explicit', () => {
   const warning = { severity: 'WARNING', message: '请确认零电价规则' };
   const html = assistantResultHtml({ id: 't', status: 'COMPLETED', cases: [
@@ -223,6 +231,18 @@ function fakeRoot() {
 }
 const materials = workspaceFacade();
 const emptyConversation = id => ({ id, messages: [], turns: [], source_ids: [], active_turn_id: null });
+
+test('empty assistant renders the composer inside the chat pane and keeps the draft pane hidden', async t => {
+  const root = fakeRoot();
+  let html;
+  t.after(await renderCaseAssistant({ project: { project_id: 'split-pane' }, showPage: value => { html = value; }, root,
+    assistantApi: { list: async () => ({ conversations: [] }) }, requirementsApi: materials }));
+  assert.match(html, /class="ca-topbar">[^]*?<h1>AI 用例助手<\/h1>[^]*?data-ca-history[^]*?<\/header>/);
+  assert.match(html, /class="ca-chat-pane">[^]*?class="ca-feed"[^]*?data-ca-messages[^]*?data-ca-progress[^]*?<form class="ca-composer" data-ca-form>/);
+  assert.match(html, /class="ca-composer-box">[^]*?data-ca-files[^]*?data-ca-text[^]*?ca-local-drop[^]*?class="ca-compose-actions">[^]*?class="ca-materials">[^]*?data-ca-source-list[^]*?data-ca-send/);
+  assert.match(html, /class="ca-upload-help-toggle">[^]*?<\/form>\s*<\/section>\s*<div class="ca-draft-pane"><section data-ca-results hidden>/);
+  assert.equal(root.nodes.get('[data-ca-results]').hidden, true);
+});
 
 test('21 selected sources block click and form submission until one is removed', async t => {
   const ids = Array.from({length:21}, (_, i) => 'source-' + i);

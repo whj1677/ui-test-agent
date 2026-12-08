@@ -179,7 +179,7 @@ test('report preview avoids inherited CSP violations and preserves styles, media
     assert.deepEqual(await downloadedBytes(await traceDownload),trace);
 
     assert.equal(await page.getByRole('link',{name:'在新标签页打开完整报告',exact:true}).getAttribute('href'),reportPath+'/html');
-    const reportLink=page.getByRole('link',{name:'下载离线 HTML 报告',exact:true});
+    const reportLink=page.getByRole('link',{name:'下载 HTML',exact:true});
     assert.equal(await reportLink.getAttribute('href'),reportPath+'/html?download=1');
     assert.equal(await reportLink.getAttribute('download'),'');
     await reportLink.evaluate(link=>{link.addEventListener('click',event=>event.preventDefault(),{once:true});link.click();});

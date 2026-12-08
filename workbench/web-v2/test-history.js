@@ -54,7 +54,7 @@ export function nativeHistoryEntries(project, data) {
 }
 
 function resultCounts(entry) {
-  return `<span class="history-count passed">${entry.passed} 通过</span><span class="history-count failed">${entry.failed} 失败</span><span class="history-count">${entry.notRun} 未执行</span>${entry.running?`<span class="history-count">${entry.running} 进行中</span>`:''}${entry.unverified?`<span class="history-count">${entry.unverified} 待核验</span>`:''}`;
+  return `<span class="history-count passed">${entry.passed} 通过</span><span class="history-count failed${entry.failed===0?' is-zero':''}">${entry.failed} 失败</span><span class="history-count">${entry.notRun} 未执行</span>${entry.running?`<span class="history-count">${entry.running} 进行中</span>`:''}${entry.unverified?`<span class="history-count">${entry.unverified} 待核验</span>`:''}`;
 }
 export function historyListHtml(project, entries, {search='',status='all',page=1,loadError='',loading=false,updating=false,updatedAt=null}={}) {
   const all=[...entries].sort((a,b)=>String(b.created_at||'').localeCompare(String(a.created_at||'')));

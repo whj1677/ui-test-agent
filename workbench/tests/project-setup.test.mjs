@@ -89,8 +89,8 @@ test('first-use settings distinguish unsaved configuration from login verificati
   const empty={revision:0,ui_environment_id:null,backend_environment_id:null,ui:null,backend:null};
   const html=projectSetupHtml({...project,project_id:'p'},empty,setupValues(project,empty));
   assert.ok(html.includes('配置测试环境'));
-  assert.ok(html.includes('aria-current="step"'));
-  for(const text of ['配置环境','准备测试用例','生成脚本','运行与结果','账号由你登录','尚未保存','未配置前端','保存环境并不代表已经登录','我已登录，检查状态'])assert.ok(html.includes(text),text);
+  assert.ok(!html.includes('class="setup-steps"'));
+  for(const text of ['账号由你登录','尚未保存','未配置前端','保存环境并不代表已经登录','我已登录，检查状态'])assert.ok(html.includes(text),text);
   assert.ok(!html.includes('name="identity_url"'));
   assert.ok(!html.includes('登录状态校验地址'));
   assert.ok(html.indexOf('name="name"')<html.indexOf('name="base_url"'));
