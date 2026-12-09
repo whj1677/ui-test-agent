@@ -56,12 +56,15 @@ test('failed or timed out report fetch offers retry and ignores stale responses'
 const preview={group_key:'latest_per_case',case_count:1,entry_count:1,groups:[],group_options:[],counts:{requested:1}};
 const makeNodes=(scope='run')=>{
  const nodes=new Map();
- for(const id of ['scope','group','message','create','upload','upload-reason','saved-list','cancel','latest-controls','latest-panel','batch-field','run-field','native-task-field','latest-preview','reload-preview','video','trace','batch','run','native-task'])nodes.set(`#report-${id}`,{classList:{toggle(){}},isConnected:true,value:id==='scope'?scope:id==='run'?'run-one':id==='native-task'?'native-task-one':id==='group'?'latest_per_case':'',checked:false,disabled:false,hidden:false,textContent:'',innerHTML:'',handlers:new Map(),addEventListener(name,handler){this.handlers.set(name,handler);}});
+ for(const id of ['scope','group','message','create','upload','upload-reason','saved-list','cancel','latest-controls','latest-panel','batch-field','run-field','native-task-field','latest-preview','reload-preview','video','trace','batch','run','native-task']){
+  const classes=new Set();
+  nodes.set(`#report-${id}`,{classList:{toggle(name,on){if(on)classes.add(name);else classes.delete(name);},contains:name=>classes.has(name)},isConnected:true,value:id==='scope'?scope:id==='run'?'run-one':id==='native-task'?'native-task-one':id==='group'?'latest_per_case':'',checked:false,disabled:false,hidden:false,textContent:'',innerHTML:'',handlers:new Map(),addEventListener(name,handler){this.handlers.set(name,handler);}});
+ }
  return nodes;
 };
-function fixture(t,{holdInitial=false,holdPreview=false,detail=false,nativeRun=false,nativeTask=false,ordinaryRecords,nativeRecords,savedReports=[],uploadBlocker=null,holdPaths=[],readTimeoutMs=15000}={}){
+function fixture(t,{holdInitial=false,holdPreview=false,detail=false,nativeRun=false,nativeTask=false,projectLatest=false,ordinaryRecords,nativeRecords,savedReports=[],uploadBlocker=null,holdPaths=[],readTimeoutMs=15000}={}){
  const original={fetch:globalThis.fetch,document:globalThis.document};t.after(()=>Object.assign(globalThis,original));
- const nodes=makeNodes(nativeTask?'native_task':'run'),replacement=makeNodes(),requests=[],paints=[],navigations=[],initial=[],posts=[],previews=[];
+ const nodes=makeNodes(projectLatest?'project_latest':nativeTask?'native_task':'run'),replacement=makeNodes(),requests=[],paints=[],navigations=[],initial=[],posts=[],previews=[];
  let current=true,selectedNodes=nodes,initialPhase=holdInitial,holdPathsActive=true;
  globalThis.document={querySelector:selector=>selectedNodes.get(selector)};
  const data=url=>{
@@ -78,7 +81,7 @@ function fixture(t,{holdInitial=false,holdPreview=false,detail=false,nativeRun=f
   return Promise.resolve(response(data(url)));
  };
  return {nodes,replacement,requests,paints,navigations,posts,previews,
-  render:()=>renderReports({project:{project_id:'project-one'},query:new URLSearchParams(detail?'report_id=report-one':nativeTask?'native_task=native-task-one':nativeRun?'run_id=run-native':'run_id=run-one'),showPage:html=>paints.push(html),go:hash=>navigations.push(hash),isCurrent:()=>current,readTimeoutMs}),
+  render:()=>renderReports({project:{project_id:'project-one'},query:new URLSearchParams(detail?'report_id=report-one':projectLatest?'':nativeTask?'native_task=native-task-one':nativeRun?'run_id=run-native':'run_id=run-one'),showPage:html=>paints.push(html),go:hash=>navigations.push(hash),isCurrent:()=>current,readTimeoutMs}),
   leave:()=>{current=false;selectedNodes=replacement;},
   settleInitial:(fail=false)=>{initialPhase=false;holdPathsActive=false;for(const pending of initial)pending.resolve(fail?response({error:'READ_FAILED'},false):response(data(pending.url)));},
  };
@@ -412,6 +415,26 @@ test('saved report preview offers adjacent offline HTML and structured JSON down
  try {
   assert.match(f.paints.at(-1), /下载 HTML<\/a>\s*<a class="button" href="\/api\/case-library\/projects\/project-one\/reports\/report-one\/json" download>导出 JSON<\/a>/);
  } finally { dispose(); }
+});
+
+test('report upload stays visible and changes availability and emphasis with scope',async t=>{
+ const f=fixture(t,{projectLatest:true});await f.render();
+ const scope=f.nodes.get('#report-scope'), upload=f.nodes.get('#report-upload');
+ const create=f.nodes.get('#report-create'), reason=f.nodes.get('#report-upload-reason');
+ assert.match(f.paints.at(-1),/<option value="project_latest" selected>/);
+ assert.match(f.paints.at(-1),/<button\b[^>]*id="report-upload"[^>]*>/);
+ assert.doesNotMatch(f.paints.at(-1).match(/<button\b[^>]*id="report-upload"[^>]*>/)[0],/\bhidden\b/);
+ for(const value of ['project_latest','native_task','batch','run','project_latest']){
+  scope.value=value;scope.onchange();
+  const latest=value==='project_latest';
+  assert.equal(upload.hidden,false,value);
+  assert.equal(upload.disabled,latest,value);
+  assert.equal(upload.classList.contains('primary'),!latest,value);
+  assert.equal(create.classList.contains('primary'),latest,value);
+  assert.equal(create.textContent,latest?'生成快照并预览':'仅生成预览',value);
+  if(latest)assert.match(reason.textContent,/全项目汇总仅限本地查看.*指定前端测试任务、测试批次或单次运行/);
+  else assert.equal(reason.textContent,'',value);
+ }
 });
 
 test('fixed-scope upload shares preview request identity and shows binding or mixed-version decisions',async t=>{

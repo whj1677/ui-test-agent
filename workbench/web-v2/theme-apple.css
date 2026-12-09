@@ -245,6 +245,10 @@ h3 { font-size: 15.5px; font-weight: 600; letter-spacing: -0.01em; line-height: 
   border-bottom: 1px solid var(--hairline);
   padding: 18px 24px;
 }
+html:has(.case-panel-heading) { scrollbar-gutter: stable; }
+.panel-header:has(> .case-panel-heading) { flex-wrap: wrap; }
+.case-panel-heading { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
+.case-panel-heading + .muted { margin-inline-start: auto; }
 .panel-body, .pw-workspace > .panel-body { padding: 22px 24px; }
 .project-library { overflow: hidden; }
 .project-library .project-toolbar {
@@ -385,6 +389,8 @@ input:focus, select:focus, textarea:focus, .manual-check-dialog :is(input, texta
   padding: 6px 14px;
 }
 .test-progress-bar:focus-visible, .test-progress-dialog__close:focus-visible { outline-color: var(--accent); }
+.report-create-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+#report-upload-reason:not(:empty) { display: block; margin-block-start: 6px; }
 .report-saved table { table-layout: auto; }
 .report-saved th:first-child { width: auto; }
 .report-saved td:last-child { width: 1%; white-space: nowrap; }

@@ -803,22 +803,27 @@ async function renderCases(project) {
   const q=route().query;state.query=q.get('q')||'';state.module=q.get('module')||'';state.status=q.get('status')||'';state.caseType=['UI','BACKEND','UNCLASSIFIED'].includes(q.get('type'))?q.get('type'):'';state.page=Math.max(1,Number(q.get('page'))||1);
   const focused=document.activeElement?.id,caret=document.activeElement?.selectionStart;
   setBreadcrumb([{ label:'项目', href:'#/projects' }, { label:project.name, href:`#/projects/${encodeURIComponent(project.project_id)}` }, { label:'工作台', href:`#/projects/${encodeURIComponent(project.project_id)}` }, { label:'用例' }]);
+  const selected = selection(project.project_id);
+  const confirmed = project.cases.filter((item) => currentContent(item)?.status === 'CONFIRMED').length;
+  const caseChrome = () => `<div class="page-heading"><div><h1>${esc(project.name)}</h1><p>在同一工作台管理用例、生成脚本并运行测试。</p></div><div class="actions"><a class="button${!project.cases.length ? ' primary' : ''}" data-nav href="#/projects/${encodeURIComponent(project.project_id)}/requirements">AI 用例助手</a><a class="button" data-nav href="#/projects/${encodeURIComponent(project.project_id)}/import">导入用例</a><a class="button" data-nav href="#/projects/${encodeURIComponent(project.project_id)}/cases?deleted=1">已删除（${(project.deleted_cases||[]).length}）</a></div></div>
+    ${workspaceViewsHtml(project,'cases',[...selected])}<p class="muted">用例页管理测试步骤、预期与正文确认；切换“脚本与运行”可批量生成和执行。</p>
+    <p class="case-library-summary">共 ${project.cases.length} 条 · 内容已确认 ${confirmed} 条 · 待核对 ${project.cases.length-confirmed} 条</p>`;
   const switcher = caseViewSwitch(project.project_id, q);
+  const panelHeading = `<div class="case-panel-heading"><h2>项目用例</h2>${switcher}</div>`;
   if (q.get('view') === 'prd') {
     const linkage = await api(`/api/case-library/projects/${encodeURIComponent(project.project_id)}/codegate/state`);
-    return showPage(`<div class="page-heading"><h1>${esc(project.name)}</h1></div>${workspaceViewsHtml(project,'cases',[...selection(project.project_id)])}
-      <section class="panel prd-coverage"><div class="panel-header"><h2>项目用例</h2>${switcher}</div><div class="panel-body">${coverageView(project, linkage)}</div></section>`);
+    return showPage(`${caseChrome()}
+      <section class="panel prd-coverage"><div class="panel-header">${panelHeading}</div><div class="panel-body">${coverageView(project, linkage)}</div></section>`);
   }
   const transfer = project.imports?.find(item => item.source_type === 'case-assistant' && item.preview_id === q.get('assistant_import'));
   const transferredIds = transfer ? new Set(transfer.result.added ? transfer.result.imported_case_ids : transfer.result.matched_case_ids) : null;
   const filtered = filteredCases(project).filter(item => !transferredIds || transferredIds.has(item.case_id));
   const pageCount = Math.max(1, Math.ceil(filtered.length / state.pageSize)); state.page = Math.min(state.page, pageCount);
-  const start = (state.page - 1) * state.pageSize; const pageItems = filtered.slice(start, start + state.pageSize); const selected = selection(project.project_id);
+  const start = (state.page - 1) * state.pageSize; const pageItems = filtered.slice(start, start + state.pageSize);
   if(q.has('selected')){selected.clear();const requested=new Set((q.get('selected') || '').split(','));project.cases.filter(item=>requested.has(item.case_id)).forEach(item=>selected.add(item.case_id));}
   else if(q.get('review')==='all'){selected.clear();filtered.forEach(item=>selected.add(item.case_id));}
   else if (transferredIds) { selected.clear(); project.cases.filter(item => transferredIds.has(item.case_id)).forEach(item => selected.add(item.case_id)); }
   const modules = [...new Set(project.cases.map((item) => item.module).filter(Boolean))].sort();
-  const confirmed = project.cases.filter((item) => currentContent(item)?.status === 'CONFIRMED').length;
   const rows = pageItems.map((item) => {
     const content = currentContent(item); const checked = selected.has(item.case_id) ? 'checked' : '';
     return `<tr data-case-id="${esc(item.case_id)}"><td><input class="checkbox case-check" type="checkbox" aria-label="选择 ${esc(item.external_id)}" ${checked}></td>
@@ -826,11 +831,9 @@ async function renderCases(project) {
       <td><span class="badge ${content?.status === 'CONFIRMED' ? 'success' : 'warning'}">${content?.status === 'CONFIRMED' ? '内容已确认' : '内容待确认'}</span></td>
       <td><a data-nav href="#/projects/${project.project_id}/cases/${item.case_id}?version=${item.current_version}&tab=content">查看用例</a> <button class="button small" data-delete-case="${esc(item.case_id)}" aria-label="删除用例 ${esc(item.external_id)}">删除</button></td></tr>`;
   }).join('');
-  showPage(`<div class="page-heading"><div><h1>${esc(project.name)}</h1><p>在同一工作台管理用例、生成脚本并运行测试。</p></div><div class="actions"><a class="button${!project.cases.length ? ' primary' : ''}" data-nav href="#/projects/${encodeURIComponent(project.project_id)}/requirements">AI 用例助手</a><a class="button" data-nav href="#/projects/${encodeURIComponent(project.project_id)}/import">导入用例</a><a class="button" data-nav href="#/projects/${encodeURIComponent(project.project_id)}/cases?deleted=1">已删除（${(project.deleted_cases||[]).length}）</a></div></div>
-    ${workspaceViewsHtml(project,'cases',[...selected])}<p class="muted">用例页管理测试步骤、预期与正文确认；切换“脚本与运行”可批量生成和执行。</p>
+  showPage(`${caseChrome()}
+    <section class="panel"><div class="panel-header">${panelHeading}<span class="muted">每页10条，选择跨页保留</span></div><div class="panel-body">
     ${transfer ? `<div class="notice" role="status">${transfer.result.added ? `本次新增 ${transfer.result.added} 条用例` : '以下为已转入的用例'}。<a data-nav href="#/projects/${encodeURIComponent(project.project_id)}/cases?selected=">查看全部用例</a></div>` : ''}
-    <p class="case-library-summary">共 ${project.cases.length} 条 · 内容已确认 ${confirmed} 条 · 待核对 ${project.cases.length-confirmed} 条</p>
-    <section class="panel"><div class="panel-header"><h2>项目用例</h2>${switcher}<span class="muted">每页10条，选择跨页保留</span></div><div class="panel-body">
       <div class="table-toolbar"><div class="filters"><label class="search"><span class="sr-only">搜索用例</span><input id="case-search" value="${esc(state.query)}" placeholder="按编号或标题搜索"></label>
         <select id="module-filter" aria-label="模块筛选"><option value="">全部模块</option>${modules.map((value) => `<option ${value === state.module ? 'selected' : ''}>${esc(value)}</option>`).join('')}</select>
         <select id="status-filter" aria-label="内容状态筛选"><option value="">全部内容状态</option><option value="CONFIRMED" ${state.status === 'CONFIRMED' ? 'selected' : ''}>内容已确认</option><option value="PENDING_CONFIRMATION" ${state.status === 'PENDING_CONFIRMATION' ? 'selected' : ''}>内容待确认</option></select><select id="type-filter" aria-label="用例类型筛选"><option value="">全部类型</option><option value="UI" ${state.caseType==='UI'?'selected':''}>前端 UI</option><option value="BACKEND" ${state.caseType==='BACKEND'?'selected':''}>后端</option><option value="UNCLASSIFIED" ${state.caseType==='UNCLASSIFIED'?'selected':''}>未分类用例</option></select></div>
