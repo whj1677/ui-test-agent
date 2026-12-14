@@ -293,11 +293,11 @@ export function mountWorkspacePanel(sync, root, { onWorkspace, onReset, onRetry,
     const block = activeRead(state.read) ? state.read.read_id : blocker() || sync.view.generation?.task_id || serverBlock;
     const action = !historical && !activeRead(state.read) && taskAction();
     if (block || sync.readonly) confirming = false;
-    const conflicts = sync.conflicts.map(path => '<div>草稿有更新（' + esc(path) + '） <button type="button" data-ws-keep="' + esc(path) + '">保留本页修改</button> <button type="button" data-ws-latest="' + esc(path) + '">采用最新服务端版本</button></div>').join('');
+    const conflicts = sync.conflicts.map(path => '<div>草稿有更新（' + esc(path) + '） <button type="button" class="button small" data-ws-keep="' + esc(path) + '">保留本页修改</button> <button type="button" class="button small" data-ws-latest="' + esc(path) + '">采用最新服务端版本</button></div>').join('');
     node.innerHTML = '<span role="status">' + esc(sync.readonly ? '当前工作台暂时只读' : sync.status) + '</span> ' + esc(sync.notice) +
       (historical ? '' : conflicts + ' <button type="button" class="button small" data-ws-reset ' + (block || sync.readonly || resetting ? 'disabled' : '') + '>重置当前工作台</button>') +
-      (block ? ' <span>进行中的任务：' + esc(block) + '</span>' + (action ? ' <button type="button" data-ws-task>' + esc(action.label) + '</button>' : '') : '') +
-      (confirming ? '<p>重置将清除两个视图的当前输入、已选资料和未保存的编辑。已上传资料、历史对话与设计、已转入用例均保留。</p><button type="button" data-ws-confirm>确认重置</button> <button type="button" data-ws-back>保留工作台</button>' : '') +
+      (block ? ' <span class="workspace-task-label" title="' + esc(block) + '">进行中的任务：' + esc(block) + '</span>' + (action ? ' <button type="button" class="button small" data-ws-task>' + esc(action.label) + '</button>' : '') : '') +
+      (confirming ? '<div class="workspace-reset-confirmation"><p>重置将清除两个视图的当前输入、已选资料和未保存的编辑。已上传资料、历史对话与设计、已转入用例均保留。</p><button type="button" class="button small danger" data-ws-confirm>确认重置</button> <button type="button" class="button small" data-ws-back>保留工作台</button></div>' : '') +
       '<div role="status">' + (historical ? '' : localReadBanner(state)) + '</div><span role="alert">' + esc(message) + '</span>';
   }
   function fail(err) { message = describeError(err); serverBlock = err.blocking_task; paint(); }

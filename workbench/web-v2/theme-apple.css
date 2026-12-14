@@ -171,8 +171,8 @@ h3 { font-size: 15.5px; font-weight: 600; letter-spacing: -0.01em; line-height: 
   border-bottom: 0;
   overflow: visible;
 }
-.breadcrumbs { flex: 1; flex-wrap: nowrap; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--text-3); }
-.breadcrumbs :is(a, strong) { overflow: hidden; text-overflow: ellipsis; }
+.breadcrumbs { flex: 1; min-width: 0; flex-wrap: nowrap; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--text-3); }
+.breadcrumbs :is(a, strong) { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .breadcrumbs strong { color: var(--text); font-weight: 600; }
 .top-status { min-width: 0; }
 #service-restart { border-radius: var(--r-pill); }
@@ -250,6 +250,10 @@ html:has(.case-panel-heading) { scrollbar-gutter: stable; }
 .case-panel-heading { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
 .case-panel-heading + .muted { margin-inline-start: auto; }
 .panel-body, .pw-workspace > .panel-body { padding: 22px 24px; }
+:is(.recent-native-tasks, .recent-batch) .panel-body > p:first-child { margin-top: 0; }
+.case-list .table-toolbar .filters { min-width: 0; flex-wrap: wrap; }
+.case-list .filters select { max-width: 100%; }
+.case-list td:nth-child(n+3) { white-space: nowrap; }
 .project-library { overflow: hidden; }
 .project-library .project-toolbar {
   background: var(--surface);
@@ -490,7 +494,11 @@ pre, .ca-message pre, [data-ca-results] pre, .native-transcript-body pre, .nativ
   }
 }
 
-@media (max-width: 1000px) {
+@media (max-width: 1160px) {
+  .workspace-header > .topbar, .workspace-header .top-status { flex-wrap: wrap; }
+  .workspace-header .breadcrumbs { flex-basis: 16rem; }
+  .workspace-header .top-status, #codegate-project { max-width: 100%; }
+  .cg-pill > span { max-width: 12rem; }
   .report-saved td:last-child { width: auto; white-space: normal; }
 }
 @media (max-width: 760px) {
@@ -521,9 +529,7 @@ pre, .ca-message pre, [data-ca-results] pre, .native-transcript-body pre, .nativ
   .sidebar .side-link { flex-shrink: 0; margin: 0; white-space: nowrap; }
   .sidebar > .side-link, .sidebar > #export-diagnostics { order: 2; width: auto; margin: 0; }
   .content { padding: 18px 14px 40px; }
-  .workspace-header > .topbar, .workspace-header .top-status { flex-wrap: wrap; }
   .workspace-header > .topbar { padding-inline: 14px; gap: 6px; }
-  .workspace-header .top-status, #codegate-project { max-width: 100%; }
   #project-stage-nav { padding-inline: 14px; }
 }
 @container (max-width: 540px) {

@@ -3,18 +3,18 @@
   "req_id": "REQ-0046",
   "title": "CodeGate 阶段 C 双向联动",
   "metadata": {
-    "requirement_status": "已实现，工程验证完成，真实环境验收待确认",
+    "requirement_status": "Batch A 已实现，专项与正式 4322 验证通过，全量回归未通过",
     "governance_level": "G2",
-    "version": 3,
-    "last_updated": "2026-12-07"
+    "version": 5,
+    "last_updated": "2026-12-08"
   },
-  "original_input": "任务目标：在 `d:\\01_项目\\ui-test-agent\\workbench` 实施「形态 B 全链路联动」的 **阶段 C（本机测试 Agent 与 CodeGate 双向联动、PRD 变更 30 秒监测、用例统一托管同步、携 Diff 修订/补例、执行时冻结报告一键回传）**，并编写完整自动化单测与集成测试验证。 2026-12-07 追加 M3、M4，要求实现并验证原生任务报告回传、PRD 无需修改确认、执行证据与登录、助手草稿和高频界面。",
+  "original_input": "任务目标：在 `d:\\01_项目\\ui-test-agent\\workbench` 实施「形态 B 全链路联动」的 **阶段 C（本机测试 Agent 与 CodeGate 双向联动、PRD 变更 30 秒监测、用例统一托管同步、携 Diff 修订/补例、执行时冻结报告一键回传）**，并编写完整自动化单测与集成测试验证。 2026-12-07 追加 M3、M4，要求实现并验证原生任务报告回传、PRD 无需修改确认、执行证据与登录、助手草稿和高频界面。 2026-12-08 冻结 Batch A，实施受管 DSH 权限配置与历史会话对齐、精确提醒与报告上传资格、顶栏与报告上传入口、暗翡翠主题。",
   "user_requirements": [
     {
       "id": "UN-0046-01",
       "status": "用户明确确认",
       "goal": "本机工作台与 CodeGate 在需求、用例、修订及运行结果之间双向同步。",
-      "constraints": "复用正式 4322，保留现有工作区与未提交改动，凭据隔离，后台监测使用独立文件。",
+      "constraints": "复用正式 4322，保留现有工作区与未提交改动，凭据隔离，后台监测使用独立文件。 Batch A 只改四个模块，沿用正式 4322 数据和配置。",
       "success_criteria": "C1–C4 接入正式工作台，通过 Mock 契约、存储不变式、助手、报告及相关回归验证。"
     }
   ],
@@ -37,7 +37,7 @@
       "id": "DR-0046-02",
       "status": "已实现",
       "requirement": "项目内单独记录需求绑定、条目索引、乐观锁与提醒。",
-      "acceptance_criteria": "上传 UTF-8 需求快照。按来源片段反推引用。冲突保留双方内容。 PRD 拉取挂入工作区。单条和批量确认先校验版本，只有 aligned 回执更新本地基准。无待复核和缺口时立即撤去提醒。",
+      "acceptance_criteria": "上传 UTF-8 需求快照。按来源片段反推引用。冲突保留双方内容。 PRD 拉取挂入工作区。单条和批量确认先校验版本，只有 aligned 回执更新本地基准。 提醒仅跟踪确认版 PRD 更新、待复核用例和同步冲突。缺失条目单独展示，关闭提醒按变更身份去重。",
       "constraints": "定时检查只写 Sidecar，拉取产生的本地变更静默处理。"
     },
     {
@@ -45,21 +45,28 @@
       "status": "已实现",
       "requirement": "发送旧用例、条目差异和当前确认版资料，沿用草稿检查与人工确认。",
       "acceptance_criteria": "原地升版保留历史，补例按目标条目登记，自动同步后恢复对齐。缺失条目排除 PRD-GLOBAL、已删除和已停用用例的覆盖。批量补例按有效步骤引用关联目标条目，无法映射时沿用本轮目标。原地修订保留原条目关联。 Word 表格按行引用，读取默认 300 段，超过 20 张插图提示截断。一般暂存 5–8 条，差异修订仍限一条。失败轮次保留合格暂存草稿；草稿编辑保留来源。",
-      "constraints": "工作区单例对话保留当前轮次来源，确认时核对版本。"
+      "constraints": "工作区单例对话保留当前轮次来源，确认时核对版本。预审缺口草稿冻结预审指纹和本地用例摘要。任一变化时拒绝入库并提示重新预审。"
     },
     {
       "id": "DR-0046-04",
       "status": "已实现",
       "requirement": "执行时冻结需求、用例版本与条目关联，上传轻量结构化快照。",
-      "acceptance_criteria": "可选择已有批次或新建批次，拒绝混合项目快照并传递旧 PRD 冲突。 前端任务与复跑记录被测版本。与批次共用冻结 PRD 混版检查。同一 PRD 的任务快照支持回传。动作步骤无需实测值；步骤覆盖完整、断言有实测值且有原始媒体时回放降级不改变通过统计。",
+      "acceptance_criteria": "可选择已有批次或新建批次，拒绝混合项目快照并传递旧 PRD 冲突。 前端任务与复跑记录被测版本。与批次共用冻结 PRD 混版检查。同一 PRD 的任务快照支持回传。动作步骤无需实测值；步骤覆盖完整、断言有实测值且有原始媒体时回放降级不改变通过统计。 列表、详情、生成响应和实际上传统一检查范围、冻结身份、混版及当前登录与绑定地址。",
       "constraints": "回传路径只使用落盘的执行身份，覆盖审查按批次查询。"
     },
     {
       "id": "DR-0046-05",
       "status": "已实现",
       "requirement": "顶栏连接、项目卡片、影响处理、用例徽章和报告详情接入正式工作台。",
-      "acceptance_criteria": "4322 真实浏览器测试连接并登录到 Mock 服务，项目卡片可打开。 专用登录会话验证后停留在入口，支持配置的后端 API 与 WebSocket。审批提示内可打开 DSH。1440×900 首屏可见用例，核对人可复用，助手支持按原指令重试。",
+      "acceptance_criteria": "4322 真实浏览器测试连接并登录到 Mock 服务，项目卡片可打开。 专用登录会话验证后停留在入口，支持配置的后端 API 与 WebSocket。审批提示内可打开 DSH。1440×900 首屏可见用例，核对人可复用，助手支持按原指令重试。 同步菜单收纳于顶栏。固定范围支持生成后直接打开上传弹窗。暗翡翠主题最后加载，保留离线报告纸面。",
       "constraints": "本次正式浏览器检查保留既有工作台配置和项目内容。"
+    },
+    {
+      "id": "DR-0046-06",
+      "status": "已实现",
+      "requirement": "DSH 权限独立持久化，默认完全权限。空闲时停止受管 Host 并清理连接，忙时在任务结束后切换。",
+      "acceptance_criteria": "按实际 Host 区分三种状态，派发前用官方命令对齐历史会话并回读。任何失败均阻断派发。",
+      "constraints": "仅接受 danger-full-access、workspace-write，保留受管子进程环境白名单。"
     }
   ],
   "design_decisions": [
@@ -88,7 +95,7 @@
       ],
       "status": "已实现",
       "summary": "助手修订与补例",
-      "rationale": "工作区单例对话保留当前轮次来源，确认时核对版本。 聊天展示中文摘要，read_context 提供结构化联动资料，read_source 每页最多 80 段。"
+      "rationale": "工作区单例对话保留当前轮次来源，确认时核对版本。 聊天展示中文摘要，read_context 提供结构化联动资料，read_source 每页最多 80 段。预审草稿入库前读取 CodeGate 当前指纹，写入时在用例库串行队列内复核本地摘要，修订和新增一并提交。"
     },
     {
       "id": "DD-0046-04",
@@ -107,6 +114,15 @@
       "status": "已实现",
       "summary": "工作台界面与验收",
       "rationale": "本次正式浏览器检查保留既有工作台配置和项目内容。"
+    },
+    {
+      "id": "DD-0046-06",
+      "dr_ids": [
+        "DR-0046-06"
+      ],
+      "status": "已实现",
+      "summary": "独立的 DSH 设置与任务级权限",
+      "rationale": "复用任务管理器的串行队列。使用 commands/execute 和 session/projections 检查会话实际权限。"
     }
   ],
   "interfaces_and_data_flow": [
@@ -119,7 +135,8 @@
     "修改 workbench/server/app.mjs、index.mjs、service-shutdown.mjs、cases/manager.mjs、case-assistant/manager.mjs。",
     "修改 workbench/server/batches.mjs、store.mjs、build/store.mjs、execution-records.mjs、native-dsh/manager.mjs、native-dsh/console.mjs、report-snapshots.mjs。",
     "修改 workbench/web-v2/index.html、app.js、case-review.js、native-console-view.js、reports.js 及 workbench/scripts/test-manifest.json。",
-    "更新 docs/requirements/README.md 并新增本需求事实源、派生视图及 verification.log。"
+    "更新 docs/requirements/README.md 并新增本需求事实源、派生视图及 verification.log。",
+    "Batch A 修改受管 native-dsh 的 runtime、manager、client 和 reruns，新增 dsh-settings.mjs。设置与报告共用工作台 API。新增 theme-emerald.css，更新模型设置、DSH、CodeGate、报告、后端样式加载和对应测试。"
   ],
   "risks_and_rollback": [
     "地址变更要求重绑，乐观锁冲突经人工选择解决。可关闭自动同步或退出连接。已保存本地用例版本与运行快照继续保留。"
@@ -148,7 +165,7 @@
         "DD-0046-02"
       ],
       "status": "已实现",
-      "task": "项目内单独记录需求绑定、条目索引、乐观锁与提醒。",
+      "task": "项目内单独记录需求绑定、条目索引、乐观锁与提醒。 提醒仅跟踪确认版 PRD 更新、待复核用例和同步冲突。缺失条目单独展示，关闭提醒按变更身份去重。",
       "verification_ids": [
         "VT-0046-02"
       ]
@@ -164,7 +181,8 @@
       "status": "已实现",
       "task": "发送旧用例、条目差异和当前确认版资料，沿用草稿检查与人工确认。 项目卡片和影响弹窗共用缺失条目列表，转入后分别显示新增与原地修订数量。",
       "verification_ids": [
-        "VT-0046-03"
+        "VT-0046-03",
+        "VT-0046-07"
       ]
     },
     {
@@ -176,7 +194,7 @@
         "DD-0046-04"
       ],
       "status": "已实现",
-      "task": "执行时冻结需求、用例版本与条目关联，上传轻量结构化快照。",
+      "task": "执行时冻结需求、用例版本与条目关联，上传轻量结构化快照。 列表、详情、生成响应和实际上传统一检查范围、冻结身份、混版及当前登录与绑定地址。",
       "verification_ids": [
         "VT-0046-04"
       ]
@@ -190,9 +208,25 @@
         "DD-0046-05"
       ],
       "status": "已实现",
-      "task": "顶栏连接、项目卡片、影响处理、用例徽章和报告详情接入正式工作台。",
+      "task": "顶栏连接、项目卡片、影响处理、用例徽章和报告详情接入正式工作台。 同步菜单收纳于顶栏。固定范围支持生成后直接打开上传弹窗。暗翡翠主题最后加载，保留离线报告纸面。",
       "verification_ids": [
-        "VT-0046-05"
+        "VT-0046-05",
+        "VT-0046-07"
+      ]
+    },
+    {
+      "id": "TK-0046-06",
+      "dr_ids": [
+        "DR-0046-06"
+      ],
+      "dd_ids": [
+        "DD-0046-06"
+      ],
+      "status": "已实现",
+      "task": "DSH 权限独立持久化，默认完全权限。空闲时停止受管 Host 并清理连接，忙时在任务结束后切换。",
+      "verification_ids": [
+        "VT-0046-06",
+        "VT-0046-07"
       ]
     }
   ],
@@ -222,15 +256,15 @@
       ],
       "confirmation_status": "用户明确确认",
       "execution_status": "集成测试通过",
-      "item": "上传 UTF-8 需求快照。按来源片段反推引用。冲突保留双方内容。 PRD 拉取挂入工作区。单条和批量确认先校验版本，只有 aligned 回执更新本地基准。无待复核和缺口时立即撤去提醒。",
+      "item": "上传 UTF-8 需求快照。按来源片段反推引用。冲突保留双方内容。 PRD 拉取挂入工作区。单条和批量确认先校验版本，只有 aligned 回执更新本地基准。 提醒仅跟踪确认版 PRD 更新、待复核用例和同步冲突。缺失条目单独展示，关闭提醒按变更身份去重。",
       "evidence_standard": "共用同一份 TAP 日志。各行测试数量不累加。",
       "current_evidence": {
-        "command": "运行 verification_environment.commands 中的 M3/M4 核心套件命令",
+        "command": "node --test --test-concurrency=1 --test-reporter=tap workbench/tests/codegate-linkage.test.mjs workbench/tests/native-dsh-client.test.mjs workbench/tests/native-dsh-runtime.test.mjs workbench/tests/native-dsh-manager.test.mjs workbench/tests/native-dsh-reruns.test.mjs workbench/tests/report-navigation.test.mjs workbench/tests/native-dsh-ui-routes.test.mjs",
         "exit_code": 0,
-        "test_count": 562,
+        "test_count": 208,
         "failure_count": 0,
         "skipped_count": 0,
-        "log_path": "docs/requirements/REQ-0046-codegate-linkage/m3-m4-verification.log"
+        "log_path": "docs/requirements/REQ-0046-codegate-linkage/batch-a-verification.log"
       }
     },
     {
@@ -258,15 +292,15 @@
       ],
       "confirmation_status": "用户明确确认",
       "execution_status": "集成测试通过",
-      "item": "可选择已有批次或新建批次，拒绝混合项目快照并传递旧 PRD 冲突。 前端任务与复跑记录被测版本。与批次共用冻结 PRD 混版检查。同一 PRD 的任务快照支持回传。动作步骤无需实测值；步骤覆盖完整、断言有实测值且有原始媒体时回放降级不改变通过统计。",
+      "item": "可选择已有批次或新建批次，拒绝混合项目快照并传递旧 PRD 冲突。 前端任务与复跑记录被测版本。与批次共用冻结 PRD 混版检查。同一 PRD 的任务快照支持回传。动作步骤无需实测值；步骤覆盖完整、断言有实测值且有原始媒体时回放降级不改变通过统计。 列表、详情、生成响应和实际上传统一检查范围、冻结身份、混版及当前登录与绑定地址。",
       "evidence_standard": "共用同一份 TAP 日志。各行测试数量不累加。",
       "current_evidence": {
-        "command": "运行 verification_environment.commands 中的 M3/M4 核心套件命令",
+        "command": "node --test --test-concurrency=1 --test-reporter=tap workbench/tests/codegate-linkage.test.mjs workbench/tests/native-dsh-client.test.mjs workbench/tests/native-dsh-runtime.test.mjs workbench/tests/native-dsh-manager.test.mjs workbench/tests/native-dsh-reruns.test.mjs workbench/tests/report-navigation.test.mjs workbench/tests/native-dsh-ui-routes.test.mjs",
         "exit_code": 0,
-        "test_count": 562,
+        "test_count": 208,
         "failure_count": 0,
         "skipped_count": 0,
-        "log_path": "docs/requirements/REQ-0046-codegate-linkage/m3-m4-verification.log"
+        "log_path": "docs/requirements/REQ-0046-codegate-linkage/batch-a-verification.log"
       }
     },
     {
@@ -276,15 +310,53 @@
       ],
       "confirmation_status": "用户明确确认",
       "execution_status": "集成测试通过",
-      "item": "4322 真实浏览器测试连接并登录到 Mock 服务，项目卡片可打开。 专用登录会话验证后停留在入口，支持配置的后端 API 与 WebSocket。审批提示内可打开 DSH。1440×900 首屏可见用例，核对人可复用，助手支持按原指令重试。",
+      "item": "4322 真实浏览器测试连接并登录到 Mock 服务，项目卡片可打开。 专用登录会话验证后停留在入口，支持配置的后端 API 与 WebSocket。审批提示内可打开 DSH。1440×900 首屏可见用例，核对人可复用，助手支持按原指令重试。 同步菜单收纳于顶栏。固定范围支持生成后直接打开上传弹窗。暗翡翠主题最后加载，保留离线报告纸面。",
       "evidence_standard": "共用同一份 TAP 日志。各行测试数量不累加。",
       "current_evidence": {
-        "command": "运行 verification_environment.commands 中的 M3/M4 核心套件命令",
+        "command": "node --test --test-concurrency=1 --test-reporter=tap workbench/tests/codegate-linkage.test.mjs workbench/tests/native-dsh-client.test.mjs workbench/tests/native-dsh-runtime.test.mjs workbench/tests/native-dsh-manager.test.mjs workbench/tests/native-dsh-reruns.test.mjs workbench/tests/report-navigation.test.mjs workbench/tests/native-dsh-ui-routes.test.mjs",
         "exit_code": 0,
-        "test_count": 562,
+        "test_count": 208,
         "failure_count": 0,
         "skipped_count": 0,
-        "log_path": "docs/requirements/REQ-0046-codegate-linkage/m3-m4-verification.log"
+        "log_path": "docs/requirements/REQ-0046-codegate-linkage/batch-a-verification.log"
+      }
+    },
+    {
+      "id": "VT-0046-06",
+      "dr_ids": [
+        "DR-0046-06"
+      ],
+      "confirmation_status": "用户明确确认",
+      "execution_status": "集成测试通过",
+      "item": "按实际 Host 区分三种状态，派发前用官方命令对齐历史会话并回读。任何失败均阻断派发。",
+      "evidence_standard": "含工程替身与正式 4322 零模型协议检查。",
+      "current_evidence": {
+        "command": "node --test --test-concurrency=1 --test-reporter=tap workbench/tests/codegate-linkage.test.mjs workbench/tests/native-dsh-client.test.mjs workbench/tests/native-dsh-runtime.test.mjs workbench/tests/native-dsh-manager.test.mjs workbench/tests/native-dsh-reruns.test.mjs workbench/tests/report-navigation.test.mjs workbench/tests/native-dsh-ui-routes.test.mjs",
+        "exit_code": 0,
+        "test_count": 208,
+        "failure_count": 0,
+        "skipped_count": 0,
+        "log_path": "docs/requirements/REQ-0046-codegate-linkage/batch-a-verification.log"
+      }
+    },
+    {
+      "id": "VT-0046-07",
+      "dr_ids": [
+        "DR-0046-03",
+        "DR-0046-05",
+        "DR-0046-06"
+      ],
+      "confirmation_status": "用户明确确认",
+      "execution_status": "集成测试通过",
+      "item": "同一 PRD 下的重新预审、本地编辑或提交前并发更新均可拦截过期草稿，拒绝时保留用例库内容和版本。核对任务用例范围、报告行内上传、DSH 权限提示和 PRD 缺口展示。",
+      "evidence_standard": "CodeGate 替身及真实临时用例库的并发回归，配合浏览器组件测试和正式 4322 页面只读检查。",
+      "current_evidence": {
+        "command": "node --test --test-reporter=tap workbench/tests/codegate-linkage.test.mjs workbench/tests/frontend-ux-fixes.test.mjs workbench/tests/workspace-merged-view.test.mjs workbench/tests/native-dsh-runtime.test.mjs workbench/tests/project-test-progress.test.mjs workbench/tests/report-navigation.test.mjs workbench/tests/case-assistant-manager.test.mjs workbench/tests/case-review-lifecycle.test.mjs",
+        "exit_code": 0,
+        "test_count": 160,
+        "failure_count": 0,
+        "skipped_count": 0,
+        "log_path": "docs/requirements/REQ-0046-codegate-linkage/review-polish-verification.log"
       }
     }
   ],
@@ -294,7 +366,8 @@
       "node --test --test-reporter=tap workbench/tests/codegate-linkage.test.mjs workbench/tests/api.test.mjs workbench/tests/batches.test.mjs workbench/tests/case-review-lifecycle.test.mjs workbench/tests/case-assistant-manager.test.mjs workbench/tests/report.test.mjs workbench/tests/native-report.test.mjs workbench/tests/native-console-view.test.mjs workbench/tests/report-navigation.test.mjs",
       "node --test --test-concurrency=1 --test-reporter=tap workbench/tests/auth-browser-page.test.mjs workbench/tests/auth-concurrency.test.mjs workbench/tests/auth-login-preflight.test.mjs workbench/tests/auth-session-request-policy.test.mjs workbench/tests/auth-session.test.mjs workbench/tests/case-assistant-dsh.test.mjs workbench/tests/case-assistant-json-recovery.test.mjs workbench/tests/case-assistant-manager.test.mjs workbench/tests/case-assistant-output.test.mjs workbench/tests/case-assistant-source-support.test.mjs workbench/tests/case-assistant-view.test.mjs workbench/tests/case-review-lifecycle.test.mjs workbench/tests/codegate-linkage.test.mjs workbench/tests/native-console-view.test.mjs workbench/tests/native-dsh-browser-bridge.test.mjs workbench/tests/native-dsh-client.test.mjs workbench/tests/native-dsh-console.test.mjs workbench/tests/native-dsh-drafts.test.mjs workbench/tests/native-dsh-evidence.test.mjs workbench/tests/native-dsh-executor.test.mjs workbench/tests/native-dsh-host-lock.test.mjs workbench/tests/native-dsh-log-safety.test.mjs workbench/tests/native-dsh-manager.test.mjs workbench/tests/native-dsh-registration-mode.test.mjs workbench/tests/native-dsh-reruns.test.mjs workbench/tests/native-dsh-runtime.test.mjs workbench/tests/native-dsh-transcript.test.mjs workbench/tests/native-dsh-ui-routes.test.mjs workbench/tests/native-dsh-workspace-runtime.test.mjs workbench/tests/native-report.test.mjs workbench/tests/native-task-report-classification.test.mjs workbench/tests/project-test-progress.test.mjs workbench/tests/python-docx-reader.test.mjs workbench/tests/report-context-usability.test.mjs workbench/tests/report-layout.test.mjs workbench/tests/report-navigation.test.mjs workbench/tests/report-preview-csp.test.mjs workbench/tests/report-project-latest-view.test.mjs workbench/tests/report-project-latest.test.mjs workbench/tests/report-record-readability.test.mjs workbench/tests/requirements-documents.test.mjs",
       "node --test --test-concurrency=1 workbench/tests/report.test.mjs workbench/tests/office-reader.test.mjs workbench/tests/project-auth-targets.test.mjs workbench/tests/project-target-access.test.mjs workbench/tests/development-auth-binding.test.mjs workbench/tests/requirements-embedded-images.test.mjs workbench/tests/requirements-images.test.mjs",
-      "cd workbench && npm run test:official"
+      "cd workbench && npm run test:official",
+      "node --test --test-concurrency=1 --test-reporter=tap workbench/tests/codegate-linkage.test.mjs workbench/tests/native-dsh-client.test.mjs workbench/tests/native-dsh-runtime.test.mjs workbench/tests/native-dsh-manager.test.mjs workbench/tests/native-dsh-reruns.test.mjs workbench/tests/report-navigation.test.mjs workbench/tests/native-dsh-ui-routes.test.mjs"
     ],
     "environment": [
       "Windows，Node.js 26，CODEGATE_TEST_OFFICIAL=1。Mock CodeGate HTTP 服务使用回环地址；工作台仅在 4322 监听。"
@@ -305,7 +378,9 @@
       "正式浏览器验证范围为连接设置、Mock 登录和项目联动入口。助手生成使用受控模型替身，业务服务使用 Mock CodeGate。",
       "状态同步成功。仓库级证据采集和上下文检查受既有 delivery_scope.json 所选旧需求及其缺失基线阻塞，未通过正式交付门禁。",
       "2026-12-07，M3/M4 核心及相关套件 41 个文件、562 项全部通过。另 7 个文件补测报告、Office、项目授权与资料图片，61 项全部通过。合计 623 项，0 失败、0 跳过。单独运行 CodeGate 的 17 项已计入核心套件。",
-      "正式 4322 实例通过 4 项只读检查。Edge 在 1440×900 下首条用例底部为 889.83 px。原生单用例报告正确预选对应运行；已绑定项目的影响弹窗可打开。通过正式前端与模拟响应验证旧 PRD 禁确认、批量按钮数量及横幅消隐。CodeGate 写入与模型异常通过受控替身验证。"
+      "正式 4322 实例通过 4 项只读检查。Edge 在 1440×900 下首条用例底部为 889.83 px。原生单用例报告正确预选对应运行；已绑定项目的影响弹窗可打开。通过正式前端与模拟响应验证旧 PRD 禁确认、批量按钮数量及横幅消隐。CodeGate 写入与模型异常通过受控替身验证。",
+      "Batch A 专项七个测试文件。正式 4322 已验证空闲保存、按需重启及连接重建。一个既有会话通过真实命令从 workspace-write 切换到 danger-full-access，派发前回读成功，模型提示数为零。正式浏览器从固定任务生成报告后原地打开上传弹窗，核对预填、列表及详情。最终入口只读检查 4 项通过，数据根和配置指纹一致。",
+      "独立审查修正的 160 项专项工程测试全部通过。正式 4322 使用现有数据只读核对两条权限提示、最近一次测试范围、PRD 卡片缺口位置及键盘展开。报告页面用模拟的合格报告列表响应核对次要蓝色上传按钮及主按钮，未向业务 CodeGate 上传。"
     ]
   },
   "trace_current": [
@@ -348,6 +423,38 @@
       "tk_id": "TK-0046-05",
       "vt_id": "VT-0046-05",
       "status": "已实现，已验证当前测试范围"
+    },
+    {
+      "un_id": "UN-0046-01",
+      "dr_id": "DR-0046-06",
+      "dd_id": "DD-0046-06",
+      "tk_id": "TK-0046-06",
+      "vt_id": "VT-0046-06",
+      "status": "已实现，已验证当前测试范围"
+    },
+    {
+      "un_id": "UN-0046-01",
+      "dr_id": "DR-0046-03",
+      "dd_id": "DD-0046-03",
+      "tk_id": "TK-0046-03",
+      "vt_id": "VT-0046-07",
+      "status": "预审草稿并发入库回归通过"
+    },
+    {
+      "un_id": "UN-0046-01",
+      "dr_id": "DR-0046-05",
+      "dd_id": "DD-0046-05",
+      "tk_id": "TK-0046-05",
+      "vt_id": "VT-0046-07",
+      "status": "进度条、报告上传按钮与 PRD 覆盖视图回归通过"
+    },
+    {
+      "un_id": "UN-0046-01",
+      "dr_id": "DR-0046-06",
+      "dd_id": "DD-0046-06",
+      "tk_id": "TK-0046-06",
+      "vt_id": "VT-0046-07",
+      "status": "权限设置回归及说明只读检查通过"
     }
   ],
   "trace_history": [
@@ -393,6 +500,22 @@
       "type": "优化",
       "description": "M3/M4 完成 CodeGate 确认与回传、执行证据与登录、助手保存与重试、项目首屏布局。",
       "impact": "DR-0046-02 / 03 / 04 / 05",
+      "confirmed_by": "用户任务说明"
+    },
+    {
+      "date": "2026-12-08",
+      "version": 4,
+      "type": "优化",
+      "description": "冻结 Batch A 的 DSH 权限、提醒、报告上传入口及工作台暗色主题。",
+      "impact": "DR-0046-02 / 04 / 05 / 06",
+      "confirmed_by": "用户冻结计划"
+    },
+    {
+      "date": "2026-12-08",
+      "version": 5,
+      "type": "修正",
+      "description": "拦截过期预审草稿，明确项目测试范围，调整报告行内上传层级、DSH 权限提示与 PRD 覆盖卡片。",
+      "impact": "DR-0046-03 / 05 / 06",
       "confirmed_by": "用户任务说明"
     }
   ]

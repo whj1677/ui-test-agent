@@ -56,7 +56,7 @@ export async function verifyCredentialBroker(root=applicationRoot) {
 }
 export async function doctor({root=applicationRoot,environment=process.env}={}) {
   const runtime=await runtimePaths(root,environment),checks=[];
-  if(runtime.portable)checks.push(await verifyPortable(runtime.root));
+  if(runtime.portable)checks.push(await verifyPortable(runtime.root,{installed:true}));
   const officeTrial=runtime.portable&&isOfficeTrial(await readJson(path.join(runtime.root,'portable-manifest.json')));
   const broker=await verifyCredentialBroker(runtime.root);
   let dotnet;

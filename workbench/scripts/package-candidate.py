@@ -12,7 +12,7 @@ from pathlib import Path, PurePosixPath
 from zipfile import ZipFile, ZIP_DEFLATED
 
 ROOT = Path(__file__).resolve().parents[2]
-DIRECTORIES = ('workbench/server', 'workbench/web', 'workbench/web-v2')
+DIRECTORIES = ('workbench/server', 'workbench/web-v2')
 VENDOR_LICENSE_FILES = tuple('vendor/device-license/' + name for name in (
     'package.json', 'index.mjs', 'hardware.mjs', 'core/bridge.mjs',
     'core/schema.mjs', 'core/verify.mjs', 'core/storage.mjs',
@@ -27,6 +27,7 @@ FILES = (
     '配置模型密钥.cmd', '启用模型工作台.cmd', '诊断模型启动.cmd',
     '导出诊断日志.cmd', 'workbench/scripts/export-diagnostics.mjs',
     'harness-probe/src/setup-harness.mjs',
+    'harness-probe/fixture/index.html', 'harness-probe/fixture/wrong-output.html',
     'workbench/scripts/start-workbench.ps1', 'workbench/scripts/check-install.ps1',
     'workbench/scripts/start-workbench.local.json.example',
     'workbench/scripts/unfamiliar-site-server.mjs',
@@ -55,8 +56,7 @@ FILES = (
     'workbench/server/skills/ui-test-authoring-v1/SKILL.md',
     'workbench/server/skills/backend-http-plan-v1/SKILL.md',
     'workbench/server/skills/case-design-v1/SKILL.md',
-    'workbench/server/requirements/office-word-reader.exe',
-    'workbench/server/requirements/office-word-reader.build.json',
+    'workbench/server/windows/owned-process.exe',
     'workbench/server/requirements/local-python-reader.exe',
     'workbench/server/requirements/local-python-reader.build.json',
     'workbench/server/requirements/python-local-snapshot.py',
@@ -69,6 +69,11 @@ FILES = (
     'workbench/vendor/python-wheels/defusedxml-0.7.1-py2.py3-none-any.whl',
 )
 EXTENSIONS = {'.mjs', '.cjs', '.js', '.json', '.html', '.css', '.yml', '.svg', '.cs'}
+# Only the standalone legacy document probe uses this COM reader. The current
+# workbench accepts Word/Excel through local-python-reader and the Python parsers.
+LEGACY_PROBE_FILES = frozenset('workbench/server/requirements/' + filename for filename in (
+    'office-reader.mjs', 'office-word-reader.exe', 'office-word-reader.build.json', 'office-word-reader.cs',
+))
 MANIFEST = 'candidate-manifest.json'
 SECRET = re.compile(rb'(?:sk-[A-Za-z0-9_-]{24,}|-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----)')
 
@@ -129,13 +134,17 @@ def collect(root=ROOT):
             if p.is_symlink():
                 raise ValueError('PACKAGE_SYMLINK_REJECTED')
             if p.is_file() and p.suffix in EXTENSIONS:
-                names.add(p.relative_to(root).as_posix())
+                relative = p.relative_to(root).as_posix()
+                if relative not in LEGACY_PROBE_FILES:
+                    names.add(relative)
     content = {}
     pending = sorted(names)
     while pending:
         name = pending.pop(0)
         if name in content:
             continue
+        if name in LEGACY_PROBE_FILES:
+            raise ValueError(f'PACKAGE_LEGACY_OFFICE_READER_REFERENCED:{name}')
         if not allowed_name(name):
             raise ValueError(f'PACKAGE_PATH_REJECTED:{name}')
         p = root / name
@@ -160,7 +169,7 @@ def collect(root=ROOT):
                 if target not in content:
                     if target.startswith('vendor/device-license/') and target not in VENDOR_LICENSE_FILES:
                         raise ValueError(f'PACKAGE_COMPONENT_IMPORT_NOT_WHITELISTED:{name}:{spec}')
-                    if not target.startswith(('harness-probe/src/', 'workbench/scripts/', 'workbench/server/', 'workbench/web', 'src/', 'vendor/manual-ui/', 'vendor/device-license/')):
+                    if not target.startswith(('harness-probe/src/', 'workbench/scripts/', 'workbench/server/', 'workbench/web-v2/', 'src/', 'vendor/manual-ui/', 'vendor/device-license/')):
                         raise ValueError(f'PACKAGE_IMPORT_OUTSIDE_RUNTIME:{name}:{spec}')
                     pending.append(target)
     validate_local_dependencies(content)

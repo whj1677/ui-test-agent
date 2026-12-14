@@ -4,7 +4,14 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 const sha = value => createHash('sha256').update(value).digest('hex');
-export async function verifyPortable(root) {
+function isBrowserData(child, names) {
+  const browser = /^(runtime\/browsers\/chromium-\d+\/chrome-win64)\/(?:debug\.log|Dictionaries\/[a-z]{2,3}(?:-[A-Z]{2})?-\d+-\d+\.bdic)$/.exec(child);
+  if (browser) return names.has(browser[1] + '/chrome.exe');
+  const shell = /^(runtime\/browsers\/chromium_headless_shell-\d+\/chrome-headless-shell-win64)\/debug\.log$/.exec(child);
+  return Boolean(shell && names.has(shell[1] + '/chrome-headless-shell.exe'));
+}
+
+export async function verifyPortable(root, {installed = false} = {}) {
   root = path.resolve(root);
   const manifest = JSON.parse(await fs.readFile(path.join(root, 'portable-manifest.json'), 'utf8'));
   if (manifest.schema !== 'workbench/portable-package-v1' || manifest.platform !== 'win32-x64' || !Array.isArray(manifest.files)) throw Error('PORTABLE_MANIFEST_INVALID');
@@ -24,6 +31,11 @@ export async function verifyPortable(root) {
   for (const required of ['runtime/python/wheels/openpyxl-3.1.5-py2.py3-none-any.whl', 'runtime/python/wheels/et_xmlfile-2.0.0-py3-none-any.whl', 'runtime/python/wheels/defusedxml-0.7.1-py2.py3-none-any.whl', 'workbench/server/requirements/python-xlsx-reader.py', 'workbench/server/requirements/python-xlsx-reader.mjs']) if (!names.has(required)) throw Error('PORTABLE_REQUIRED_FILE_MISSING:' + required);
   for (const required of ['workbench/server/requirements/local-python-reader.mjs', 'workbench/server/requirements/local-python-reader.exe', 'workbench/server/requirements/local-python-reader.build.json', 'workbench/server/requirements/python-local-snapshot.py']) if (!names.has(required)) throw Error('PORTABLE_REQUIRED_FILE_MISSING:' + required);
   for (const required of ['workbench/server/workbench-window.mjs', 'workbench/web-v2/premium-workbench.css', 'workbench/web-v2/local-document.js']) if (!names.has(required)) throw Error('PORTABLE_REQUIRED_FILE_MISSING:' + required);
+  if (names.has('workbench/server/windows/owned-process.mjs')) {
+    for (const name of ['workbench/server/windows/owned-process.exe', 'workbench/server/windows/owned-process.build.json']) {
+      if (!names.has(name)) throw Error('PORTABLE_REQUIRED_FILE_MISSING:' + name);
+    }
+  }
   async function inspect(relative='') {
     for(const entry of await fs.readdir(path.join(root,relative),{withFileTypes:true})) {
       const child=relative?relative+'/'+entry.name:entry.name;
@@ -32,7 +44,12 @@ export async function verifyPortable(root) {
       if(child==='workbench/.local'||child==='workbench/scripts/start-workbench.local.json')continue;
       if(entry.isSymbolicLink())throw Error('PORTABLE_SYMLINK_REJECTED');
       if(entry.isDirectory())await inspect(child);
-      else if(child!=='portable-manifest.json'&&!names.has(child))throw Error('PORTABLE_UNLISTED_FILE:'+child);
+      else if(child!=='portable-manifest.json'&&!names.has(child)){
+        // Chromium may write a log or dictionary alongside its executable.
+        // Never allow those files in a clean build or skip any declared hash.
+        if(installed && entry.isFile() && isBrowserData(child,names))continue;
+        throw Error('PORTABLE_UNLISTED_FILE:'+child);
+      }
     }
   }
   await inspect();

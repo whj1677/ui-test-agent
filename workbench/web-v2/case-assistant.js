@@ -169,7 +169,7 @@ function caseHtml(item, index, { editable, editing, selected, open, projectId })
   return `<div class="ca-case">
     ${editable ? `<input type="checkbox" class="checkbox" data-ca-select="${index}" aria-label="选择 ${esc(label)}" ${selected ? 'checked' : ''} ${!ready || editing != null ? 'disabled' : ''}>` : ''}
     <details data-ca-preview="${index}" ${open || editing === index ? 'open' : ''}>
-      <summary><strong>${esc(label)} · ${esc(item.title)}</strong>${designBadges(item)}<span class="badge">${item.case_type === 'BACKEND' ? '后端' : item.case_type === 'UI' ? '前端' : '未分类'}</span><span class="badge ${ready || item.transferred_case_id ? '' : 'warning'}">${status}</span></summary>
+      <summary><strong>${esc(label)} · ${esc(item.title)}</strong><span class="ca-case-badges">${designBadges(item)}<span class="badge">${item.case_type === 'BACKEND' ? '后端' : item.case_type === 'UI' ? '前端' : '未分类'}</span><span class="badge ${ready || item.transferred_case_id ? '' : 'warning'}">${status}</span></span></summary>
       <div class="ca-case-content">
         ${editing === index ? caseDraftEditor(item) : casePreviewHtml(item)}
         ${editable && editing == null && !item.transferred_case_id ? `<button class="button" type="button" data-ca-edit="${index}">编辑</button>` : ''}

@@ -1,0 +1,316 @@
+{
+  "schema": "ai-engineering-context/requirement-source-v1",
+  "req_id": "REQ-0047",
+  "title": "用例导入支持多步操作共用最终预期",
+  "metadata": {
+    "requirement_status": "已实现，工程回归与正式 4322 合成用例验证通过",
+    "governance_level": "G2",
+    "version": 1,
+    "last_updated": "2026-12-14"
+  },
+  "original_input": "用户的反馈，你看看能不能优化\n\n截图反馈原文“这个导入用例的时候，它必须每个步骤对应一个结果 能不能只要有最终结果就行了 不然导不进去。”",
+  "user_requirements": [
+    {
+      "id": "UN-0047-01",
+      "status": "已确认",
+      "goal": "导入多步操作时只写最终预期即可，不必为中间操作逐一补结果。",
+      "constraints": "兼容已有逐步填写方式，保留操作顺序、预期内容及原表。",
+      "success_criteria": "在工作台预览、入库、核对和重新打开后，多个动作仍按原顺序展示，只在最后核对一次。"
+    }
+  ],
+  "confirmed_facts": [
+    "原解析器将唯一的预期分配给第一行，其余操作缺预期，导入后无法正常确认用例内容。",
+    "普通 Excel 与 CSV 共用工作表解析器。原生 JSON 和带快照的 Excel 走独立校验流程。"
+  ],
+  "inferences_and_open_questions": [
+    "普通列多行有歧义时保留逐行对应，用户可以选择按整格核对。反馈附图未含可直接解析的原始 Excel 文件。"
+  ],
+  "development_requirements": [
+    {
+      "id": "DR-0047-01",
+      "status": "已实现",
+      "requirement": "普通 Excel 和 CSV 按用例识别一条最终预期，保留原有按行对应方式。",
+      "acceptance_criteria": "多行操作只写一条最终预期时可正常新增。明确的逐步留空、无预期、无动作、公式及单元格错误仍按原有规则处理。",
+      "constraints": "不挪用历史实际结果，不补写中间预期，不改变用例确认权限。"
+    },
+    {
+      "id": "DR-0047-02",
+      "status": "已实现",
+      "requirement": "让测试人员能在预览前选择对应方式，在预览和内容核对时看清哪些操作共用最终预期。",
+      "acceptance_criteria": "默认自动识别，可改为逐步对应。返回映射保留选择，换表或换文件恢复默认。模板包含两种填法，确认前不写入项目。",
+      "constraints": "仅普通工作表提供模式选择。原生包不显示此设置。"
+    },
+    {
+      "id": "DR-0047-03",
+      "status": "已实现",
+      "requirement": "支持最终结果本身跨多行的用例。",
+      "acceptance_criteria": "选择“只看最终结果”时整格保留并统一核对。普通预期列多行错位时，自动模式仍提示核对。",
+      "constraints": "显式方式对本次所选工作表生效。未填写预期时不能确认内容。"
+    },
+    {
+      "id": "DR-0047-04",
+      "status": "已实现",
+      "requirement": "保持用例导出、回导和现有项目的兼容性。",
+      "acceptance_criteria": "最终预期用例的 Excel 可见列不重复编号，原生 Excel 与 JSON 回导仍识别重复。合成验证结束后原项目内容保持一致。",
+      "constraints": "不改写旧用例、旧脚本及原生包回导判定。"
+    }
+  ],
+  "design_decisions": [
+    {
+      "id": "DD-0047-01",
+      "dr_ids": [
+        "DR-0047-01"
+      ],
+      "status": "已实现",
+      "summary": "自动模式识别单行或仅填在末个动作位置的预期。将完整操作和最终预期存为同一个检查点，原表字段独立保留。",
+      "rationale": "建例、确认和执行均要求每个检查点有真实预期。单个检查点能保留完整操作且只检查一次。"
+    },
+    {
+      "id": "DD-0047-02",
+      "dr_ids": [
+        "DR-0047-02"
+      ],
+      "status": "已实现",
+      "summary": "用工作表级选择器控制解析，在预览、正文、编辑和核对时并排展示操作与最终预期。",
+      "rationale": "同一份表格可混合单一最终预期和逐步预期。用户在预览中可以核对当前解释。"
+    },
+    {
+      "id": "DD-0047-03",
+      "dr_ids": [
+        "DR-0047-03"
+      ],
+      "status": "已实现",
+      "summary": "预览冻结请求的 expected_mode。明确映射的最终预期列在自动模式下按整格解析，逐步模式优先遵循用户选择。",
+      "rationale": "仅从行数无法区分跨行描述与逐步预期，显式选项可消除歧义。"
+    },
+    {
+      "id": "DD-0047-04",
+      "dr_ids": [
+        "DR-0047-04"
+      ],
+      "status": "已实现",
+      "summary": "仅新分组的根来源记录 FINAL。导出单组用例直接写原动作和预期，旧快照仍沿用原编号规则。",
+      "rationale": "避免重复行号干扰阅读，并确保可见内容改动仍能被检测。"
+    }
+  ],
+  "interfaces_and_data_flow": [
+    "普通表格 POST /api/case-library/projects/:id/imports/preview 可传 expected_mode，取 AUTO（默认）、FINAL、PER_STEP。请求方式随预览保存，实际分组记录在 root_source.expected_mode。",
+    "原始字段保留在 root_source.source_fields。分组后正文仍使用既有 steps 结构，最终预期不复制到各行。"
+  ],
+  "module_document_impact": [
+    "docs/modules/workbench-case-library.md 已记录三种对应方式及导出兼容范围。"
+  ],
+  "risks_and_rollback": [
+    "普通表格中若单条预期实际只属于第一步，选择“逐步对应”重新预览。既有版本不自动迁移，同源不同正文仍按冲突处理。",
+    "回退代码和模板不需要批量修改项目数据。已导入内容仍为合法单检查点，旧版会按一般步骤显示。"
+  ],
+  "tasks": [
+    {
+      "id": "TK-0047-01",
+      "dr_ids": [
+        "DR-0047-01"
+      ],
+      "dd_ids": [
+        "DD-0047-01"
+      ],
+      "status": "已完成",
+      "task": "实现工作表解析、导入预览参数、检查点保存及边界回归。",
+      "verification_ids": [
+        "VT-0047-01"
+      ]
+    },
+    {
+      "id": "TK-0047-02",
+      "dr_ids": [
+        "DR-0047-02"
+      ],
+      "dd_ids": [
+        "DD-0047-02"
+      ],
+      "status": "已完成",
+      "task": "更新导入流程、正文查看与编辑、批量核对和下载模板，验证真实 Excel 入口。",
+      "verification_ids": [
+        "VT-0047-02"
+      ]
+    },
+    {
+      "id": "TK-0047-03",
+      "dr_ids": [
+        "DR-0047-03"
+      ],
+      "dd_ids": [
+        "DD-0047-03"
+      ],
+      "status": "已完成",
+      "task": "验证多行 CSV 的自动、逐步、最终三种解释及重新预览、保存、刷新后的文本。",
+      "verification_ids": [
+        "VT-0047-03"
+      ]
+    },
+    {
+      "id": "TK-0047-04",
+      "dr_ids": [
+        "DR-0047-04"
+      ],
+      "dd_ids": [
+        "DD-0047-04"
+      ],
+      "status": "已完成",
+      "task": "验证 Excel 与 JSON 往返、原项目内容以及配置和数据根保持。",
+      "verification_ids": [
+        "VT-0047-04"
+      ]
+    }
+  ],
+  "verification_items": [
+    {
+      "id": "VT-0047-01",
+      "dr_ids": [
+        "DR-0047-01"
+      ],
+      "confirmation_status": "已确认",
+      "execution_status": "集成测试通过",
+      "item": "验证混合表格、保真、确认状态、重复与冲突、模板、界面及建例输入。",
+      "evidence_standard": "真实 TAP 汇总，失败及跳过均为零。",
+      "current_evidence": {
+        "command": "node --test --test-concurrency=1 --test-reporter=tap workbench/tests/case-python-xlsx.test.mjs workbench/tests/case-content-review.test.mjs workbench/tests/case-upload-snapshot.test.mjs workbench/tests/requirements-export.test.mjs workbench/tests/case-import-source-isolation.test.mjs workbench/tests/project-case-build-input.test.mjs workbench/tests/case-script-package.test.mjs workbench/tests/case-import-view.test.mjs workbench/tests/case-review-lifecycle.test.mjs workbench/tests/case-editor-return.test.mjs workbench/tests/case-return-context.test.mjs workbench/tests/ui-current-seven-regression.test.mjs workbench/tests/error-messages.test.mjs",
+        "exit_code": 0,
+        "test_count": 111,
+        "failure_count": 0,
+        "skipped_count": 0,
+        "log_path": "workbench/qa/20261214-final-expected/regression.log"
+      }
+    },
+    {
+      "id": "VT-0047-02",
+      "dr_ids": [
+        "DR-0047-02"
+      ],
+      "confirmation_status": "已确认",
+      "execution_status": "集成测试通过",
+      "item": "在正式 4322 通过浏览器下载模板，经本机窗口读取两条合成用例，切换映射并完成入库、编辑查看、核对和刷新。",
+      "evidence_standard": "正式入口的独立场景完成全部断言，保留运行日志和项目内容核对结果。",
+      "current_evidence": {
+        "command": "node workbench/qa/20261214-final-expected/official.mjs native",
+        "exit_code": 0,
+        "test_count": 1,
+        "failure_count": 0,
+        "skipped_count": 0,
+        "log_path": "workbench/qa/20261214-final-expected/native.log"
+      }
+    },
+    {
+      "id": "VT-0047-03",
+      "dr_ids": [
+        "DR-0047-03"
+      ],
+      "confirmation_status": "已确认",
+      "execution_status": "集成测试通过",
+      "item": "在正式 4322 验证三步操作与两行最终结果能完整导入并确认。",
+      "evidence_standard": "正式入口的独立场景完成全部断言，保留运行日志和项目内容核对结果。",
+      "current_evidence": {
+        "command": "node workbench/qa/20261214-final-expected/official.mjs multiline",
+        "exit_code": 0,
+        "test_count": 1,
+        "failure_count": 0,
+        "skipped_count": 0,
+        "log_path": "workbench/qa/20261214-final-expected/multiline.log"
+      }
+    },
+    {
+      "id": "VT-0047-04",
+      "dr_ids": [
+        "DR-0047-04"
+      ],
+      "confirmation_status": "已确认",
+      "execution_status": "集成测试通过",
+      "item": "正式 4322 读回用例并导出两种格式，两种回导预览均为两条重复、零新增、零待澄清。",
+      "evidence_standard": "正式入口的独立场景完成全部断言，保留运行日志和项目内容核对结果。",
+      "current_evidence": {
+        "command": "node workbench/qa/20261214-final-expected/official.mjs verify",
+        "exit_code": 0,
+        "test_count": 1,
+        "failure_count": 0,
+        "skipped_count": 0,
+        "log_path": "workbench/qa/20261214-final-expected/verify.log"
+      }
+    }
+  ],
+  "verification_environment": {
+    "working_directory": "项目根目录",
+    "commands": [
+      "node --test --test-concurrency=1 --test-reporter=tap workbench/tests/case-python-xlsx.test.mjs workbench/tests/case-content-review.test.mjs workbench/tests/case-upload-snapshot.test.mjs workbench/tests/requirements-export.test.mjs workbench/tests/case-import-source-isolation.test.mjs workbench/tests/project-case-build-input.test.mjs workbench/tests/case-script-package.test.mjs workbench/tests/case-import-view.test.mjs workbench/tests/case-review-lifecycle.test.mjs workbench/tests/case-editor-return.test.mjs workbench/tests/case-return-context.test.mjs workbench/tests/ui-current-seven-regression.test.mjs workbench/tests/error-messages.test.mjs",
+      "node workbench/qa/20261214-final-expected/official.mjs prepare",
+      "node workbench/qa/20261214-final-expected/official.mjs native",
+      "node workbench/qa/20261214-final-expected/official.mjs csv",
+      "node workbench/qa/20261214-final-expected/official.mjs multiline",
+      "node workbench/qa/20261214-final-expected/official.mjs verify",
+      "node workbench/scripts/verify-official-workbench.mjs --output workbench/qa/20261214-final-expected/official-service.json"
+    ],
+    "environment": [
+      "Windows，Node.js v26.13.1，Python 3.12.10，Microsoft Edge，唯一正式入口 http://127.0.0.1:4322/workspace/。"
+    ],
+    "conclusion": [
+      "111 项工程检查通过，0 失败、0 跳过。正式工作台合成 Excel、CSV、内容确认、编辑查看、刷新、回导和归档后重启均完成。",
+      "本次不调用模型，不执行被测系统业务，不打包发布。原始反馈表未提供，未验证实际业务文件。"
+    ]
+  },
+  "trace_current": [
+    {
+      "un_id": "UN-0047-01",
+      "dr_id": "DR-0047-01",
+      "dd_id": "DD-0047-01",
+      "tk_id": "TK-0047-01",
+      "vt_id": "VT-0047-01",
+      "status": "已验证"
+    },
+    {
+      "un_id": "UN-0047-01",
+      "dr_id": "DR-0047-02",
+      "dd_id": "DD-0047-02",
+      "tk_id": "TK-0047-02",
+      "vt_id": "VT-0047-02",
+      "status": "已验证"
+    },
+    {
+      "un_id": "UN-0047-01",
+      "dr_id": "DR-0047-03",
+      "dd_id": "DD-0047-03",
+      "tk_id": "TK-0047-03",
+      "vt_id": "VT-0047-03",
+      "status": "已验证"
+    },
+    {
+      "un_id": "UN-0047-01",
+      "dr_id": "DR-0047-04",
+      "dd_id": "DD-0047-04",
+      "tk_id": "TK-0047-04",
+      "vt_id": "VT-0047-04",
+      "status": "已验证"
+    }
+  ],
+  "trace_history": [
+    {
+      "version": 1,
+      "link": "workbench/qa/20261214-final-expected/REPORT.md",
+      "status": "已验证",
+      "notes": "多步最终预期导入与原有逐步预期兼容验证。"
+    }
+  ],
+  "open_questions": [
+    "用户原始文件的实际列名、换行布局及业务含义可在使用时核对。"
+  ],
+  "prohibited_implementation": [
+    "不得伪造中间结果、沿用历史实际结果作预期、自动确认缺失内容或悄悄改写已存用例。"
+  ],
+  "changes": [
+    {
+      "date": "2026-12-14",
+      "version": 1,
+      "type": "新增",
+      "description": "支持多步共用最终预期、整格多行核对与按行对应选择，更新导入模板和展示。",
+      "impact": "普通表格导入、内容核对及分组用例的 Excel 显示。",
+      "confirmed_by": "用户反馈提出目标，技术验证见本轮记录。"
+    }
+  ]
+}

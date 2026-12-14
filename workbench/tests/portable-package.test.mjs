@@ -9,6 +9,7 @@ import {execFile} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {verifyPortable} from '../scripts/verify-portable.mjs';
 import {verifyPortableArchive} from '../scripts/verify-portable-archive.mjs';
+import {verifyDependencyScope} from '../scripts/verify-runtime-dependencies.mjs';
 const exec=promisify(execFile);
 const root=path.resolve(fileURLToPath(new URL('../..',import.meta.url)));
 const hash=bytes=>createHash('sha256').update(bytes).digest('hex');
@@ -16,20 +17,48 @@ async function temporary(fn){
   const dir=await fs.mkdtemp(path.join(os.tmpdir(),'portable-package-test-'));
   try{return await fn(dir);}finally{assert.equal(path.dirname(dir),path.resolve(os.tmpdir()));assert.ok(path.basename(dir).startsWith('portable-package-test-'));await fs.rm(dir,{recursive:true,force:true});}
 }
+const ownedProcessFiles = ['owned-process.exe', 'owned-process.build.json'].map(name => 'workbench/server/windows/' + name);
 async function fixture(dir){
  const names=['runtime/node/node.exe','runtime/node/LICENSE','workbench/server/index.mjs','workbench/server/licensing/deployment-policy.mjs','runtime/python/python.exe','runtime/python/python314.dll','runtime/python/python3.dll','runtime/python/python314.zip','runtime/python/python314._pth','runtime/python/LICENSE.txt','runtime/python/pyexpat.pyd','runtime/python/_elementtree.pyd','runtime/python/vcruntime140.dll','runtime/python/vcruntime140_1.dll','workbench/server/requirements/python-docx-reader.py','workbench/server/requirements/python-docx-reader.mjs'];
  names.push('runtime/python/wheels/openpyxl-3.1.5-py2.py3-none-any.whl','runtime/python/wheels/et_xmlfile-2.0.0-py3-none-any.whl','runtime/python/wheels/defusedxml-0.7.1-py2.py3-none-any.whl','workbench/server/requirements/python-xlsx-reader.py','workbench/server/requirements/python-xlsx-reader.mjs');
  names.push('workbench/server/requirements/local-python-reader.mjs','workbench/server/requirements/local-python-reader.exe','workbench/server/requirements/local-python-reader.build.json','workbench/server/requirements/python-local-snapshot.py');
  names.push('workbench/server/workbench-window.mjs','workbench/web-v2/premium-workbench.css','workbench/web-v2/local-document.js');
+ names.push('workbench/server/windows/owned-process.mjs', ...ownedProcessFiles);
  const files=[];
  for(const name of names){const value=Buffer.from('synthetic byte integrity fixture '+name);await fs.mkdir(path.dirname(path.join(dir,name)),{recursive:true});await fs.writeFile(path.join(dir,name),value);files.push({path:name,bytes:value.length,sha256:hash(value)});}
  const manifest={schema:'workbench/portable-package-v1',platform:'win32-x64',files};await fs.writeFile(path.join(dir,'portable-manifest.json'),JSON.stringify(manifest));return manifest;
 }
 test('portable verifier rejects a changed executable, unlisted executable and traversal',async()=>temporary(async dir=>{
- const original=await fixture(dir);assert.equal((await verifyPortable(dir)).files,28);
+ const original=await fixture(dir);assert.equal((await verifyPortable(dir)).files,original.files.length);
  await fs.writeFile(path.join(dir,'runtime/node/node.exe'),'changed');await assert.rejects(verifyPortable(dir),/PORTABLE_FILE_CHANGED/);
  await fixture(dir);await fs.writeFile(path.join(dir,'workbench/server/unlisted.mjs'),'extra');await assert.rejects(verifyPortable(dir),/PORTABLE_UNLISTED_FILE/);await fs.unlink(path.join(dir,'workbench/server/unlisted.mjs'));
  original.files[0].path='../escaped';await fs.writeFile(path.join(dir,'portable-manifest.json'),JSON.stringify(original));await assert.rejects(verifyPortable(dir),/PORTABLE_PATH_INVALID/);
+}));
+test('only installed Chromium may produce its known data files, never unlisted code or modified program files',async()=>temporary(async dir=>{
+  const manifest=await fixture(dir);
+  const browser='runtime/browsers/chromium-1234/chrome-win64';
+  const shell='runtime/browsers/chromium_headless_shell-1234/chrome-headless-shell-win64';
+  const add=async name=>{
+    const file=path.join(dir,name);
+    await fs.mkdir(path.dirname(file),{recursive:true});
+    await fs.writeFile(file,'fixture');
+  };
+  for(const name of [browser+'/chrome.exe',shell+'/chrome-headless-shell.exe']){
+    await add(name);
+    manifest.files.push({path:name,bytes:7,sha256:hash(Buffer.from('fixture'))});
+  }
+  await fs.writeFile(path.join(dir,'portable-manifest.json'),JSON.stringify(manifest));
+  for(const name of [shell+'/debug.log',browser+'/debug.log',browser+'/Dictionaries/en-US-10-1.bdic'])await add(name);
+  await assert.rejects(verifyPortable(dir),/PORTABLE_UNLISTED_FILE/);
+  assert.equal((await verifyPortable(dir,{installed:true})).files,manifest.files.length);
+  for(const name of [browser+'/debug.log.exe',browser+'/extra.dll',shell+'/other.log','workbench/debug.log',
+    'runtime/browsers/chromium-0000/chrome-win64/debug.log',browser+'/Dictionaries/other.js']){
+    await add(name);
+    await assert.rejects(verifyPortable(dir,{installed:true}),/PORTABLE_UNLISTED_FILE/);
+    await fs.unlink(path.join(dir,name));
+  }
+  await fs.writeFile(path.join(dir,shell,'chrome-headless-shell.exe'),'different');
+  await assert.rejects(verifyPortable(dir,{installed:true}),/PORTABLE_FILE_CHANGED/);
 }));
 test('customer doctor stops on changed bytes and provides a private actionable error',async()=>temporary(async dir=>{
  const manifest=await fixture(dir);
@@ -51,7 +80,7 @@ test('customer doctor stops on changed bytes and provides a private actionable e
  assert.equal(await fs.readFile(path.join(dir,privateName),'utf8'),'different bytes');
 }));
 test('portable verifier permits customer workspace but requires listed licensing entry',async()=>temporary(async dir=>{
- const manifest=await fixture(dir);await fs.mkdir(path.join(dir,'workbench/.local/fresh25-b'),{recursive:true});await fs.writeFile(path.join(dir,'workbench/.local/fresh25-b/customer.json'),'{}');assert.equal((await verifyPortable(dir)).files,28);
+ const manifest=await fixture(dir);await fs.mkdir(path.join(dir,'workbench/.local/fresh25-b'),{recursive:true});await fs.writeFile(path.join(dir,'workbench/.local/fresh25-b/customer.json'),'{}');assert.equal((await verifyPortable(dir)).files,manifest.files.length);
  manifest.files=manifest.files.filter(f=>!f.path.endsWith('deployment-policy.mjs'));await fs.writeFile(path.join(dir,'portable-manifest.json'),JSON.stringify(manifest));await assert.rejects(verifyPortable(dir),/PORTABLE_REQUIRED_FILE_MISSING/);
 }));
 test('portable verifier rejects a changed or omitted bundled Python',async()=>temporary(async dir=>{
@@ -63,11 +92,12 @@ test('portable verifier rejects a changed or omitted bundled Python',async()=>te
  await fs.writeFile(path.join(dir,'portable-manifest.json'),JSON.stringify(manifest));
  await assert.rejects(verifyPortable(dir),/PORTABLE_REQUIRED_FILE_MISSING:runtime\/python\/LICENSE\.txt/);
 }));
-test('both portable verifiers require the local-path reader and managed-workbench assets',async()=>temporary(async dir=>{
+test('both portable verifiers require the local-path reader, process helper and managed-workbench assets',async()=>temporary(async dir=>{
  const app=path.join(dir,'app'),zip=path.join(dir,'fixture.zip');await fs.mkdir(app);
  const source="import sys,zipfile;from pathlib import Path;root=Path(sys.argv[1])\nwith zipfile.ZipFile(sys.argv[2],'w',compression=zipfile.ZIP_DEFLATED) as z:\n for f in sorted(root.rglob('*')):\n  if f.is_file():z.write(f,f.relative_to(root).as_posix())";
  const required=['local-python-reader.mjs','local-python-reader.exe','local-python-reader.build.json','python-local-snapshot.py'].map(name=>'workbench/server/requirements/'+name);
  required.push('workbench/server/workbench-window.mjs','workbench/web-v2/premium-workbench.css','workbench/web-v2/local-document.js');
+ required.push(...ownedProcessFiles);
  for(const missing of required){
   const manifest=await fixture(app);
   manifest.files=manifest.files.filter(file=>file.path!==missing);
@@ -84,21 +114,74 @@ test('portable builder rejects an unverified Python archive',async()=>temporary(
  await exec('python',['-B','-c',source,fake],{cwd:root,timeout:10000});
 }));
 test('native ZIP verifier reads serialized bytes and rejects corruption, unlisted, duplicate, escaped and symlink entries',async()=>temporary(async dir=>{
- const app=path.join(dir,'app');await fs.mkdir(app);await fixture(app);
+ const app=path.join(dir,'app');await fs.mkdir(app);const manifest=await fixture(app);
  const manifestHash=hash(await fs.readFile(path.join(app,'portable-manifest.json'))),zip=path.join(dir,'candidate.zip');
  const source="import sys,zipfile;from pathlib import Path;root=Path(sys.argv[1]);mode=sys.argv[3];\nwith zipfile.ZipFile(sys.argv[2],'w',compression=zipfile.ZIP_DEFLATED) as z:\n for f in sorted(root.rglob('*')):\n  if f.is_file():\n   name=f.relative_to(root).as_posix();data=f.read_bytes();z.writestr(name,b'changed' if mode=='corrupt' and name.endswith('node.exe') else data)\n if mode=='unlisted':z.writestr('workbench/server/extra.mjs','extra')\n if mode=='duplicate':z.writestr('runtime/node/LICENSE','duplicate')\n if mode=='escaped':z.writestr('../outside.txt','outside')\n if mode=='symlink':\n  i=zipfile.ZipInfo('link');i.create_system=3;i.external_attr=0o120777<<16;z.writestr(i,'runtime/node/node.exe')";
  const make=mode=>exec('python',['-X','utf8','-B','-c',source,app,zip,mode],{timeout:15000});
- await make('valid');const verified=await verifyPortableArchive(zip,{expectedManifestSha256:manifestHash});assert.equal(verified.files,28);assert.equal(verified.status,'PORTABLE_ARCHIVE_BYTES_VERIFIED_NOT_PRODUCT_ACCEPTANCE');
- const cli=await exec(process.execPath,[path.join(root,'workbench/scripts/verify-portable-archive.mjs'),zip,manifestHash],{timeout:15000});assert.equal(JSON.parse(cli.stdout).files,28);
+ await make('valid');const verified=await verifyPortableArchive(zip,{expectedManifestSha256:manifestHash});assert.equal(verified.files,manifest.files.length);assert.equal(verified.status,'PORTABLE_ARCHIVE_BYTES_VERIFIED_NOT_PRODUCT_ACCEPTANCE');
+ const cli=await exec(process.execPath,[path.join(root,'workbench/scripts/verify-portable-archive.mjs'),zip,manifestHash],{timeout:15000});assert.equal(JSON.parse(cli.stdout).files,manifest.files.length);
  await assert.rejects(verifyPortableArchive(zip,{expectedManifestSha256:'0'.repeat(64)}),/PORTABLE_MANIFEST_DIGEST_MISMATCH/);
  for(const [mode,error] of [['corrupt',/PORTABLE_ARCHIVE_SIZE_INVALID|PORTABLE_FILE_CHANGED/],['unlisted',/PORTABLE_UNLISTED_FILE/],['duplicate',/PORTABLE_ARCHIVE_PATH_INVALID/],['escaped',/PORTABLE_ARCHIVE_PATH_INVALID/],['symlink',/PORTABLE_ARCHIVE_PATH_INVALID/]]){
   await make(mode);await assert.rejects(verifyPortableArchive(zip,{expectedManifestSha256:manifestHash}),error);
  }
 }));
 test('current source candidate graph includes dynamic Harness configuration and transitive vendor files',async()=>{
- const source="import importlib.util;from pathlib import Path;p=Path('workbench/scripts/package-candidate.py');s=importlib.util.spec_from_file_location('candidate',p);m=importlib.util.module_from_spec(s);s.loader.exec_module(m);f=m.collect();assert 'vendor/manual-ui/case_handoff.mjs' in f;assert 'harness-probe/config/browser-auth-attach.cordis.yml' in f;assert 'workbench/scripts/setup-runtime.ps1' in f;assert 'workbench/server/native-dsh/evidence-plugin.cjs' in f;assert 'workbench/server/native-dsh/evidence-transform.cjs' in f;assert all('workbench/server/requirements/'+n in f for n in ('local-python-reader.mjs','local-python-reader.exe','local-python-reader.build.json','python-local-snapshot.py'));assert not any('/.local/' in n or n.startswith('tools/') for n in f);print(len(f))";
- const result=await exec('python',['-B','-c',source],{cwd:root,timeout:20000});assert.match(result.stdout,/\d+/);
+ const source="import importlib.util,json;from pathlib import Path;p=Path('workbench/scripts/package-candidate.py');s=importlib.util.spec_from_file_location('candidate',p);m=importlib.util.module_from_spec(s);s.loader.exec_module(m);f=m.collect();assert 'vendor/manual-ui/case_handoff.mjs' in f;assert 'harness-probe/config/browser-auth-attach.cordis.yml' in f;assert 'workbench/scripts/setup-runtime.ps1' in f;assert 'workbench/server/native-dsh/evidence-plugin.cjs' in f;assert 'workbench/server/native-dsh/evidence-transform.cjs' in f;assert all('workbench/server/requirements/'+n in f for n in ('local-python-reader.mjs','local-python-reader.exe','local-python-reader.build.json','python-local-snapshot.py'));assert not any('/.local/' in n or n.startswith('tools/') for n in f);print(json.dumps(list(f)))";
+ const result=await exec('python',['-B','-c',source],{cwd:root,timeout:20000});const names=new Set(JSON.parse(result.stdout));
+ for(const name of [...ownedProcessFiles, 'workbench/server/windows/owned-process.mjs',
+   'workbench/server/requirements/python-docx-reader.py', 'workbench/server/requirements/python-xlsx-reader.py',
+   'workbench/server/requirements/python-local-snapshot.py', 'workbench/scripts/native/WindowsCredential.exe',
+   'harness-probe/fixture/index.html', 'harness-probe/fixture/wrong-output.html',
+   'workbench/server/codegate-routes.mjs', 'workbench/server/codegate-client.mjs', 'workbench/server/codegate-sync.mjs',
+   'workbench/web-v2/codegate.js', 'workbench/web-v2/codegate.css', 'workbench/web-v2/theme-apple.css',
+   'workbench/web-v2/case-assistant.js', 'workbench/web-v2/workspace-sync.js']) assert.ok(names.has(name),name);
+ for(const unused of ['office-reader.mjs','office-word-reader.exe','office-word-reader.cs','office-word-reader.build.json'])
+   assert.equal(names.has('workbench/server/requirements/'+unused),false,unused);
 });
+test('Windows templates are readable XLSX files at both download paths',async()=>{
+ const source=`import io,runpy,zipfile
+from pathlib import Path
+content={}
+runpy.run_path('workbench/scripts/package-portable.py')['add_windows_templates'](content,Path.cwd())
+download='workbench/web-v2/test-case-template.xlsx'
+assert content[download]==Path(download).read_bytes(), 'installer substituted an outdated download template'
+for name in ('workbench/web-v2/test-case-template.xlsx','workbench/examples/M3A_CASE_IMPORT_TEMPLATE_V1.xlsx'):
+ with zipfile.ZipFile(io.BytesIO(content[name])) as book:
+  assert book.testzip() is None
+  assert book.read('xl/worksheets/sheet1.xml')`;
+ await exec('python',['-B','-c',source],{cwd:root});
+});
+test('browser distribution excludes local diagnostics, profiles and downloaded dictionaries',async()=>temporary(async dir=>{
+  const cache=path.join(dir,'cache'),stage=path.join(dir,'stage');
+  for(const relative of ['chrome.exe','Debug.LOG','chrome.dmp','User Data/Default/History','Crashpad/reports/id','Dictionaries/user.bdic','locales/zh-CN.pak']) {
+    const file=path.join(cache,relative);
+    await fs.mkdir(path.dirname(file),{recursive:true});
+    await fs.writeFile(file,'fixture');
+  }
+  const code="import runpy,sys;from pathlib import Path;runpy.run_path('workbench/scripts/package-portable.py')['copy_tree'](Path(sys.argv[1]),Path(sys.argv[2]),'runtime/browsers/chromium-1234')";
+  await exec('python',['-B','-c',code,stage,cache],{cwd:root});
+  const browser=path.join(stage,'runtime/browsers/chromium-1234');
+  assert.deepEqual((await fs.readdir(browser)).sort(),['chrome.exe','locales']);
+  assert.equal(await fs.readFile(path.join(browser,'locales/zh-CN.pak'),'utf8'),'fixture');
+}));
+test('Windows packaging and diagnostics require native Sharp without its optional WASM branch',async()=>temporary(async dir=>{
+ const native='node_modules/@img/sharp-win32-x64';
+ const packages=Object.fromEntries([native,'node_modules/@img/sharp-wasm32','node_modules/@emnapi/runtime'].map(name=>[name,{version:'1.0.0',optional:true}]));
+ const source=path.join(dir,'source'),stage=path.join(dir,'stage');
+ await fs.mkdir(path.join(source,native),{recursive:true});
+ await fs.writeFile(path.join(source,native,'package.json'),JSON.stringify({version:'1.0.0'}));
+ await fs.writeFile(path.join(source,'package-lock.json'),JSON.stringify({packages}));
+ const copy=`import runpy,sys
+from pathlib import Path
+builder=runpy.run_path('workbench/scripts/package-portable.py')
+builder['copy_dependencies'](Path(sys.argv[1]),Path(sys.argv[2]),'.')`;
+ await exec('python',['-B','-c',copy,stage,source],{cwd:root});
+ await fs.copyFile(path.join(source,'package-lock.json'),path.join(stage,'package-lock.json'));
+ const verify=()=>verifyDependencyScope(stage,{appRoot:stage,platform:'win32',arch:'x64'});
+ assert.equal((await verify()).checked,1);
+ await fs.unlink(path.join(stage,native,'package.json'));
+ await assert.rejects(verify(),{code:'ENOENT'});
+}));
 test('offline Harness preparation resolves bundled plugins and preserves private credential canary',async()=>temporary(async dir=>{
  const runtime=path.join(dir,'private-runtime');
  await fs.mkdir(path.join(runtime,'dsh'),{recursive:true});const canary=Buffer.from('SYNTHETIC_CREDENTIAL_CANARY_NOT_A_KEY');const file=path.join(runtime,'dsh','credentials.dpapi');await fs.writeFile(file,canary);

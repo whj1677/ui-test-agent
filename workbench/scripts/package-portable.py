@@ -23,6 +23,9 @@ POLICY = 'workbench/server/licensing/deployment-policy.mjs'
 MANIFEST = 'portable-manifest.json'
 PYTHON_VERSION = '3.14.10'
 PYTHON_ARCHIVE_SHA256 = '90905e64a840557d8c1bc4f5b74db3d7ee85e3ffb217611cac1c7813acea4159'
+# Full Windows builds check 57,000+ files and every parent path. A managed
+# filesystem can take more than five minutes for this read-only pass.
+VERIFY_TIMEOUT_SECONDS = 1200
 XLSX_WHEELS = {
     'openpyxl-3.1.5-py2.py3-none-any.whl': '5282c12b107bffeef825f4617dc029afaf41d0ea60823bbb665ef3079dc79de2',
     'et_xmlfile-2.0.0-py3-none-any.whl': '7a91720bc756843502c3b7504c77b8fe44217c85c537d85037f0f536151b2caa',
@@ -106,16 +109,24 @@ def write_file(stage, relative, data):
 
 def copy_tree(stage, source, destination, *, omit_modules=False):
     source = Path(source)
+    browser = destination.startswith('runtime/browsers/')
     if source.is_symlink() or not source.is_dir():
         raise ValueError('PORTABLE_SOURCE_DIRECTORY_INVALID:' + str(source))
     for directory, folders, files in os.walk(source, followlinks=False):
         base = Path(directory)
+        if browser:
+            # The Playwright cache can also contain local Chrome profiles,
+            # crash reports and downloaded dictionaries from previous runs.
+            folders[:] = [n for n in folders if n.casefold() not in
+                          ('user data', 'crashpad', 'crash reports', 'dictionaries', '%systemdrive%')]
         for name in folders:
             if (base / name).is_symlink():
                 raise ValueError('PORTABLE_SYMLINK_REJECTED:' + str(base / name))
         folders[:] = sorted(n for n in folders if n not in FORBIDDEN_PARTS and not n.startswith('.env') and not (omit_modules and n == 'node_modules'))
         for name in sorted(files):
             if name in FORBIDDEN_PARTS or name.startswith('.env'):
+                continue
+            if browser and name.casefold().endswith(('.log', '.dmp', '.tmp')):
                 continue
             relative = (Path(destination) / (base / name).relative_to(source)).as_posix()
             write_file(stage, relative, read_regular(base / name, source))
@@ -155,6 +166,10 @@ def copy_dependencies(stage, root, relative, *, without_libreoffice=False):
         if not name.startswith('node_modules/') or item.get('dev'):
             continue
         if not applicable(item.get('os'), 'win32') or not applicable(item.get('cpu'), 'x64'):
+            continue
+        # Only FreeBSD and WebContainers pull in Sharp's WASM backend.
+        if (item.get('optional') and name in ('node_modules/@img/sharp-wasm32', 'node_modules/@emnapi/runtime')
+                and 'node_modules/@img/sharp-win32-x64' in lock['packages']):
             continue
         if without_libreoffice and relative in OFFICE_ENGINE_VERSIONS and name == OFFICE_ENGINE_PACKAGE:
             if item.get('optional') is not True or item.get('version') != OFFICE_ENGINE_VERSIONS[relative] or item.get('os') != ['win32'] or item.get('cpu') != ['x64']:
@@ -250,6 +265,19 @@ def read_xlsx_wheels(root):
     return wheels
 
 
+def add_windows_templates(content, root):
+    # The download must be identical to the active workbench template. Only
+    # the protected legacy example needs its generated distributable copy.
+    download = 'workbench/web-v2/test-case-template.xlsx'
+    example = 'workbench/examples/M3A_CASE_IMPORT_TEMPLATE_V1.xlsx'
+    for name, source in ((download, root / download), (example, root / 'packaging/templates' / Path(example).name)):
+        data = read_regular(source, root)
+        with ZipFile(io.BytesIO(data)) as workbook:
+            workbook.read('xl/workbook.xml')
+            workbook.read('xl/worksheets/sheet1.xml')
+        content[name] = data
+
+
 def build(args):
     if os.name != 'nt':
         raise ValueError('PORTABLE_BUILD_REQUIRES_WINDOWS_X64')
@@ -270,6 +298,7 @@ def build(args):
     if b'Permission is hereby granted' not in node_license or len(node_license) < 1000:
         raise ValueError('PORTABLE_NODE_LICENSE_REQUIRED')
     content = SOURCE.collect(root)
+    add_windows_templates(content, root)
     office_trial = bool(getattr(args, 'without_libreoffice', False))
     if office_trial:
         add_office_trial_notice(content)
@@ -318,7 +347,7 @@ def build(args):
     # A failed loose-stage check must never be reported as verified.
     native_stage = native_path(stage)
     native_check = subprocess.run([str(node), str(Path(native_stage) / 'workbench/scripts/verify-portable.mjs'), native_stage],
-                                  capture_output=True, text=True, encoding='utf-8', timeout=300)
+                                  capture_output=True, text=True, encoding='utf-8', timeout=VERIFY_TIMEOUT_SECONDS)
     native_result = {'status': 'RAW_STAGE_NOT_VERIFIED', 'exit_code': native_check.returncode,
                      'diagnostic': (native_check.stderr.strip() or 'verification returned no valid receipt')[:1000]}
     if native_check.returncode == 0:
@@ -341,7 +370,7 @@ def build(args):
     # entry lengths and hashes; an invalid archive receives no build receipt.
     check = subprocess.run([str(node), str(Path(native_path(root)) / 'workbench/scripts/verify-portable-archive.mjs'),
                             native_path(archive_path), digest(json_bytes(manifest))],
-                           capture_output=True, text=True, encoding='utf-8', timeout=300)
+                           capture_output=True, text=True, encoding='utf-8', timeout=VERIFY_TIMEOUT_SECONDS)
     if check.returncode != 0:
         raise ValueError('PORTABLE_NATIVE_ARCHIVE_REJECTED:' + (check.stderr.strip() or 'verification failed')[:1000])
     archive_result = json.loads(check.stdout)

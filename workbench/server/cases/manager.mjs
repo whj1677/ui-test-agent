@@ -401,10 +401,11 @@ export class CaseLibraryManager {
         const sheet = upload.workbook.sheets.find((entry) => entry.name === sheetName);
         const mapping = body.mapping === undefined ? sheet?.suggested_mapping : body.mapping;
         const parsed = await parseWorksheet(sourceFile, {
-          sheet_name: sheetName, mapping,
+          sheet_name: sheetName, mapping, expected_mode: body.expected_mode,
           upload_sha256: upload.sha256, file_name: upload.file_name, sourceBytes: frozen.bytes,
         });
-        candidates = parsed.rows; sourceDetail = { sheet_name: parsed.sheet_name, mapping: structuredClone(mapping) };
+        candidates = parsed.rows;
+        sourceDetail = { sheet_name: parsed.sheet_name, mapping: structuredClone(mapping), expected_mode: parsed.expected_mode };
       }
     } else {
       const pkg = JSON.parse(frozen.bytes.toString('utf8'));

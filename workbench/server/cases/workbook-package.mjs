@@ -16,9 +16,12 @@ const printable = value => {
 
 export function visibleCaseRow(item) {
   const c = item.content;
+  // The original action block already preserves any numbering from the sheet.
+  // Older package snapshots keep their original numbered representation.
+  const finalStep = item.root_source?.expected_mode === 'FINAL' && c.steps.length === 1 ? c.steps[0] : null;
   return [c.external_id, c.title, c.case_type || 'UNCLASSIFIED', c.module || '', c.preconditions || '', c.test_data || '',
-    c.steps.map(step => `${step.order}. ${step.action}`).join('\n'),
-    c.steps.map(step => `${step.order}. ${step.expected}`).join('\n'),
+    finalStep ? finalStep.action : c.steps.map(step => `${step.order}. ${step.action}`).join('\n'),
+    finalStep ? finalStep.expected : c.steps.map(step => `${step.order}. ${step.expected}`).join('\n'),
     c.status, item.source_version, item.automation_readiness || (c.case_type === 'BACKEND' ? '待协议绑定' : '待检查'),
     JSON.stringify(c.source_refs || []), MARKER];
 }

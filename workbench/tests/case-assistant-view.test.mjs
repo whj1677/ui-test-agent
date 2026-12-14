@@ -103,9 +103,10 @@ test('download counts use server ready flags and never infer readiness from a co
 
 test('draft results group the turn picker, counts, actions and step columns', () => {
   const turnPicker = '<select data-ca-turn><option>第 1 轮</option></select>';
-  const html = assistantResultHtml({ id: 't', status: 'COMPLETED', cases: [goodCase] }, { turnPicker });
+  const html = assistantResultHtml({ id: 't', status: 'COMPLETED', cases: [{ ...goodCase, scenario_type: '主流程', priority: 'P1' }] }, { turnPicker });
   assert.match(html, /class="ca-result-header">.*data-ca-turn.*可下载草稿 1 条/s);
   assert.match(html, /class="ca-transfer-actions">[^]*data-ca-transfer[^]*data-ca-select-ready[^]*?<\/div>\s*<div class="ca-downloads">[^]*data-ca-export/);
+  assert.match(html, /<summary><strong>[^<]+<\/strong><span class="ca-case-badges"><span class="badge">主流程<\/span> <span class="badge">P1<\/span><span class="badge">前端<\/span><span class="badge [^"]*">内容待核对<\/span><\/span><\/summary>/);
   assert.match(html, /class="ca-step-number">.*步骤 <\/span>1<\/span>\s*<div><strong>操作步骤<\/strong><p>点击保存<\/p><\/div>\s*<div><strong>预期结果<\/strong><p>列表出现新记录<\/p><\/div>/s);
 });
 

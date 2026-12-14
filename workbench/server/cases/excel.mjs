@@ -8,6 +8,7 @@ export const CASE_FIELDS = ['external_id', 'title', 'module', 'preconditions', '
 
 const scenarioAliases = new Map([['main_flow','主流程'], ['boundary','边界值'], ['rejection','异常拒绝'],
   ['state_transition','状态流转'], ['idempotency','幂等'], ['permission','权限']]);
+const FINAL_EXPECTED_HEADERS = ['最终预期', '最终预期结果'];
 const HEADER_ALIASES = {
   external_id: ['用例编号', '用例ID', '用例id', '测试用例编号', '测试用例ID'],
   title: ['用例标题', '标题', '用例名称', '测试用例标题'],
@@ -15,7 +16,7 @@ const HEADER_ALIASES = {
   preconditions: ['前置条件', '前提条件'],
   test_data: ['测试数据', '用例数据'],
   steps: ['测试步骤', '步骤', '测试步骤/测试数据', '操作步骤'],
-  expected: ['预期结果', '逐步预期', '预期'],
+  expected: ['预期结果', '逐步预期', '预期', ...FINAL_EXPECTED_HEADERS],
   status: ['内容状态', '用例内容状态'],
   scenario_type: ['场景类型','测试类型','场景分类','scenario_type'],
   priority: ['优先级','用例等级','priority'],
@@ -23,12 +24,13 @@ const HEADER_ALIASES = {
 };
 const REQUIRED_MAPPING_FIELDS = ['external_id', 'title', 'steps'];
 
+const normalizedHeader = value => String(value).trim().replace(/[\s　]+/g, '').toLowerCase();
+
 function suggestedMapping(headers) {
   const mapping = {}, issues = [];
-  const normalized = (value) => String(value).trim().replace(/[\s　]+/g, '').toLowerCase();
   for (const field of CASE_FIELDS) {
-    const aliases = new Set(HEADER_ALIASES[field].map(normalized));
-    const matches = headers.filter((header) => aliases.has(normalized(header)));
+    const aliases = new Set(HEADER_ALIASES[field].map(normalizedHeader));
+    const matches = headers.filter((header) => aliases.has(normalizedHeader(header)));
     if (matches.length === 1) mapping[field] = matches[0];
     else if (matches.length > 1) issues.push({ code: 'MAPPING_AMBIGUOUS', field, headers: matches });
     else if (REQUIRED_MAPPING_FIELDS.includes(field)) issues.push({ code: 'MAPPING_REQUIRED', field, headers: [] });
@@ -129,6 +131,23 @@ function positionedLines(value) {
   }));
 }
 
+// One checkpoint can cover several actions. Keep the original lines together
+// so downstream review and execution never need synthetic intermediate checks.
+function finalResultStep(actions, expected, mode) {
+  if (mode === 'PER_STEP') return null;
+  const operations = actions.filter(line => !line.blank);
+  const results = expected.filter(line => !line.blank);
+  if (!operations.length || !results.length) return null;
+  if (mode === 'AUTO') {
+    // An explicitly empty last result ("first\n") is still an incomplete
+    // per-step case. Only accept a single line or a result aligned to the end.
+    if (operations.length < 2 || results.length !== 1 ||
+        (expected.length > 1 && results[0].cell_line !== operations.at(-1).cell_line)) return null;
+  }
+  const joinLines = lines => lines.map(line => line.text).join('\n');
+  return { order: 1, action: joinLines(actions), expected: mode === 'AUTO' ? results[0].text : joinLines(expected) };
+}
+
 function readHeaderLayout(sheet) {
   const headers = [];
   const columnByHeader = new Map();
@@ -172,7 +191,8 @@ export async function inspectWorkbook(file, { file_name, sourceBytes } = {}) {
   };
 }
 
-export async function parseWorksheet(file, { sheet_name, mapping, upload_sha256, file_name, sourceBytes }) {
+export async function parseWorksheet(file, { sheet_name, mapping, upload_sha256, file_name, sourceBytes, expected_mode = 'AUTO' }) {
+  if (!['AUTO', 'FINAL', 'PER_STEP'].includes(expected_mode)) throw new Error('CASE_EXPECTED_MODE_INVALID');
   const workbook = await openWorkbook(file, file_name, sourceBytes);
   const sheet = workbook.getWorksheet(sheet_name);
   if (!sheet) throw new Error('CASE_EXCEL_SHEET_NOT_FOUND');
@@ -180,6 +200,7 @@ export async function parseWorksheet(file, { sheet_name, mapping, upload_sha256,
   for (const required of REQUIRED_MAPPING_FIELDS) {
     if (!mapping?.[required] || !columnByHeader.has(mapping[required])) throw new Error('CASE_EXCEL_MAPPING_REQUIRED');
   }
+  const mode = expected_mode === 'AUTO' && FINAL_EXPECTED_HEADERS.includes(normalizedHeader(mapping.expected)) ? 'FINAL' : expected_mode;
   const rows = [];
   const dataRowNumbers = [];
   sheet.eachRow({ includeEmpty: false }, (row, rowNumber) => {
@@ -218,8 +239,9 @@ export async function parseWorksheet(file, { sheet_name, mapping, upload_sha256,
     if (!values.title.trim()) issues.push({ severity: 'ERROR', code: 'CASE_TITLE_REQUIRED', field: 'title', row: rowNumber, message: `第${rowNumber}行缺少标题。` });
     const actions = positionedLines(values.steps);
     const expected = positionedLines(values.expected);
-    const steps = [];
-    const lineCount = Math.max(actions.length, expected.length);
+    const finalStep = finalResultStep(actions, expected, mode);
+    const steps = finalStep ? [finalStep] : [];
+    const lineCount = finalStep ? 0 : Math.max(actions.length, expected.length);
     for (let index = 0; index < lineCount; index += 1) {
       const actionLine = actions[index] || { cell_line: index + 1, text: '', blank: true };
       const expectedLine = expected[index] || { cell_line: index + 1, text: '', blank: true };
@@ -258,9 +280,13 @@ export async function parseWorksheet(file, { sheet_name, mapping, upload_sha256,
     const sourceType = path.extname(file).toLowerCase() === '.csv' ? 'csv' : 'xlsx';
     rows.push({
       candidate_key: `${sourceType === 'csv' ? 'csv' : 'excel'}-row-${rowNumber}`, source_location: { sheet: sheet.name, row: rowNumber },
-      root_source: { type: sourceType, stable_id: `${sourceType}:${upload_sha256}:${sheet.name}:${rowNumber}`, file_name, file_sha256: upload_sha256, sheet: sheet.name, row: rowNumber, source_fields: sourceFields },
+      root_source: {
+        type: sourceType, stable_id: `${sourceType}:${upload_sha256}:${sheet.name}:${rowNumber}`,
+        file_name, file_sha256: upload_sha256, sheet: sheet.name, row: rowNumber, source_fields: sourceFields,
+        ...(finalStep && {expected_mode: 'FINAL'}),
+      },
       source_version: 1, content, content_sha256: contentHash(content), issues,
     });
   }
-  return { sheet_name: sheet.name, headers, rows };
+  return { sheet_name: sheet.name, headers, rows, expected_mode };
 }

@@ -113,6 +113,7 @@ const exactMessages = {
   CASE_EVIDENCE_SIZE_LIMIT: '本次用例证据超过存储上限，请缩小复跑范围并核对录像采集设置。',
   CASE_EXCEL_CELL_UNSUPPORTED: '工作簿包含暂不支持的单元格类型，请调整后重新上传。',
   CASE_EXCEL_HEADER_ERROR_UNSUPPORTED: '工作表表头包含 Excel 错误值，请修正后重新上传。',
+  CASE_EXPECTED_MODE_INVALID: '请选择预期结果的对应方式，重新生成导入预览。',
   CASE_EXCEL_MAPPING_REQUIRED: '必填字段映射不完整，请为用例编号、标题及其余必填字段选择正确的列。',
   CASE_EXPORT_RESPONSE_INVALID: '下载内容不是有效的 JSON 用例包，请重试导出。',
   CASE_EXPORT_SELECTION_INVALID: '导出选择无效，请刷新后重新选择。',

@@ -4,11 +4,13 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import vm from 'node:vm';
 import { chromium } from '@playwright/test';
+import ExcelJS from 'exceljs';
 import { uploadCaseFile, ApiError } from '../web-v2/api.js';
 import os from 'node:os';
 import path from 'node:path';
 import { CaseLibraryStore } from '../server/cases/store.mjs';
 import { CaseLibraryManager } from '../server/cases/manager.mjs';
+import { finalExpectedHtml } from '../web-v2/case-content-view.js';
 
 // Exercise the real import renderer and handlers offline; no workbench or HTTP target is started.
 const app = await fs.readFile(new URL('../web-v2/app.js', import.meta.url), 'utf8');
@@ -22,7 +24,7 @@ function view() {
       addEventListener(name, listener) { this[name] = listener; } });
     return nodes.get(selector);
   };
-  const context = vm.createContext({ describeError, errorCode, errorDetailsHtml, state:{importDrafts:new Map(),activeProjectId:'p'}, encodeURIComponent, AbortController, setTimeout, clearTimeout, confirm:()=>false, route:()=>({raw:'/projects/p/import'}),
+  const context = vm.createContext({ describeError, errorCode, errorDetailsHtml, finalExpectedHtml, state:{importDrafts:new Map(),activeProjectId:'p'}, encodeURIComponent, AbortController, setTimeout, clearTimeout, confirm:()=>false, route:()=>({raw:'/projects/p/import'}),
     setBreadcrumb(){}, projectTabs(){return '';}, showPage(html){pages.push(html);}, toast(){}, messageFor:describeError,
     document:{querySelector:node,querySelectorAll:()=>[]},
     jsonOptions:body=>({method:'POST',body:JSON.stringify(body)}),
@@ -166,11 +168,20 @@ test('confirmation validation accepts real manager results, including idempotent
   const root=await fs.mkdtemp(path.join(os.tmpdir(),'case-confirm-shape-'));t.after(()=>fs.rm(root,{recursive:true,force:true}));
   const store=new CaseLibraryStore(root);await store.init();const manager=new CaseLibraryManager(store);
   const project=await manager.createProject({name:'合成',description:''});
-  const bytes=await fs.readFile(new URL('../examples/M3A_CASE_IMPORT_TEMPLATE_V1.xlsx',import.meta.url));
+  const workbook=new ExcelJS.Workbook();
+  await workbook.xlsx.load(await fs.readFile(new URL('../web-v2/test-case-template.xlsx',import.meta.url)));
+  const input=workbook.getWorksheet('用例填写'), guide=workbook.getWorksheet('填写示例与说明');
+  for (const row of [3,4]) input.getRow(row-1).values=guide.getRow(row).values;
+  const bytes=Buffer.from(await workbook.xlsx.writeBuffer());
   const upload=await manager.upload({fileName:'synthetic.xlsx',contentType:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',body:bytes});
-  const mapping={external_id:'用例编号',title:'标题',module:'模块',preconditions:'前置条件',test_data:'测试数据',steps:'步骤',expected:'逐步预期',status:'内容状态'};
-  const preview=await manager.preview(project.project_id,{upload_id:upload.upload_id,sheet_name:'项目A示例',mapping});
+  const preview=await manager.preview(project.project_id,{upload_id:upload.upload_id,sheet_name:input.name});
+  assert.equal(preview.summary.NEW,2);
+  assert.deepEqual(preview.items.map(item=>item.root_source.expected_mode),[undefined,'FINAL']);
+  assert.equal(preview.items[0].content.steps.length,4);
+  assert.equal(preview.items[1].content.steps[0].action,guide.getCell('F4').value);
+  assert.equal(preview.items[1].content.steps[0].expected,guide.getCell('G4').value);
   const first=await manager.confirm(project.project_id,preview.preview_id),retry=await manager.confirm(project.project_id,preview.preview_id);
+  assert.equal(first.result.added,2);
   const f=view();assert.equal(f.context.confirmedImportResult(first,project.project_id,preview.preview_id),true);
   assert.equal(retry.idempotent,true);assert.equal(f.context.confirmedImportResult(retry,project.project_id,preview.preview_id),true);
   assert.equal(f.context.confirmedImportResult({},project.project_id,preview.preview_id),false);
@@ -242,7 +253,7 @@ test('preview distinguishes source clarification from later case content review 
   assert.match(text,/内容待确认|正文待确认/);
   // Zero source ambiguities must not read as zero later reviews. Ordinary new
   // cases can retain an explicitly confirmed source status; others need review.
-  assert.match(text,/(?:其他|普通)[^。；]{0,12}(?:新增|用例)|新增[^。；]{0,12}其他用例/);
+  assert.match(text,/新增用例中[^。]*内容待确认[^。]*仍需核对/);
   assert.match(text,/(?:内容|正文)待确认[^。；]*(?:核对|审核|确认)/);
   assert.match(text,/来源[^。；]*(?:已确认|确认状态)[^。；]*(?:保留|状态)|来源[^。；]*保留[^。；]*已确认/);
   assert.doesNotMatch(text,/待澄清\s*0[^。；]*(?:均已确认|无需确认|无需审核)/);
@@ -295,22 +306,68 @@ test('sheet changes clear previous manual choices and apply only the new sheet s
   assert.equal(input.mapping.title,'Title');assert.equal(input.mapping.steps,'Steps');assert.equal(input.mappingOpen,null);
 });
 
-test('CSV and generic Excel preview submit sheet mapping only; native Excel and JSON retain their original branch', async () => {
+test('CSV and generic Excel submit the expectation mode, native Excel and JSON retain their original branch', async () => {
   for (const type of ['csv','xlsx','native','case-package']) {
     const {context,node,requests}=view(), input=draft();
     input.upload.source_type=type==='native'?'xlsx':type;
     if(type==='native')input.upload.workbook_export_format='workbench/case-xlsx-v1';
     if(type==='case-package')input.upload.package={package_id:'pkg',case_count:1};
-    context.renderMappingStage(input);context.renderImport=()=>{};
+    const html=context.renderMappingStage(input);context.renderImport=()=>{};
+    assert.equal(html.includes('id="expected-mode"'), ['csv','xlsx'].includes(type));
     context.bindImport({project_id:'p'},input,2);
     await node('#create-preview').click({currentTarget:node('#create-preview')});
     assert.equal(requests.length,1);assert.match(requests[0].path,/\/imports\/preview$/);
     assert.equal(requests[0].body.upload_id,'upload-offline');
     if(['csv','xlsx'].includes(type)) {
       assert.equal(requests[0].body.sheet_name,'电价管理');assert.equal(requests[0].body.mapping.title,'用例名称');
+      assert.equal(requests[0].body.expected_mode,'AUTO');
     } else assert.deepEqual(requests[0].body,{upload_id:'upload-offline'});
     assert.equal(input.result,null);assert.equal(input.preview.preview_id,'preview-offline');
   }
+});
+
+test('expectation choice persists across preview edits and resets when changing sheet or file', async () => {
+  const {context,node,requests}=view(), input=draft();
+  input.upload.workbook.sheets.push({...input.upload.workbook.sheets[0],name:'第二表'});
+  const project = {project_id:'p'};
+  context.renderImport=()=>context.renderMappingStage(input);
+  assert.match(context.renderMappingStage(input), /多步操作只填一行预期/);
+  context.bindImport(project,input,2);
+  node('#expected-mode').change({target:{value:'FINAL'}});
+  assert.match(node('#expected-mode-help').textContent,/最终预期可以有多行/);
+  await node('#create-preview').click();
+  assert.equal(requests[0].body.expected_mode,'FINAL');
+  input.preview.items=[];
+  context.bindImport(project,input,3);
+  node('#redo-preview').click();
+  assert.match(context.renderMappingStage(input),/value="FINAL" selected/);
+  node('#sheet-select').change({target:{value:'第二表'}});
+  assert.equal(input.expectedMode,'AUTO');
+  node('#expected-mode').change({target:{value:'PER_STEP'}});
+  await node('#create-preview').click();
+  assert.equal(requests[1].body.expected_mode,'PER_STEP');
+  context.resetImportDraft(input);
+  assert.equal(input.expectedMode,'AUTO');
+});
+
+test('preview shows one escaped final expectation after all actions and leaves ordinary pairs intact', () => {
+  const {context}=view();
+  const steps=[{order:1,action:'1. 打开 <列表>\n2. 搜索 A&B',expected:'仅显示 A&B\n总数 <2'}];
+  const root_source={expected_mode:'FINAL'};
+  const html=context.importPreviewSteps({content:{steps},root_source});
+  assert.match(html,/按顺序执行/);
+  assert.match(html,/打开 &lt;列表&gt;\n2. 搜索 A&amp;B/);
+  assert.match(html,/最终预期/);
+  assert.equal(html.split('仅显示 A&amp;B\n总数 &lt;2').length,2);
+  assert.doesNotMatch(html,/缺失|待确认|<列表>/);
+  assert.equal(finalExpectedHtml(steps,root_source), html);
+  assert.equal(finalExpectedHtml(steps,{}), '');
+  const allClear = context.renderPreviewStage({preview:{summary:{NEW:1,DUPLICATE:0,CONFLICT:0,PENDING_CLARIFICATION:0,UNIMPORTABLE:0},items:[
+    {classification:'NEW',candidate_key:'row-1',source_location:{row:2},content:{steps},root_source},
+  ]}});
+  assert.match(allClear,/1 条用例只核对最终预期/);
+  assert.doesNotMatch(allClear,/import-preview-info warning|此用例没有随包脚本/);
+  assert.doesNotMatch(context.importPreviewSteps({content:{steps:[{action:'查看',expected:'有结果'},{action:'重置',expected:'清空'}]}}),/最终预期/);
 });
 
 test('raw source fields are escaped, collapsed, and kept outside expected results in preview and detail', () => {
@@ -370,6 +427,7 @@ test('offline browser keeps recognized columns folded, preserves manual adjustme
       const jsonOptions=body=>({method:'POST',body:JSON.stringify(body)});
       window.importTestCalls=[];
       const mutate=async(path,options)=>{window.importTestCalls.push({path,body:JSON.parse(options.body)});return ${JSON.stringify(preview)};};
+      ${finalExpectedHtml.toString()}
       ${source}
       renderImport({project_id:'p',name:'离线项目'});
     `});

@@ -104,6 +104,8 @@ test('VT-0042-03 two tabs merge independent fields and offer both choices on a t
     const root = dom(), panel = mountWorkspacePanel(b, root, {});
     const node = root.querySelector('[data-workspace-panel]');
     assert.match(node.innerHTML, /保留本页修改/); assert.match(node.innerHTML, /采用最新服务端版本/);
+    assert.match(node.innerHTML, /class="button small" data-ws-keep="assistant\.input_text"/);
+    assert.match(node.innerHTML, /class="button small" data-ws-latest="assistant\.input_text"/);
     await node.events.click({ target: { closest: () => ({ dataset: { [keep ? 'wsKeep' : 'wsLatest']: 'assistant.input_text' } }) } });
     assert.equal((await f.workspace()).assistant.input_text, keep ? mine : theirs); panel.dispose();
   }
@@ -226,10 +228,20 @@ test('reset requires both clicks and clears drafts from both views while keeping
   const source = await f.upload();
   sync.change({ selected_source_ids: [source.snapshot_id], assistant: { input_text: '清理' }, legacy: { scope: '旧范围' } });
   await sync.flush();
-  const panel = mountWorkspacePanel(sync, root, {});
+  let blockingTask = 'generation-1';
+  const panel = mountWorkspacePanel(sync, root, {
+    blocker: () => blockingTask,
+    taskAction: () => ({ label: '查看任务' }),
+  });
   const node = root.querySelector('[data-workspace-panel]');
+  assert.match(node.innerHTML, /class="workspace-task-label" title="generation-1">进行中的任务：generation-1/);
+  assert.match(node.innerHTML, /class="button small" data-ws-task>查看任务/);
+  blockingTask = '';
+  panel.paint();
   const click = key => node.events.click({ target: { closest: () => ({ dataset: { [key]: '' } }) } });
   await click('wsReset');
+  assert.match(node.innerHTML, /class="workspace-reset-confirmation"><p>[^<]+<\/p><button type="button" class="button small danger" data-ws-confirm/);
+  assert.match(node.innerHTML, /class="button small" data-ws-back/);
   assert.match(node.innerHTML, /两个视图.*历史对话与设计/); assert.equal((await f.workspace()).epoch, 1);
   await click('wsConfirm');
   const ws = await f.workspace();

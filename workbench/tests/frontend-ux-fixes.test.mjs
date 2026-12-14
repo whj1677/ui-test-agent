@@ -39,6 +39,50 @@ function part(from, to) {
   return app.slice(start, end);
 }
 
+test('CodeGate header, case filters and saved reports fit desktop viewports', async t => {
+  const page = await fixture(t);
+  const index = await readFile(new URL('index.html', web), 'utf8');
+  const styles = [...index.matchAll(/rel="stylesheet" href="\/workspace\/([^"]+)"/g)];
+  await page.addStyleTag({ content: (await Promise.all(styles.map(([, file]) => readFile(new URL(file, web), 'utf8')))).join('\n') });
+  await page.evaluate(header => {
+    document.querySelector('main').outerHTML = `<div class="shell"><aside class="sidebar"></aside><div class="workspace">
+      <div class="workspace-header">${header}</div><main class="content"></main></div></div>`;
+    document.querySelector('#breadcrumbs').innerHTML = '<a>项目</a><span>/</span><a>园区访客预约与门岗核销</a><span>/</span><a>工作台</a><span>/</span><strong>用例</strong>';
+    const codegate = document.querySelector('#codegate-project');
+    codegate.hidden = false;
+    codegate.innerHTML = '<div class="cg-pill"><span>已关联 · 园区访客预约与门岗核销 · CodeGate 测试项目</span><details><summary>项目关联</summary></details></div>';
+    document.querySelector('#service-label').textContent = '工作台服务运行中';
+  }, index.match(/<header class="topbar">[^]*?<\/header>/)[0]);
+  const views = [
+    `<section class="panel case-list"><div class="panel-body"><div class="table-toolbar"><div class="filters">
+      <label class="search"><input placeholder="按编号或标题搜索"></label><select><option>${'很长的模块名称'.repeat(14)}</option></select>
+      <select><option>全部内容状态</option></select><select><option>全部类型</option></select>
+      </div></div><div class="table-wrap"><table><tbody><tr><td>本页</td><td><button class="case-link"><span>${'园区访客预约与门岗核销'.repeat(6)}</span></button></td>
+      <td>未分类</td><td>内容已确认</td><td>查看用例 <button class="button small">删除</button></td></tr></tbody></table></div></div></section>`,
+    `<div class="report-layout"><section class="panel"><div class="panel-body">创建固定快照报告</div></section>
+      <section class="panel report-saved"><div class="table-wrap"><table><tbody><tr><td>2026-12-09 09:00 · 指定前端测试任务</td><td>100 条</td>
+      <td><a>预览报告</a> <button class="button small">上传到 CodeGate</button></td></tr></tbody></table></div></section></div>`,
+  ];
+  for (const width of [1440, 1024, 761, 760]) {
+    await page.setViewportSize({ width, height: 900 });
+    for (const view of views) {
+      const layout = await page.evaluate(html => {
+        document.querySelector('main').innerHTML = html;
+        const { scrollWidth, clientWidth } = document.documentElement;
+        const topbar = document.querySelector('.topbar');
+        const caseColumns = [...document.querySelectorAll('.case-list td')].map(cell => getComputedStyle(cell).whiteSpace);
+        return { scrollWidth, clientWidth, overflow: topbar.scrollWidth > topbar.clientWidth, wrapping: getComputedStyle(topbar).flexWrap, caseColumns };
+      }, view);
+      assert.ok(layout.scrollWidth <= layout.clientWidth, `page overflow at ${width}px`);
+      assert.equal(layout.overflow, false, `topbar overflow at ${width}px`);
+      if (width === 1440) {
+        assert.equal(layout.wrapping, 'nowrap');
+        if (layout.caseColumns.length) assert.deepEqual(layout.caseColumns.slice(1), ['normal', 'nowrap', 'nowrap', 'nowrap']);
+      }
+    }
+  }
+});
+
 test('01 · both legacy task pollers cancel timers and discard a terminal read after leaving', async t => {
   const page = await fixture(t);
   await page.addScriptTag({content:part('async function renderBuildTasksRoute(', 'function failureSummary(')});

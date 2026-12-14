@@ -23,6 +23,8 @@
 
 # 需求索引
 
+- [REQ-0047 用例导入支持多步操作共用最终预期](REQ-0047-case-import-final-expected/current_state.md) · 普通 Excel 和 CSV 可自动识别单条最终预期，也可整表选择只看最终结果或逐步对应。111 项工程检查及[正式工作台导入、确认和回导验证](../../workbench/qa/20261214-final-expected/REPORT.md)通过。
+
 - [REQ-0045 工作台中文错误解释与结构化报告下载](REQ-0045-workbench-error-messages/current_state.md)：四主线（中文错误解释引擎与折叠技术详情、切页去探活/缓存/轻载优化、10 项前端交互与局部重绘修复、DLP 友好结构化 JSON 报告导出供 AIcode 导入）全部完成；工程回归（Phase 1 `52+77`、Phase 2 `839/839`、Phase 3 `863/863`、Phase 4 `335/335`、Phase 5 `460/460`、Phase 6A `22/22`）零失败零跳过；已构建统一三基线增量补丁包 `artifacts/UITestAgent-Patch-WorkbenchUpgrade.zip`（`772,113 B`，支持 `1118`、`+native-ca.1`、`+native-ca.1+stability.2` 三基线升级与回退）并实装至本地正式目录升级为 `+ux.3`（`54,684` 文件 `verify-portable.mjs` 全通过），正式 `4322` 真浏览器四主线验收与在线导出 JSON 直通 `AIcode` `parse_report()` 全部通过，本地未自动提交。
 
 - [REQ-0001 v14 网页首次模型启用](REQ-0001-release-readiness/current_state.md)：网页启用、新EXE实际安装及桌面快捷方式、真实DSH/冷启动后助手和三次重启限定验证完成，原工作台66项目及原配置/数据根已恢复；最终门禁见本轮日志，不代表干净Windows或完整产品发布。见[本轮记录](../../workbench/qa/20261028-web-model-activation/REPORT.md)。
@@ -211,4 +213,4 @@
 
 - [REQ-0040 正式工作台托管重启与配置保留](REQ-0040-managed-workbench-restart/current_state.md)：REQ v5，配置隔离修复后正式4322新增第二目标并重启成功，source/config/data保持、两目标恢复、grant current=true；app.js后续UI刷新修复工程322/322，但正式新实例0e80c9c1已加载source f17且config489/data bf51保持；busy→idle同页复验确认health/按钮自动恢复；零模型候选未批准，ASSERTION_UNRESOLVED，不代表业务语义验收。配置摘要差异根因已由证据定位为启动注册表共享引用被install阶段push污染；service-identity.mjs已用structuredClone隔离并接入index，project-trial-authorization工程回归4/4。此前加载前的fafd6841/source e41与审批拒绝为历史状态，随后source f17已由正式实例0e80c9c1加载；保留更早一次重启未恢复及随后两次CLI重启成功的历史记录；忙碌/并发反例仅工程证据，整体验收未判通过。
 
-- [REQ-0046 CodeGate 阶段 C 双向联动](REQ-0046-codegate-linkage/current_state.md) · PRD 监测与确认、原生任务报告回传、执行证据、助手草稿及 4322 入口验证。
+- [REQ-0046 CodeGate 阶段 C 双向联动](REQ-0046-codegate-linkage/current_state.md) · PRD 监测与确认、原生任务报告回传、执行证据、助手草稿及 4322 入口验证。 Batch A 已实现执行权限、精准提醒、报告上传入口与暗翡翠主题，专项和正式 4322 验证通过，全量回归仍有失败。

@@ -7,6 +7,53 @@ import ExcelJS from 'exceljs';
 import {inspectWorkbook, parseWorksheet} from '../server/cases/excel.mjs';
 import {openPythonWorkbook} from '../server/cases/python-xlsx-workbook.mjs';
 
+test('Excel recognises final results per case without changing aligned steps or ambiguous lines', async () => {
+  const workbook = new ExcelJS.Workbook();
+  const sheet = workbook.addWorksheet('用例');
+  sheet.addRow(['用例编号', '标题', '操作步骤', '预期结果', '内容状态', '实际结果']);
+  const actions = '1. 打开列表\n\n2. 输入 3.65 V\n3. 点击查询';
+  sheet.addRow(['A', '查询', actions, '列表仅显示 3.65 V', '已确认', '历史不通过']);
+  sheet.addRow(['B', '逐步', '查看\n\n重置', '有结果\n\n条件清空', '待确认']);
+  sheet.addRow(['C', '只在最后一行写结果', '输入\n保存', '\n记录已更新', '待确认']);
+  sheet.addRow(['D', '漏填中间预期', '查看\n修改\n保存', '有结果\n\n已保存', '已确认']);
+  sheet.addRow(['E', '末步留空', '查看\n修改', '有结果\n', '已确认']);
+  sheet.addRow(['F', '无预期', '查看\n修改', '  ', '已确认', '历史通过']);
+  sheet.addRow(['G', '预期无动作', '查看\n\n保存', '\n归属不明', '已确认']);
+  sheet.addRow(['H', '无动作', '', '记录已更新', '已确认']);
+  sheet.addRow(['I', '预期是公式', '查看\n修改', {formula: '1+2', result: 3}, '已确认']);
+  const file = 'cases.xlsx', sourceBytes = Buffer.from(await workbook.xlsx.writeBuffer());
+  const {sheets} = await inspectWorkbook(file, {sourceBytes});
+  const options = {sheet_name: '用例', mapping: sheets[0].suggested_mapping, sourceBytes, file_name: file, upload_sha256: 'F'.repeat(64)};
+  const {rows} = await parseWorksheet(file, options);
+  assert.deepEqual(rows[0].content.steps, [{order: 1, action: actions, expected: '列表仅显示 3.65 V'}]);
+  assert.deepEqual(rows[0].issues, []);
+  assert.equal(rows[0].root_source.expected_mode, 'FINAL');
+  assert.equal(rows[0].content.status, 'CONFIRMED');
+  assert.equal(rows[0].root_source.source_fields['实际结果'], '历史不通过');
+  assert.deepEqual(rows[1].content.steps, [
+    {order: 1, action: '查看', expected: '有结果'}, {order: 2, action: '重置', expected: '条件清空'},
+  ]);
+  assert.equal(rows[1].root_source.expected_mode, undefined);
+  assert.deepEqual(rows[2].content.steps, [{order: 1, action: '输入\n保存', expected: '记录已更新'}]);
+  assert.equal(rows[2].root_source.source_fields['预期结果'], '\n记录已更新');
+  assert.equal(rows[2].content.status, 'PENDING_CONFIRMATION');
+  for (const row of rows.slice(3)) assert.equal(row.content.status, 'PENDING_CONFIRMATION');
+  for (const row of rows.slice(3, 5)) assert.deepEqual(row.issues.map(i => [i.code, i.cell_line]), [['STEP_EXPECTED_MISSING', 2]]);
+  assert.equal(rows[3].content.steps[2].expected, '已保存');
+  assert(rows[5].content.steps.every(step => !step.expected.trim()));
+  assert(rows[6].issues.some(i => i.code === 'STEP_ACTION_MISSING' && i.cell_line === 2));
+  assert(rows[7].issues.some(i => i.code === 'CASE_STEPS_REQUIRED'));
+  assert(rows[8].issues.some(i => i.code === 'FORMULA_UNSUPPORTED'));
+  const strict = await parseWorksheet(file, {...options, expected_mode: 'PER_STEP'});
+  assert.equal(strict.rows[0].content.steps.length, 3);
+  assert.deepEqual(strict.rows[0].issues.map(i => i.cell_line), [3, 4]);
+  const final = await parseWorksheet(file, {...options, expected_mode: 'FINAL'});
+  assert.deepEqual(final.rows[1].content.steps, [{order: 1, action: '查看\n\n重置', expected: '有结果\n\n条件清空'}]);
+  assert(final.rows[5].issues.some(i => i.code === 'STEP_EXPECTED_MISSING'));
+  assert(final.rows[7].issues.some(i => i.code === 'CASE_STEPS_REQUIRED'));
+  assert(final.rows[8].issues.some(i => i.code === 'FORMULA_UNSUPPORTED'));
+});
+
 test('Python XLSX case import preserves merged rows, formulas and original source fields', async t => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'case-python-xlsx-'));
   t.after(() => fs.rm(root, {recursive: true, force: true}));

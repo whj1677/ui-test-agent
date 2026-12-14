@@ -1,8 +1,8 @@
 {
   "schema": "workbench/release-v1",
-  "version": "0.1.1-native.20261106.recording",
+  "version": "0.2.0-native.20261214.3",
   "status": "PENDING_ACCEPTANCE",
-  "requirement": "REQ-0001/v32 + REQ-0036/v30",
+  "requirement": "REQ-0001 + REQ-0042..REQ-0047",
   "entry": "http://127.0.0.1:4322/workspace/",
   "native_dsh": {
     "version": "0.2.0-rc.2",
@@ -16,7 +16,10 @@
   ],
   "delivery_scope": {
     "includes": [
-      "Current runtime baseline plus listed P1 changes, with local import closure",
+      "Excel and CSV import with automatic, final-result and per-step expectations, with the matching engineer template",
+      "CodeGate linkage for PRD changes, execution evidence, reports and assistant drafts",
+      "Apple Liquid Glass UI and a split-pane AI case assistant with six-dimensional case design on native DSH",
+      "Single project workspace with synchronized drafts, local document state, more stable reruns, Chinese error details and structured report export",
       "Locked dependency declarations for the four scopes",
       "Windows entry, installation and diagnostic scripts",
       "Fixed runtime guidance and public deployment policy",
@@ -30,7 +33,7 @@
       "Authorized protected DOCX/XLSX reading retains separately verified original and readable snapshots; readability depends on the target computer protection policy and local access rights, with no password recovery or policy bypass",
       "Kimi frontend refresh, private-pipe managed Chromium workbench window, retained assistant drafts and persistent user downloads are included in this Windows engineer trial",
       "Project navigation uses revision-bound aggregate readiness with one request-local task snapshot, cancels superseded reads and reuses environment reads; report lists persist small stat-bound summaries while original reports and detail checks remain authoritative",
-      "Correlated Word/WPS phase diagnostics preserve registration, activation, readonly safety, extraction, timeout and cleanup results without document text or credentials; Windows portable PATH preserves system tools",
+      "The Windows installer includes the current native file picker and embedded Python document readers. The separate legacy Word/WPS COM probe is not a runtime dependency.",
       "Separate per-batch test history, responsive result loading, continuous assertion/action recording highlights, Space playback and 1-second arrow seeking"
     ],
     "excludes": [
@@ -39,6 +42,6 @@
       "QA, requirement history and files outside the runtime allowlist",
       "Dependency directories from source ZIP"
     ],
-    "acceptance": "Limited Windows x64 engineer trial. Final installer bytes, installation entry, bundled dependencies and diagnostics have separate evidence under REQ-0001 v30. Historical official-4322 protected reading/model evidence does not prove current customer DLP or real OS drag acceptance. Clean Windows, recipient-machine protection policy and full product/business acceptance remain NOT_RUN. No new business model calls are part of packaging."
+    "acceptance": "Limited Windows x64 engineer trial. Clean Windows installation, recipient document protection policies and full product acceptance remain unverified."
   }
 }

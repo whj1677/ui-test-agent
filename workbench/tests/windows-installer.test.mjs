@@ -25,6 +25,25 @@ test('silent installer does not launch a second workbench during verification',(
   assert.match(section,/postinstall skipifsilent/);assert.doesNotMatch(section,/RunOnce|runascurrentuser/);
 });
 
+test('payload verification cannot register an uninstall entry, replace shortcuts or overwrite an installation',()=>{
+  assert.match(script,/Uninstallable=not VerifyFilesOnly/);
+  assert.match(script,/CreateUninstallRegKey=not VerifyFilesOnly/);
+  const icons=script.slice(script.indexOf('[Icons]'),script.indexOf('[Run]')).split(/\r?\n/).filter(line=>line.startsWith('Name:'));
+  assert.equal(icons.length,2);
+  for(const icon of icons) assert.match(icon,/Check: not VerifyFilesOnly/);
+  assert.match(script,/\{param:VerifyFilesOnly\|0\}.*= '1'/);
+  assert.match(script,/if VerifyFilesOnly and \(not WizardSilent or .*\{param:DIR\|\}.* or DirExists\(ExpandConstant\('\{app\}'\)\)\)/);
+});
+
+test('the installer version follows the verified program release',async()=>{
+  const builder=await fs.readFile(new URL('../scripts/build-windows-installer.ps1',import.meta.url),'utf8');
+  assert.match(builder,/Join-Path \$ProgramRoot 'workbench\/release\.json'/);
+  assert.match(builder,/\/DAppBuildVersion=\$\(\$release\.version\)/);
+  assert.match(script,/AppVersion=\{#AppBuildVersion\}/);
+  assert.match(script,/VersionInfoProductTextVersion=\{#AppBuildVersion\}/);
+  assert.match(script,/VersionInfoVersion=\{#AppFileVersion\}/);
+});
+
 test('installer build refuses customer data and local configuration before invoking tools', {skip:process.platform!=='win32'}, async t=>{
   const dir=await fs.mkdtemp(path.join(os.tmpdir(),'installer-clean-stage-'));
   t.after(async()=>{assert.equal(path.dirname(dir),path.resolve(os.tmpdir()));assert.ok(path.basename(dir).startsWith('installer-clean-stage-'));await fs.rm(dir,{recursive:true,force:true});});

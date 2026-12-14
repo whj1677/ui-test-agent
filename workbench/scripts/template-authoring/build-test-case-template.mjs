@@ -6,7 +6,9 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const output = path.resolve(here, '../../web-v2/test-case-template.xlsx');
-const bundledModules = path.join(os.homedir(), '.cache/codex-runtimes/codex-primary-runtime/dependencies/node/node_modules');
+const bundledModules = process.env.ARTIFACT_TOOL_DOCS
+  ? path.resolve(process.env.ARTIFACT_TOOL_DOCS, '../../../..')
+  : path.join(os.homedir(), '.cache/codex-runtimes/codex-primary-runtime/dependencies/node/node_modules');
 const supportDir = await fs.mkdtemp(path.join(os.tmpdir(), 'test-case-template-'));
 await fs.symlink(bundledModules, path.join(supportDir, 'node_modules'), 'junction');
 const resolveFromBundle = createRequire(path.join(supportDir, 'entry.cjs'));
@@ -57,8 +59,8 @@ guide.getRange('A1:L1').format.rowHeight = 34;
 guide.getRange('A2:L2').values = [headers];
 formatHeader(guide, 2);
 guide.getRange('A3:L4').values = [
-  ['EXAMPLE-001', '示例列表按名称筛选', '虚构列表', '从已登录首页开始；左侧有“示例管理”菜单，列表已有样例A和样例B', '关键词：样例A', '1. 点击左侧“示例管理”\n2. 点击子菜单“示例列表”\n3. 在“名称”输入框输入“样例A”\n4. 点击“查询”', '1. 展开子菜单，显示“示例列表”\n2. 打开示例列表，显示样例A和样例B\n3. 名称输入框显示样例A\n4. 列表仅显示样例A', '待确认', '中', '正向', '', 'UI'],
-  ['EXAMPLE-002', '示例表单必填校验', '虚构表单', '已打开虚构新增表单', '名称留空', '1. 保持名称为空\n2. 点击保存', '1. 名称仍为空\n2. 提示名称不能为空，记录未保存', '待确认', '中', '反向', '', 'UI'],
+  ['EXAMPLE-001', '示例列表按名称筛选', '虚构列表', '已登录并打开首页。列表中有样例A和样例B。', '筛选名称为样例A', '1. 点击左侧“示例管理”\n2. 点击子菜单“示例列表”\n3. 在“名称”输入框输入“样例A”\n4. 点击“查询”', '1. 展开子菜单，显示“示例列表”\n2. 打开示例列表，显示样例A和样例B\n3. 名称输入框显示样例A\n4. 列表仅显示样例A', '待确认', 'P1', '主流程', '', 'UI'],
+  ['EXAMPLE-002', '示例表单必填校验', '虚构表单', '已打开新增表单。', '名称留空', '1. 将“名称”留空\n2. 点击“保存”', '“名称”输入框下方提示“名称不能为空”', '待确认', 'P1', '异常拒绝', '', 'UI'],
 ];
 guide.getRange('A3:K4').format.rowHeight = 83;
 guide.getRange('A3:L3').format.rowHeight = 118;
@@ -69,17 +71,17 @@ guide.getRange('A6').values = [['填写说明']];
 guide.getRange('A6:K6').format.font = { name: 'Arial', size: 11, bold: true, color: '#244A6C' };
 guide.getRange('A6:K6').format.rowHeight = 27;
 const notes = [
-  '只在“用例填写”工作表填写真用例。本页两条记录均为虚构示例，不参与导入。',
-  '测试步骤与预期结果建议按单元格内换行逐行对应；每个动作有对应预期。',
-  '原用例若以一句话描述复合操作或预期，可以保留完整原句，不凭猜测拆分或补写断言。',
-  '“实际结果”若来自历史人工测试，仅作为原始参考；新执行结果由 Agent 另行记录。',
-  '内容未经人工确认时留空或填“待确认”；不默认“已确认”。无需补录 UI 定位、API 协议或费用等技术信息。',
-  '用例层级必填：浏览器前端填 UI，接口填 BACKEND。两者分别准备运行，不能用“正向/反向”替代层级。',
-  '用例编号、标题、测试步骤、逐步预期必须填写。编号作为文本保持唯一；单元格换行用 Alt+Enter，不合并数据行。',
-  '前置条件写明账号角色、已授权的测试数据与数据恢复要求；涉及计算时提供独立台账、公式、单位和误差范围。',
-  '优先级、测试类型、历史实际结果仅作为源文件参考保留，不决定 Agent 的执行成绩；不要在模板里预填新一轮“通过”。',
-  '多级导航必须写明起始页面及点击顺序，例如：首页 → 左侧“示例管理” → 子菜单“示例列表” → “新增”。不要只写“进入新增页面”。',
-  '一步一个明确动作，使用界面上可见的名称，并写对应可观察预期。相同路径仍须写清，可复制复用；无需填写选择器或代码。',
+  '在“用例填写”页每行填写一条用例，填好用例编号、用例标题和测试步骤。编号用文本格式，保持唯一。请勿合并数据行。',
+  '只核对最终结果时，按 Alt+Enter 在“测试步骤”单元格内换行，在“预期结果”中只写一行。导入时会自动识别，见 EXAMPLE-002。',
+  '如果最终结果本身有多行，导入时选择“只看最终结果”，全部操作完成后再一起核对这些内容。',
+  '需要逐步核对时，在“测试步骤”和“预期结果”中按相同顺序逐行填写，见 EXAMPLE-001。导入时可选择“逐步对应”。',
+  '“预期结果”留空时，用例会标为待澄清。“实际结果”仅保留历史记录，不能代替预期结果。',
+  '内容未经人工确认时，“内容状态”留空或选“待确认”。用例层级按测试对象选择，浏览器前端选 UI，接口选 BACKEND。',
+  '优先级可填 P0、P1 或 P2。测试类型可填主流程、边界值、异常拒绝、状态流转、幂等或权限。',
+  '前置条件写明账号角色、已授权的测试数据和数据恢复要求。涉及计算时提供独立台账、公式、单位和误差范围。',
+  '多级导航要写明起始页面和点击顺序。例如，从首页点击左侧“示例管理”，再点击子菜单“示例列表”。',
+  '使用界面上可见的名称描述操作和可观察的结果，无需填写选择器或代码。原用例中完整的操作或预期语句可直接保留。',
+  '导入时选择“用例填写”工作表，检查预览中的操作顺序和预期结果，再确认导入。本页的两条示例仅供参考。',
 ];
 notes.forEach((note, index) => {
   const row = 7 + index;

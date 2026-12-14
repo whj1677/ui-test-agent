@@ -22,6 +22,7 @@ async function excelFixture() {
   sheet.addRow(['001', '额定参数检查', '设备', '设备已上电\n网络可达', '额定功率=220.5 kW\n电压=3.65 V\n地址=127.0.0.1', '打开参数页\n读取额定值', '页面已打开\n显示原始数值', '已确认']);
   sheet.addRow(['002', '中文多步骤', '交互', '页面已加载', '版本=3.10.2\n用户=测试员', '点击开始\n等待结果', '按钮已响应\n结果为完成', 'CONFIRMED']);
   sheet.addRow(['003', '缺少预期', '交互', '', '', '执行动作', '', '已确认']);
+  sheet.addRow(['004', '只核对最终结果', '订单', '', '', '打开列表\n输入订单号 A-021\n点击查询', '只显示订单 A-021', '已确认']);
   return Buffer.from(await workbook.xlsx.writeBuffer());
 }
 
@@ -54,6 +55,19 @@ function request(project, item, suffix) {
     content_sha256: record.content_sha256, environment_id: 'synthetic-probe-normal-v1',
   };
 }
+
+test('多步操作在建例输入中只核对一次最终预期，保留所有操作和顺序', async t => {
+  const context = await setup();
+  t.after(() => fs.rm(context.localRoot, {recursive:true, force:true}));
+  const item = context.project.cases.find(row => row.external_id === '004');
+  const task = await context.manager.submitProjectCase(request(context.project, item, 'final'));
+  assert.deepEqual(task.input_bundle.snapshot.content.steps, [
+    {order:1, action:'打开列表\n输入订单号 A-021\n点击查询', expected:'只显示订单 A-021'},
+  ]);
+  assert.equal(task.input_bundle.snapshot.content.status, 'CONFIRMED');
+  assert.equal(task.input_bundle.task_markdown.match(/只显示订单 A-021/g)?.length, 1);
+  assert.equal(task.execution_policy.launch_enabled, false);
+});
 
 test('真实 Excel 用例完整冻结为既有 build task，且不启动 Harness 或消耗预算', async () => {
   const context = await setup();

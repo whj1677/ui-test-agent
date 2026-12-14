@@ -40,6 +40,9 @@ export async function verifyDependencyScope(root,{appRoot=applicationRoot,platfo
   for(const [name,item] of Object.entries(lock.packages)) {
     if(!name.startsWith('node_modules/')||item.dev)continue;
     if(!applicable(item.os,platform)||!applicable(item.cpu,arch))continue;
+    // The Windows Sharp binary replaces the FreeBSD/WebContainers WASM branch.
+    if (platform === 'win32' && arch === 'x64' && item.optional && lock.packages['node_modules/@img/sharp-win32-x64']
+        && ['node_modules/@img/sharp-wasm32', 'node_modules/@emnapi/runtime'].includes(name)) continue;
     const omittedName=`${relative}/${name}`;
     if(trial&&omissions.includes(omittedName)) {
       if(item.optional!==true||item.version!==versions[relative]||

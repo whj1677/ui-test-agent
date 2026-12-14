@@ -60,6 +60,11 @@ export async function verifyPortableArchive(archive, { expectedManifestSha256 } 
     bytes += actual.bytes;
   }
   for (const name of REQUIRED) if (!names.has(name)) throw Error('PORTABLE_REQUIRED_FILE_MISSING:' + name);
+  if (names.has('workbench/server/windows/owned-process.mjs')) {
+    for (const name of ['workbench/server/windows/owned-process.exe', 'workbench/server/windows/owned-process.build.json']) {
+      if (!names.has(name)) throw Error('PORTABLE_REQUIRED_FILE_MISSING:' + name);
+    }
+  }
   for (const name of entries.keys()) if (name !== MANIFEST && !names.has(name)) throw Error('PORTABLE_UNLISTED_FILE:' + name);
   return { status: 'PORTABLE_ARCHIVE_BYTES_VERIFIED_NOT_PRODUCT_ACCEPTANCE', files: names.size,
     bytes_uncompressed: bytes, manifest_sha256: manifestBytes.sha256, source_sha256: manifest.source_sha256,
