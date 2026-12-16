@@ -5,7 +5,7 @@ import path from 'node:path';
 import os from 'node:os';
 import {execFile} from 'node:child_process';
 import {createHash} from 'node:crypto';
-import {fileURLToPath} from 'node:url';
+import {fileURLToPath,pathToFileURL} from 'node:url';
 import {promisify} from 'node:util';
 import {upgradeInstallation,rollbackInstallation,resolveInstallation} from '../scripts/incremental-upgrade.mjs';
 const sha=b=>createHash('sha256').update(b).digest('hex');
@@ -419,6 +419,133 @@ test('one workspace-stability-v3 package checks, upgrades, repeats and rolls bac
       await untouched(f);
       assert.deepEqual(await upgradeInstallation(options),{status:'ALREADY_CURRENT',version,files:0});
       assert.deepEqual(await rollbackInstallation({...options,id:uxId}),{status:'ROLLED_BACK',files});
+      await assertRestored(f);
+    });
+  }
+});
+
+const batchRecoveryId='native-batch-recovery-v1';
+const batchPayload=[
+  'workbench/server/native-dsh/batch-scheduler.mjs',
+  'workbench/server/native-dsh/summary.mjs',
+];
+const batchEdits=[
+  'workbench/server/app.mjs',
+  'workbench/server/native-dsh/client.mjs',
+  'workbench/server/native-dsh/completion.mjs',
+  'workbench/server/native-dsh/console.mjs',
+  'workbench/server/native-dsh/executor.mjs',
+  'workbench/server/native-dsh/log-safety.mjs',
+  'workbench/server/native-dsh/manager.mjs',
+  'workbench/server/native-dsh/report-records.mjs',
+  'workbench/server/native-dsh/reporter.mjs',
+  'workbench/server/native-dsh/routes.mjs',
+  'workbench/server/report-snapshots.mjs',
+  'workbench/web-v2/batch-view.js',
+  'workbench/web-v2/error-messages.js',
+  'workbench/web-v2/native-console-view.js',
+  'workbench/web-v2/native-dsh.js',
+  'workbench/web-v2/project-test-progress.js',
+  'workbench/web-v2/test-history.js',
+  'workbench/web-v2/test-progress.css',
+  'workbench/web-v2/test-progress.js',
+  'workbench/web-v2/theme-apple.css',
+];
+
+test('Native DSH batch recovery packages, checks, installs and rolls back exact CRLF baselines',async t=>{
+  const current='0.2.0-native.20261214.3',legacy='0.2.0-native.20261214';
+  const missingEdit='workbench/web-v2/error-messages.js';
+  const runtime=[...batchPayload,...batchEdits];
+  const files=runtime.length+2;
+  const baselines=[];
+  for(const version of [current,legacy]) {
+    const extraFiles=Object.fromEntries(batchEdits.map(name=>[name,Buffer.from(`/* ${version}: ${name} */\r\n/* preimage */\r\n`)]));
+    if(version===legacy) {
+      delete extraFiles[missingEdit];
+      extraFiles['runtime/node/node.exe']=Buffer.from('legacy runtime sentinel');
+    }
+    const f=await fixture(t,{native:true,inno:version===current,version,extraFiles});
+    f.payloads=Object.fromEntries(runtime.filter(name=>!f.originals.has(name)).map(name=>[name,null]));
+    baselines.push(f);
+  }
+
+  const temp=path.dirname(baselines[0].outer),zip=path.join(temp,'batch-recovery.zip');
+  const packager=fileURLToPath(new URL('../scripts/package-batch-recovery-upgrade.py',import.meta.url));
+  const run=promisify(execFile);
+  const bootstrap='升级测试工作台.exe',instructions='升级说明.md';
+  const bootstrapBytes=Buffer.from([0x4d,0x5a,0xff]);
+  await write(temp,'bootstrap.exe',bootstrapBytes);
+  // Run the bundle's CLI without depending on the live workbench port.
+  const closedPort=`data:text/javascript,${encodeURIComponent(`
+    import net from 'node:net';
+    net.connect = () => {
+      const socket = new net.Socket();
+      queueMicrotask(() => socket.emit('error', {code: 'ECONNREFUSED'}));
+      return socket;
+    };
+  `)}`;
+
+  for(const [index,baseVersion] of [current,legacy].entries()) {
+    await t.test(baseVersion,async ()=>{
+      const f=baselines[index],targets=baselines.slice(0,index+1),bundle=path.join(temp,baseVersion);
+      const args=[packager,...targets.flatMap(target=>['--baseline',target.root]),'--output',zip];
+      if(index)args.push('--bootstrap',path.join(temp,'bootstrap.exe'),'--overwrite');
+      const {stdout}=await run('python',args);
+      const packed=JSON.parse(stdout);
+      assert.deepEqual(packed.base_versions,[current,legacy].slice(0,index+1));
+      await run('python',['-m','zipfile','-e',zip,bundle]);
+      const entries=await fs.readdir(bundle,{recursive:true,withFileTypes:true});
+      const names=entries.filter(entry=>entry.isFile()).map(entry=>path.relative(bundle,path.join(entry.parentPath,entry.name)).split(path.sep).join('/'));
+      const expected=['upgrade.json','upgrade.mjs',instructions,...runtime.map(name=>'payload/'+name)];
+      if(index)expected.push(bootstrap);
+      assert.deepEqual(names.sort(),expected.sort());
+      if(index)assert.deepEqual(await fs.readFile(path.join(bundle,bootstrap)),bootstrapBytes);
+      assert.deepEqual(await fs.readFile(path.join(bundle,instructions)),await fs.readFile(new URL('../docs/native-batch-recovery-upgrade.md',import.meta.url)));
+
+      const {payload,edits,...metadata}=JSON.parse(await fs.readFile(path.join(bundle,'upgrade.json'),'utf8'));
+      assert.deepEqual(metadata,{
+        schema:'workbench/incremental-upgrade-v1',id:batchRecoveryId,
+        title:'测试进度展示、大批量恢复与诊断日志增量更新',requirement:'REQ-0048',environment_included:false,
+        node_sha256:targets.map(target=>sha(target.originals.get('runtime/node/node.exe'))),
+      });
+      assert.deepEqual(payload.map(row=>row.path),batchPayload);
+      assert.deepEqual(edits.map(row=>row.path),batchEdits);
+      for(const {path:name,variants} of edits) {
+        assert.deepEqual(variants.map(row=>row.before_sha256),targets.map(target=>{
+          const before=target.originals.get(name);
+          return before?sha(before):null;
+        }));
+      }
+
+      const script=path.join(bundle,'upgrade.mjs');
+      const updater=await import(pathToFileURL(script).href);
+      const options={...f.options,bundle},version=baseVersion+'+batch-fix.1';
+      if(!index) {
+        await fs.unlink(path.join(f.root,nativeBin));
+        await assert.rejects(updater.upgradeInstallation({...options,checkOnly:true}),{message:'UPGRADE_NATIVE_DSH_MISSING'});
+        await write(f.root,nativeBin,f.originals.get(nativeBin));
+      }
+      const check=await run(process.execPath,['--import',closedPort,script,'--target',f.outer,'--bundle',bundle,'--check-only']);
+      assert.deepEqual(JSON.parse(check.stdout),{status:'READY_TO_UPGRADE',base_version:baseVersion,version,files});
+      await assertRestored(f);
+      await assert.rejects(fs.lstat(path.join(f.root,updates)),{code:'ENOENT'});
+
+      const result=await updater.upgradeInstallation(options);
+      assert.deepEqual([result.status,result.version,result.files],['UPGRADED',version,files]);
+      const manifest=await verifyManifest(f);
+      assert.equal(manifest.release.version,version);
+      assert.deepEqual(manifest.release.incremental_update,{id:batchRecoveryId,base_version:baseVersion,requirement:'REQ-0048'});
+      assert.deepEqual(manifest.updates.at(-1),{id:batchRecoveryId,base_version:baseVersion,files:[...runtime,'workbench/release.json'].map(name=>({
+        path:name,sha256:manifest.files.find(row=>row.path===name).sha256,
+      }))});
+      for(const name of runtime) {
+        const originalSource=await fs.readFile(new URL('../../'+name,import.meta.url));
+        assert.deepEqual(await fs.readFile(path.join(bundle,'payload',name)),originalSource,name);
+        assert.deepEqual(await fs.readFile(path.join(f.root,name)),originalSource,name);
+      }
+      await untouched(f);
+      assert.deepEqual(await updater.upgradeInstallation(options),{status:'ALREADY_CURRENT',version,files:0});
+      assert.deepEqual(await updater.rollbackInstallation({...options,id:batchRecoveryId}),{status:'ROLLED_BACK',files});
       await assertRestored(f);
     });
   }

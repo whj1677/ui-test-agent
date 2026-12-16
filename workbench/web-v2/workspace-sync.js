@@ -382,11 +382,14 @@ export function mountWorkspacePanel(sync, root, { onWorkspace, onReset, onRetry,
     }
     paint();
   });
+  let refreshing = false;
   const focus = async () => {
+    if (refreshing || !alive) return;
+    refreshing = true;
     serverBlock = null;
     try { await sync.refresh(); if (alive) await onFocus?.(); }
     catch (err) { fail(err); }
-    finally { schedule(); }
+    finally { refreshing = false; schedule(); }
   };
   const visible = () => { if (globalThis.document?.visibilityState === 'visible') focus(); };
   globalThis.addEventListener?.('focus', focus);

@@ -9,6 +9,7 @@ const hash = value => createHash('sha256').update(JSON.stringify(value)).digest(
 const sameSha = (a, b) => typeof a === 'string' && typeof b === 'string' && /^[a-f0-9]{64}$/i.test(a) && a.toLowerCase() === b.toLowerCase();
 const blockerCodes = new Set(['MISSING_AUTHORIZED_TEST_DATA', 'TEST_DATA_UNVERIFIED', 'TARGET_UNAVAILABLE', 'LOGIN_REQUIRED', 'OTHER_PRECONDITION']);
 export const REGISTER_EXISTING_DRAFT = 'REGISTER_EXISTING_DRAFT';
+export const EXECUTE_RESPONSE_TIMEOUT_MS = 750_000; // 540s runner + 150s replay + 60s persistence
 
 export async function prepareExistingDraftWorkspace(source, workspace, item) {
   if (inside(path.resolve(source), path.resolve(workspace)) || inside(path.resolve(workspace), path.resolve(source))) throw Error('NATIVE_DRAFT_DIRECTORY_UNSAFE');
@@ -86,25 +87,28 @@ export function registerNativeDraft(manager, projectId, taskId, input, authoriza
   return active.draftPromise.finally(() => { active.draftPromise = null; });
 }
 
-// Registration never changes run verdicts. Only a confirmed registration affects
-// the otherwise empty task outcome; transport/model errors retain precedence.
 export const nativeTimeoutMessages = {
   NATIVE_DSH_NO_PROGRESS_TIMEOUT: '原生 DSH 长时间没有执行进展，已停止本次任务。',
+  NATIVE_DSH_APPROVAL_TIMEOUT: '原生 DSH 等待审批超时，已停止当前回合。',
   NATIVE_DSH_TASK_DEADLINE_EXCEEDED: '整个任务已达到总时限，已停止并保留已有结果。',
 };
 
 export function nativeTaskOutcome(task, result, active) {
   if (active.unconfirmed) return 'STOP_UNCONFIRMED';
   if (active.controller.signal.aborted) return active.controller.signal.reason === 'timeout' ? 'TIMED_OUT' : 'CANCELLED';
+  if (result.error === 'LOW_DISK') return task.runs.length ? 'PARTIAL' : 'BLOCKED';
+  const latest = new Map((task.drafts || []).map(draft => [draft.case_id, draft]));
+  const blocked = task.items.filter(item => latest.get(item.case_id)?.draft_status === 'BLOCKED_PRECONDITION').length;
+  if (result.error === 'NATIVE_DSH_SYSTEM_CIRCUIT_OPEN') return task.runs.length || blocked ? 'PARTIAL' : 'FAILED';
   if (Object.hasOwn(nativeTimeoutMessages,result.error)) return 'TIMED_OUT';
   if (result.error) return 'FAILED';
-  if (task.items.every(item => item.status === 'PASSED')) return task.items.some(item =>
-    task.runs.filter(run => run.case_id === item.case_id && run.counts_for_case).at(-1)?.evidence_status === 'INCOMPLETE') ? 'PARTIAL' : 'COMPLETED';
-  if (task.runs.length) return 'PARTIAL';
-  const latest = new Map((task.drafts || []).map(draft => [draft.case_id, draft]));
-  if (task.items.length && task.items.every(item => latest.get(item.case_id)?.draft_status === 'BLOCKED_PRECONDITION')) return 'BLOCKED';
-  if (task.kind === REGISTER_EXISTING_DRAFT && task.items.length && task.items.every(item => latest.has(item.case_id))) return 'COMPLETED';
-  return latest.size ? 'PARTIAL' : 'FAILED';
+  if (task.runs.length) {
+    const evidence = new Map(task.runs.filter(run => run.counts_for_case).map(run => [run.case_id, run.evidence_status]));
+    return task.items.every(item => item.status === 'PASSED' && evidence.get(item.case_id) !== 'INCOMPLETE') ? 'COMPLETED' : 'PARTIAL';
+  }
+  if (blocked && blocked === task.items.length) return 'BLOCKED';
+  if (task.kind === REGISTER_EXISTING_DRAFT && latest.size && task.items.every(item => latest.has(item.case_id))) return 'COMPLETED';
+  return blocked ? 'PARTIAL' : 'FAILED';
 }
 
 export function nativeTaskHelper(endpoint, token, { registrationOnly = false, manualTimeouts = {} } = {}) {
@@ -124,18 +128,22 @@ if(finish){
  const code=option('--blocked-code');
  body={...body,case_id:item.case_id,case_version:item.case_version,content_sha256:item.content_sha256,draft_status:code?'BLOCKED_PRECONDITION':'UNEXECUTED',...(code?{blocker:{code,summary:option('--reason')}}:{})};
 }else body.purpose=args[2]==='--diagnostic'?'diagnostic':args[2]||'case';
-const url=${JSON.stringify(endpoint)}+(finish?'/finish':register?'/drafts':'/execute'),options={method:'POST',headers:{'Content-Type':'application/json','Authorization':${JSON.stringify('Bearer ' + token)}},body:JSON.stringify(body)};
-const manualTimeout=${JSON.stringify(manualTimeouts)}[body.case_id];
-// A human gate can outlast fetch's default five-minute header wait. Keep one request, never retry an operation.
-const response=manualTimeout&&!register&&!finish?await new Promise(async(resolve,reject)=>{
-  try{
-    const {request}=await import('node:http');
-    const req=request(url,options,res=>{let text='';res.setEncoding('utf8');res.on('data',chunk=>{text+=chunk;});res.on('error',reject);res.on('end',()=>resolve({ok:res.statusCode>=200&&res.statusCode<300,json:async()=>JSON.parse(text)}));});
-    const timer=setTimeout(()=>req.destroy(Error('MANUAL_EXECUTION_RESPONSE_TIMEOUT')),manualTimeout);
-    req.on('close',()=>clearTimeout(timer));req.on('error',reject);req.end(options.body);
-  }catch(error){reject(error);}
-}):await fetch(url,options);
-const result=await response.json();console.log(JSON.stringify(result,null,2));
-process.exit(response.ok&&(finish?result.operation==='BATCH_FINISHED':register?result.operation==='REGISTER_DRAFT'&&result.execution_status==='NOT_RUN':result.status==='PASSED')?0:1);
+const url=${JSON.stringify(endpoint)}+(finish?'/finish':register?'/drafts':'/execute');
+const headers={'Content-Type':'application/json','Authorization':${JSON.stringify('Bearer ' + token)}};
+const timeout=register||finish?30_000:(${JSON.stringify(manualTimeouts)}[body.case_id]??${EXECUTE_RESPONSE_TIMEOUT_MS});
+// A long execution can outlast the default HTTP header wait. Never retry a mutation.
+const {request}=await import('node:http');
+const response=await new Promise((resolve,reject)=>{
+  const req=request(url,{method:'POST',headers},resolve);
+  const timer=setTimeout(()=>req.destroy(Error('MANUAL_EXECUTION_RESPONSE_TIMEOUT')),timeout);
+  req.on('close',()=>clearTimeout(timer));
+  req.on('error',reject);
+  req.end(JSON.stringify(body));
+});
+let text='';
+for await(const chunk of response.setEncoding('utf8'))text+=chunk;
+const result=JSON.parse(text);console.log(JSON.stringify(result,null,2));
+const ok=response.statusCode>=200&&response.statusCode<300;
+process.exit(ok&&(finish?result.operation==='BATCH_FINISHED':register?result.operation==='REGISTER_DRAFT'&&result.execution_status==='NOT_RUN':result.status==='PASSED')?0:1);
 `;
 }

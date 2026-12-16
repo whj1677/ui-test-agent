@@ -2,17 +2,18 @@ import { describeError, errorCode } from './error-messages.js';
 import {manualStepSummary,manualRecordsHtml} from './manual-check-ui.js';
 import { esc } from './workflow.js';
 import { api } from './api.js';
+import { stripLeadingStepNumber } from './case-content-view.js';
 import { nativeDshDiagnosticsHtml } from './native-dsh.js';
 import { executionSteps, stepResultLabel, stepOutcomeNotice, executionMediaFiles, executionMediaUrl, windowRecordingNoticeHtml, enhanceMedia } from './execution-media.js';
 
 const date = value => value ? new Date(value).toLocaleString('zh-CN', { hour12: false }) : '时间未记录';
-const result = value => ({ INCOMPLETE:'未完成 · 人工未确认', PASSED: '运行通过', COMPLETED: '已完成', FAILED: '失败', TIMEDOUT: '超时', TIMED_OUT: '超时', RUNNING: '运行中', NOT_RUN: '未执行', CANCELLED: '已取消', INTERRUPTED: '已中断', PARTIAL:'部分完成', BLOCKED:'已阻塞', STOPPING:'正在停止', STOP_UNCONFIRMED:'停止未确认' }[value] || value || '结果未知');
-const failedStatus = status => ['FAILED','TIMEDOUT','TIMED_OUT'].includes(status);
+const result = value => ({ INCOMPLETE:'未完成 · 人工未确认', PASSED: '运行通过', COMPLETED: '已完成', FAILED: '失败', ERROR: '执行异常', TIMEDOUT: '超时', TIMED_OUT: '超时', RUNNING: '运行中', NOT_RUN: '未执行', CANCELLED: '已取消', INTERRUPTED: '已中断', PARTIAL:'部分完成', BLOCKED:'已阻塞', STOPPING:'正在停止', STOP_UNCONFIRMED:'停止未确认' }[value] || value || '结果未知');
+const failedStatus = status => ['FAILED','TIMEDOUT','TIMED_OUT','ERROR'].includes(status);
 const terminalTask = status => ['COMPLETED','PARTIAL','FAILED','CANCELLED','INTERRUPTED','TIMED_OUT','TIMEDOUT','BLOCKED'].includes(status);
 const sha = value => String(value || '').toLowerCase();
 const identity = row => `${row.case_id}:${row.case_version}:${sha(row.content_sha256)}`;
 const formal = row => row.purpose === 'case' && row.counts_for_case === true && ['CURRENT', 'HISTORICAL'].includes(row.binding_status);
-const latestFirst = (a, b) => String(b.finished_at || b.started_at || b.created_at || '').localeCompare(String(a.finished_at || a.started_at || a.created_at || '')) || String(b.run_id).localeCompare(String(a.run_id));
+const latestFirst = (a, b) => String(b.finished_at || b.started_at || b.created_at || '').localeCompare(String(a.finished_at || a.started_at || a.created_at || ''));
 const caseHref = (project, row, tab = 'results') => `#/projects/${encodeURIComponent(project.project_id)}/cases/${encodeURIComponent(row.case_id)}?version=${encodeURIComponent(row.case_version)}&tab=${tab}${tab === 'results' ? `&native_run=${encodeURIComponent(row.run_id || row.latest_run_id || '')}` : ''}`;
 const executionName = row => row.kind === 'REGISTER_EXISTING_DRAFT' ? (row.status === 'COMPLETED' ? '登记完成 · 未运行' : '仅登记现有稿件') : row.execution_kind === 'FROZEN_SCRIPT_RERUN' || row.kind === 'FROZEN_SCRIPT_RERUN' ? '原脚本复跑' : '原生 DSH 自测';
 const evidenceLabel = row => {
@@ -22,8 +23,9 @@ const evidenceLabel = row => {
 
 export async function loadNativeConsole(project, api, options = {}) {
   try {
-    const {caseId, caseVersion, ...requestOptions} = options;
+    const {caseId, caseVersion, taskId, ...requestOptions} = options;
     const query = new URLSearchParams({view:'summary'});
+    if(taskId)query.set('task_id',taskId);
     if(caseId)query.set('case_id',caseId);
     if(caseVersion != null)query.set('case_version',String(caseVersion));
     const data = await api(`/api/case-library/projects/${encodeURIComponent(project.project_id)}/native-dsh/console?${query}`, requestOptions);
@@ -264,7 +266,7 @@ function showFailureOverview(host, run, failures, openRecord) {
     if(!groups.has(record.step))groups.set(record.step,[]);
     groups.get(record.step).push(i);
   });
-  const list=[...groups].map(([step,indices])=>`<li><strong>第 ${esc(step.order)} 步</strong> ${esc(step.action)}
+  const list=[...groups].map(([step,indices])=>`<li><strong>第 ${esc(step.order)} 步</strong> <span class="preserve-text">${esc(stripLeadingStepNumber(step.action, step.order))}</span>
     <ul>${indices.map(i=>{const r=failures[i];return `<li><button type="button" data-open-failure="${esc(i)}"><span>${r.check?'断言 '+esc(r.index+1):'步骤失败'}</span> ${esc(failureCopy(r.check).title)} <b aria-hidden="true">›</b></button></li>`;}).join('')}</ul></li>`).join('');
   overview.className='case-failure-overview';
   overview.innerHTML=`<header><b>本次未通过</b><span>${esc(groups.size)} 个步骤出现失败 · ${esc(date(run.started_at))}</span></header>
@@ -286,8 +288,8 @@ function showFailureOverview(host, run, failures, openRecord) {
     const record=failures[index], copy=failureCopy(record.check);
     position.textContent=`第 ${index+1} 处 / 共 ${failures.length} 处 · 第 ${record.step.order} 步${record.check?' · 第 '+(record.index+1)+' 条断言':''}`;
     title.textContent=copy.title;
-    step.textContent=record.step.action || '步骤结果';
-    expected.textContent=record.step.expected || '未记录';
+    step.textContent=stripLeadingStepNumber(record.step.action, record.step.order) || '步骤结果';
+    expected.textContent=stripLeadingStepNumber(record.step.expected, record.step.order) || '未记录';
     overview.querySelector('[data-failure-script]').textContent=record.check?scriptExpectation(record.check):'本步没有已记录的失败断言';
     actualLabel.textContent=!record.check?'记录说明':record.check.value_source==='PLAYWRIGHT_LOCATOR_OBSERVATION'?'断言后实测':'脚本读到';
     actual.textContent=copy.actual;
@@ -425,7 +427,7 @@ function bindAssertionReview(host, run, player) {
     const check=r.check, dataOnly=['PLAYWRIGHT_MATCHER_ARGUMENTS','PLAYWRIGHT_SOFT_MATCHER_ARGUMENTS'].includes(check?.value_source);
     caption.classList.toggle('at-bottom',Boolean(frame && rect && rect.y<rect.viewport_height/2));
     const where=frame?'断言结束后的实拍位置':dataOnly?'数据断言 · 未记录控件坐标':'本步结果画面 · 未记录该断言的位置';
-    caption.innerHTML=`<strong>第 ${esc(r.step.order)} 步${check?' · 第 '+(r.index+1)+' 条断言失败':' · 步骤失败'}</strong><small>${esc(where)}</small><b>${esc(r.step.action || '步骤检查')}</b><span>${esc(check?'预期：'+scriptExpectation(check)+'　实际：'+failureCopy(check).actual:'本步未记录具体失败断言')}</span>`;
+    caption.innerHTML=`<strong>第 ${esc(r.step.order)} 步${check?' · 第 '+(r.index+1)+' 条断言失败':' · 步骤失败'}</strong><small>${esc(where)}</small><b>${esc(stripLeadingStepNumber(r.step.action, r.step.order) || '步骤检查')}</b><span>${esc(check?'预期：'+scriptExpectation(check)+'　实际：'+failureCopy(check).actual:'本步未记录具体失败断言')}</span>`;
   };
   const prev=panel.querySelector('[data-prev-failure]'), next=panel.querySelector('[data-next-failure]');
   const show=record=>{
@@ -434,7 +436,7 @@ function bindAssertionReview(host, run, player) {
     select.value=String(records.indexOf(record));
     detail.dataset.stepId=record.step.step_id;
     detail.classList.toggle('failed',record.failed);
-    detail.innerHTML=`<p class="replay-step-title">第 ${esc(record.step.order)} 步 · ${esc(record.step.action || '步骤结果')}</p>${record.failed && record.check?`<strong class="replay-finding">${esc(failureCopy(record.check).title)}</strong>`:''}${record.html}`;
+    detail.innerHTML=`<p class="replay-step-title">第 ${esc(record.step.order)} 步 · ${esc(stripLeadingStepNumber(record.step.action, record.step.order) || '步骤结果')}</p>${record.failed && record.check?`<strong class="replay-finding">${esc(failureCopy(record.check).title)}</strong>`:''}${record.html}`;
     note.textContent=record.step.action;
     // Resolve labels against the same verified script as the step cards.
     void resolveFailureTargets(detail,run);
@@ -634,13 +636,13 @@ export function nativeEvidenceHtml(project, row) {
   const hasFailures=steps.some(step=>step.execution_status==='FAILED');
   const cards = steps.map(step=>{
     const collapse=hasFailures && ['PASSED','NOT_EXECUTED'].includes(step.execution_status);
-    return `<li class="execution-step" data-step-id="${esc(step.step_id)}"><button type="button" class="execution-step-select" data-step-seek="${esc(step.step_id)}" disabled>${esc(step.order)}. ${esc(step.action)}</button><span class="badge ${step.execution_status==='PASSED'&&step.actual_recorded!==false?'success':step.execution_status==='FAILED'?'danger':'warning'}">${esc(step.execution_status==='PASSED'&&step.actual_recorded===false?'步骤执行通过 · 实际值未采集':stepResultLabel(step,run)||'步骤结论未核验')}</span>${failureCheckHtml(step,run)}${collapse?'<details><summary>查看本步预期与观测</summary>':''}<dl class="native-original-expected"><dt>原用例预期</dt><dd>${esc(step.expected||'原步骤预期未取得')}</dd></dl>${step.execution_status==='FAILED' ? `<details class="native-other-observations"><summary>查看本步其他观测和采集情况</summary>${nativeStepActualHtml(step)}</details>` : nativeStepActualHtml(step)}${nativeAssertionDetails(step,run)}${collapse?'</details>':''}</li>`;
+    return `<li class="execution-step" data-step-id="${esc(step.step_id)}"><button type="button" class="execution-step-select" data-step-seek="${esc(step.step_id)}" disabled>${esc(step.order)}. ${esc(stripLeadingStepNumber(step.action, step.order))}</button><span class="badge ${step.execution_status==='PASSED'&&step.actual_recorded!==false?'success':step.execution_status==='FAILED'?'danger':'warning'}">${esc(step.execution_status==='PASSED'&&step.actual_recorded===false?'步骤执行通过 · 实际值未采集':stepResultLabel(step,run)||'步骤结论未核验')}</span>${failureCheckHtml(step,run)}${collapse?'<details><summary>查看本步预期与观测</summary>':''}<dl class="native-original-expected"><dt>原用例预期</dt><dd>${esc(stripLeadingStepNumber(step.expected, step.order)||'原步骤预期未取得')}</dd></dl>${step.execution_status==='FAILED' ? `<details class="native-other-observations"><summary>查看本步其他观测和采集情况</summary>${nativeStepActualHtml(step)}</details>` : nativeStepActualHtml(step)}${nativeAssertionDetails(step,run)}${collapse?'</details>':''}</li>`;
   }).join('');
   const mediaData = {...run,artifacts:undefined,error:undefined,source:row.source?.available===true ? {available:true,script_url:row.source.script_url} : undefined};
   if(files.continuous)return `<section class="native-run-evidence continuous-evidence" data-native-media="${esc(JSON.stringify(mediaData))}">
     <section class="continuous-step-results" aria-label="本次步骤结果">
       <header><h4>本次步骤结果</h4><p>共 ${steps.length} 步 · <span class="step-count-pass">通过 ${steps.filter(step=>step.execution_status==='PASSED').length}</span> · <span class="step-count-fail">失败 ${steps.filter(step=>step.execution_status==='FAILED').length}</span> · 未执行 ${steps.filter(step=>step.execution_status==='NOT_EXECUTED').length}${steps.some(step=>!['PASSED','FAILED','NOT_EXECUTED'].includes(step.execution_status))?` · 未核验 ${steps.filter(step=>!['PASSED','FAILED','NOT_EXECUTED'].includes(step.execution_status)).length}`:''}</p></header>
-      <div class="continuous-step-table"><table><thead><tr><th scope="col">步骤</th><th scope="col">动作</th><th scope="col">对应预期</th><th scope="col">本次结果</th></tr></thead><tbody>${steps.map(step=>`<tr class="${step.execution_status==='FAILED'?'step-failed':''}"><th scope="row">${esc(step.order)}</th><td>${esc(step.action||'原步骤动作未取得')}</td><td>${esc(step.expected||'原步骤预期未取得')}</td><td><span class="badge ${step.execution_status==='PASSED'?'success':step.execution_status==='FAILED'?'danger':'warning'}">${esc(stepResultLabel(step,run)||'步骤结论未核验')}</span>${manualStepSummary(step,run)}</td></tr>`).join('')||'<tr><td colspan="4">此记录未取得可核对的原步骤与步骤采集。</td></tr>'}</tbody></table></div>
+      <div class="continuous-step-table"><table><thead><tr><th scope="col">步骤</th><th scope="col">动作</th><th scope="col">对应预期</th><th scope="col">本次结果</th></tr></thead><tbody>${steps.map(step=>`<tr class="${step.execution_status==='FAILED'?'step-failed':''}"><th scope="row">${esc(step.order)}</th><td>${esc(stripLeadingStepNumber(step.action, step.order)||'原步骤动作未取得')}</td><td>${esc(stripLeadingStepNumber(step.expected, step.order)||'原步骤预期未取得')}</td><td><span class="badge ${step.execution_status==='PASSED'?'success':step.execution_status==='FAILED'?'danger':'warning'}">${esc(stepResultLabel(step,run)||'步骤结论未核验')}</span>${manualStepSummary(step,run)}</td></tr>`).join('')||'<tr><td colspan="4">此记录未取得可核对的原步骤与步骤采集。</td></tr>'}</tbody></table></div>
     </section>
     <div class="continuous-player" role="region" aria-label="测试录像">
       <header><strong>完整测试过程</strong><span class="continuous-legend"><i class="operation"></i>操作 <i class="passed"></i>断言通过 <i class="failed"></i>断言失败</span></header>
@@ -648,7 +650,7 @@ export function nativeEvidenceHtml(project, row) {
       <div class="continuous-controls"><button type="button" class="button primary" data-continuous-play>播放完整过程</button><input type="range" min="0" value="0" step="0.1" aria-label="录像播放进度" data-continuous-seek><span data-continuous-time>0:00 / —</span><button type="button" class="button" data-continuous-fullscreen>全屏观看</button></div>
       <p data-continuous-notice role="status"></p>
     </div>
-    <details class="continuous-details"><summary>查看完整结果与原始证据</summary>${outcome?`<p class="notice danger">${esc(outcome)}</p>`:''}<ol>${steps.map(step=>`<li><h4>${esc(step.order)}. ${esc(step.action)} · ${esc(stepResultLabel(step,run)||'未记录')}</h4><p>预期：${esc(step.expected)}</p>${nativeStepActualHtml(step)}</li>`).join('')}</ol>${nativeEvidenceIssuesHtml(row)}<ul>${(row.artifacts||[]).map(file=>`<li>${artifactLink(project,file)}</li>`).join('')}</ul></details>
+    <details class="continuous-details"><summary>查看完整结果与原始证据</summary>${outcome?`<p class="notice danger">${esc(outcome)}</p>`:''}<ol>${steps.map(step=>`<li><h4 class="preserve-text">${esc(stripLeadingStepNumber(step.action, step.order))} · ${esc(stepResultLabel(step,run)||'未记录')}</h4><p class="preserve-text">预期：${esc(stripLeadingStepNumber(step.expected, step.order))}</p>${nativeStepActualHtml(step)}</li>`).join('')}</ol>${nativeEvidenceIssuesHtml(row)}<ul>${(row.artifacts||[]).map(file=>`<li>${artifactLink(project,file)}</li>`).join('')}</ul></details>
   </section>`;
   return `<section class="native-run-evidence execution-detail" data-native-media="${esc(JSON.stringify(mediaData))}"><h4>步骤结果与同步录像</h4>${hasFailures?`<details class="replay-evidence-notes"><summary>证据采集说明 · ${esc(evidenceLabel(run))}</summary>`:''}<p class="notice ${run.evidence_status==='COMPLETE'&&!nativeAssertionCoverage(run).missing?'':'warning'}">证据状态：${esc(evidenceLabel(run))}；${nativeAssertionCoverage(run).actual}/${nativeAssertionCoverage(run).total} 条断言有可信实际值。执行结果与证据完整性分别核对。</p>${nativeEvidenceIssuesHtml(row)}${windowRecordingNoticeHtml(run)}${outcome?`<p class="notice danger">${esc(outcome)}</p>`:''}${hasFailures?'</details>':''}<div class="execution-evidence-layout"><div class="execution-media" role="region" tabindex="0" aria-label="录像与截图"><h4>本次运行媒体</h4>${replay?`<video data-testid="execution-video" controls preload="metadata" src="${esc(executionMediaUrl(run,replay.file_id))}"></video>`:''}${!files.window&&!files.original&&!replay?'<p class="notice warning">此运行没有可用录像；不会补造历史录像或步骤时间。</p>':''}${trace?`<a href="${esc(executionMediaUrl(run,trace.file_id))}" target="_blank" rel="noreferrer">下载本次 Trace</a>`:'<p>Trace 未采集</p>'}</div><div class="execution-steps" role="region" tabindex="0" aria-label="步骤与失败对照"><h4>原用例步骤与本次实际</h4><p id="execution-playing-step">播放位置：尚未播放</p><ol>${cards||'<li>此记录未取得可核对的原步骤与步骤采集。</li>'}</ol></div></div>${run.unbound_observations?.length?`<details><summary>未绑定原步骤的观测（${run.unbound_observations.length}，不计步骤通过）</summary><pre>${esc(JSON.stringify(run.unbound_observations,null,2))}</pre></details>`:''}<details class="native-evidence"><summary>原始证据文件（${(row.artifacts||[]).length}）</summary>${row.evidence_errors?.length ? `<pre>${esc(JSON.stringify(row.evidence_errors, null, 2))}</pre>` : ''}<ul>${(row.artifacts||[]).map(file=>`<li>${artifactLink(project,file)}</li>`).join('')}</ul></details></section>`;
 }

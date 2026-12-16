@@ -159,7 +159,7 @@ export async function renderBatchPage({project,query,showPage,api,mutate,jsonOpt
         return {...nativeSnapshot,project_id:project.project_id,tasks};
       }
     }
-    nativeSnapshot=await loadNativeConsole(project,api,{signal});
+    nativeSnapshot=await loadNativeConsole(project,api,{signal,taskId:nativeTaskId});
     return nativeSnapshot;
   }
   const poller=createRecordPoller(async pageSignal=>{

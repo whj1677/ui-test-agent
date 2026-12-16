@@ -15,7 +15,9 @@ export function historyDuration(start, end, running=false, now=Date.now()) {
   return minutes<60 ? `${minutes} 分 ${rest} 秒` : `${Math.floor(minutes/60)} 小时 ${minutes%60} 分`;
 }
 const kindLabel = task => task.kind==='FROZEN_SCRIPT_RERUN'?'已有脚本复跑':task.kind==='REGISTER_EXISTING_DRAFT'?'登记脚本（未运行）':'生成脚本并测试';
-const stateLabel = state => ({COMPLETED:'已结束',PARTIAL:'已结束',FAILED:'执行失败',CANCELLED:'已取消',INTERRUPTED:'已中断',BLOCKED:'已阻塞',TIMED_OUT:'已超时',TIMEDOUT:'已超时',STOPPING:'正在停止',STOP_UNCONFIRMED:'停止待确认'}[state] || (pending.has(state)?'进行中':'状态待核对'));
+const stateLabel = state => ({COMPLETED:'已结束',PARTIAL:'部分完成',FAILED:'执行失败',CANCELLED:'已取消',INTERRUPTED:'已中断',BLOCKED:'已阻塞',TIMED_OUT:'已超时',TIMEDOUT:'已超时',STOPPING:'正在停止',STOP_UNCONFIRMED:'停止待确认'}[state] || (pending.has(state)?'进行中':'状态待核对'));
+const runTime = row => time(row.finished_at || row.started_at || row.created_at) || 0;
+const startedBusiness = row => row.error!=='NATIVE_CASE_NOT_EXECUTED' && row.business_execution_started!==false && row.evidence_preflight?.business_execution_started!==false;
 const outcomeLabel = outcome => ({passed:'通过',failed:'失败',notRun:'未执行',running:'进行中',unverified:'待核验'}[outcome]);
 const tone = outcome => ({passed:'success',failed:'danger',running:'warning',unverified:'warning'}[outcome] || 'neutral');
 const base = project => `#/projects/${encodeURIComponent(project.project_id)}`;
@@ -29,19 +31,20 @@ export function nativeHistoryEntries(project, data) {
     const own=(data.records||[]).filter(row=>row.project_id===project.project_id && row.task_id===task.task_id);
     const cases=(task.items||[]).map(item=>{
       const matching=own.filter(row=>row.case_id===item.case_id && Number(row.case_version)===Number(item.case_version) && sha(row.content_sha256)===sha(item.content_sha256));
-      const formal=matching.filter(row=>row.purpose==='case' && row.counts_for_case===true && ['CURRENT','HISTORICAL'].includes(row.binding_status))
-        .sort((a,b)=>String(b.started_at||b.created_at||'').localeCompare(String(a.started_at||a.created_at||'')));
-      const run=formal.find(row=>row.run_id===item.run_id)||formal[0];
-      const recorded=matching.find(row=>row.run_id===item.run_id);
+      // The console sends newest first, including attempts with identical timestamps.
+      const attempts=matching.filter(row=>row.purpose!=='diagnostic').sort((a,b)=>runTime(b)-runTime(a));
+      const latest=attempts[0];
+      const run=latest?.purpose==='case' && latest.counts_for_case===true &&
+        ['CURRENT','HISTORICAL'].includes(latest.binding_status) && startedBusiness(latest) ? latest : null;
       const version=project.cases?.find(c=>c.case_id===item.case_id)?.versions?.find(v=>Number(v.version)===Number(item.case_version));
-      const status=active && task.counts ? item.status : run?.status;
+      const status=active && task.counts && !latest ? item.status : run?.status;
       let outcome='notRun';
       if (status==='PASSED') outcome='passed';
       else if (failures.has(status)) outcome='failed';
-      else if (status==='RUNNING' || !run && active && item.status==='RUNNING') outcome='running';
-      else if (run || recorded) outcome='unverified';
+      else if (status==='RUNNING' || !latest && active && item.status==='RUNNING') outcome='running';
+      else if (attempts.some(startedBusiness)) outcome='unverified';
       return {...item,run,outcome,title:run?.title||version?.content?.title||item.external_id,
-        attempts:formal.length,elapsed:run?historyDuration(run.started_at,run.finished_at,run.status==='RUNNING'):'—',
+        attempts:attempts.length,elapsed:run?historyDuration(run.started_at,run.finished_at,run.status==='RUNNING'):'—',
         note:run?.failure_category==='MISSING_TEST_DATA'?'缺少必需测试数据':outcome==='unverified'?'运行记录尚未核验':outcome==='notRun'?(active?'等待执行':item.status==='BLOCKED'?'前置条件未满足':'本次没有正式执行结果'):'',
         href:run?`${base(project)}/cases/${encodeURIComponent(item.case_id)}?version=${encodeURIComponent(item.case_version)}&tab=results&native_run=${encodeURIComponent(run.run_id)}`:null};
     });
@@ -49,7 +52,8 @@ export function nativeHistoryEntries(project, data) {
     cases.forEach(row=>counts[row.outcome]++);
     return {type:'native',id:task.task_id,created_at:task.created_at,finished_at:task.finished_at,active,status:task.status,
       label:stateLabel(task.status),kind:kindLabel(task),total:cases.length,cases,...counts,
-      elapsed:historyDuration(task.created_at,task.finished_at,active),diagnostics:own.filter(row=>row.purpose!=='case').length};
+      resumable:task.resumable,remaining_case_ids:task.remaining_case_ids,
+      elapsed:historyDuration(task.created_at,task.finished_at,active),diagnostics:own.filter(row=>row.purpose==='diagnostic').length};
   });
 }
 
@@ -74,7 +78,9 @@ export function historyListHtml(project, entries, {search='',status='all',page=1
 
 export function nativeHistoryDetailHtml(project,entry,{filter='all'}={}) {
   const rows=entry.cases.filter(row=>filter==='all'||row.outcome===filter);
-  return `<div class="test-history"><a class="history-back" data-nav href="${base(project)}/batches">返回全部测试记录</a><header class="page-heading"><div><h1>本次测试</h1><p>${esc(historyDate(entry.created_at))} · ${esc(entry.kind)}</p></div><a class="button" data-nav href="${base(project)}/reports?native_task=${encodeURIComponent(entry.id)}">生成本次报告</a></header>
+  const resume=entry.resumable && entry.remaining_case_ids?.length
+    ? `<a class="button primary" data-nav href="${base(project)}/native-dsh?resume_task=${encodeURIComponent(entry.id)}">继续未执行用例（剩余 ${entry.remaining_case_ids.length} 条）</a>` : '';
+  return `<div class="test-history"><a class="history-back" data-nav href="${base(project)}/batches">返回全部测试记录</a><header class="page-heading"><div><h1>本次测试</h1><p>${esc(historyDate(entry.created_at))} · ${esc(entry.kind)}</p></div><div class="actions">${resume}<a class="button" data-nav href="${base(project)}/reports?native_task=${encodeURIComponent(entry.id)}">生成本次报告</a></div></header>
     <section class="history-surface"><dl class="history-facts"><div><dt>任务状态</dt><dd>${esc(entry.label)}</dd></div><div><dt>本次范围</dt><dd>${entry.total} 条用例</dd></div><div><dt>总耗时${entry.active?' · 计时中':''}</dt><dd>${esc(entry.elapsed)}</dd></div><div><dt>结束时间</dt><dd>${entry.active?'尚未结束':esc(historyDate(entry.finished_at))}</dd></div></dl><div class="history-result-line">${resultCounts(entry)}</div></section>
     <section class="history-surface"><header class="history-toolbar"><h2>本次用例</h2><label><span class="sr-only">筛选本次用例结果</span><select id="history-case-filter">${[['all','全部结果'],['failed','失败'],['passed','通过'],['notRun','未执行'],['running','进行中'],['unverified','待核验']].map(([value,label])=>`<option value="${value}" ${filter===value?'selected':''}>${label}</option>`).join('')}</select></label></header><div class="history-table-wrap"><table class="history-table history-cases"><thead><tr><th scope="col">测试用例</th><th scope="col">结果</th><th scope="col">执行耗时</th><th scope="col">说明</th><th scope="col">操作</th></tr></thead><tbody>${rows.map(row=>`<tr><td><span class="history-case-id">${esc(row.external_id)} · v${esc(row.case_version)}</span><strong>${esc(row.title)}</strong></td><td><span class="badge ${tone(row.outcome)}">${outcomeLabel(row.outcome)}</span></td><td class="history-duration">${esc(row.elapsed)}${row.attempts>1?`<small>本次尝试 ${row.attempts} 次</small>`:''}</td><td>${esc(row.note||'—')}</td><td>${row.href?`<a class="history-open" data-nav href="${row.href}">结果与录像<span class="sr-only"> ${esc(row.external_id)}</span></a>`:'—'}</td></tr>`).join('')||'<tr><td colspan="5"><div class="history-empty">本次没有此类结果。可切换为“全部结果”。</div></td></tr>'}</tbody></table></div></section>
     <p class="history-help">用例耗时取本次任务内最近一次正式执行；多次尝试与诊断记录保留在下方。任务结束不代表用例通过。</p><div id="batch-action-error" role="alert"></div></div>`;

@@ -434,6 +434,22 @@ test('a creation race preserves draft without resending',async()=>{
   assert.equal(input.value,'尚未发送的补充');assert.equal(root.nodes.has('[data-ca-new]'),false);dispose();
 });
 
+test('sending on the base requirements route paints the new message without navigating', async t => {
+  const root = fakeRoot(), destinations = [];
+  const requirementsApi = workspaceFacade({ conversation_id: 'current' });
+  const assistantApi = {
+    list: async () => ({ conversations: [] }),
+    get: async () => emptyConversation('current'),
+    send: async (_, id, { text }) => ({ ...emptyConversation(id), messages: [{ id: 'm', role: 'user', text }] }),
+  };
+  t.after(await renderCaseAssistant({ project: { project_id: 'base-send' }, showPage() {}, go: path => destinations.push(path),
+    root, assistantApi, requirementsApi }));
+  root.querySelector('[data-ca-text]').value = '补充登录场景';
+  await root.querySelector('[data-ca-form]').events.submit({ preventDefault() {} });
+  assert.deepEqual(destinations, []);
+  assert.match(root.querySelector('[data-ca-messages]').innerHTML, /补充登录场景/);
+});
+
 test('duplicate submits are blocked, accepted text clears, and newer typed draft survives response', async () => {
   const root = fakeRoot(); let resolveSend, sends = 0;
   const assistantApi = { list: async () => ({ conversations: [] }), create: async () => emptyConversation('conv-typing'), send: async () => { sends++; return new Promise(resolve => { resolveSend = resolve; }); } };

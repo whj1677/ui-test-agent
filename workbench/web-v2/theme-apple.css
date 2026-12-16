@@ -372,6 +372,9 @@ input:focus, select:focus, textarea:focus, .manual-check-dialog :is(input, texta
 }
 :is(.test-progress-bar, .test-progress-dialog).is-running { --test-progress-accent: var(--accent); --test-progress-soft: var(--accent-soft); }
 :is(.test-progress-bar, .test-progress-dialog).is-blocked { --test-progress-accent: var(--warning); --test-progress-soft: var(--warning-soft); }
+:is(.test-progress-bar, .test-progress-dialog).is-failed { --test-progress-accent: var(--danger); --test-progress-soft: var(--danger-soft); }
+:is(.test-progress-bar, .test-progress-dialog).is-partial { --test-progress-accent: var(--warning); --test-progress-soft: var(--warning-soft); }
+:is(.test-progress-bar, .test-progress-dialog).is-unverified { --test-progress-accent: var(--text-2); --test-progress-soft: var(--soft); }
 :is(.test-progress-bar, .test-progress-dialog).is-done { --test-progress-accent: var(--success); --test-progress-soft: var(--success-soft); }
 #project-test-progress:not([hidden]):has(.is-idle, .is-done) { margin-bottom: 16px; }
 #project-test-progress .test-progress-bar {

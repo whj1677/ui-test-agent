@@ -1,0 +1,24 @@
+✔ #10 layered ZIP agrees with publisher, updated app passes strong installed verification (1432.9114ms)
+✔ #11 launcher, supervisor and IPC child exit naturally after a slow apply-update drain (750.321ms)
+✔ #12 probe blocks all other routes and commits in place exactly once with a native token (12.5202ms)
+✔ #12 authenticated shutdown and lost updater both terminate an uncommitted probe (208.1496ms)
+✔ #13 source and unmanaged installs cannot trigger updates, assets are explicitly served (23.8577ms)
+✔ #14 direct latest check, real downloader, busy cancellation and detached idle handoff (3960.4622ms)
+✔ #16 real postinstall-cleanup removes obsolete app, runtime and browser trees while protecting local data (1639.3953ms)
+✔ installer upgrades the previous registered directory without making version directories (1.2499ms)
+✔ upgrade and uninstall require a normal exit and never force close processes (0.6364ms)
+✔ silent installer does not launch a second workbench during verification (0.3222ms)
+✔ payload verification cannot register an uninstall entry, replace shortcuts or overwrite an installation (0.879ms)
+✔ installer generates the updater config with fixed service URLs and protected paths (1.0839ms)
+✔ overlay saves the previous manifest then runs protected cleanup and removes the temporary copy (0.4341ms)
+✔ only a legacy manifest copy is normalized for the shared cleanup verifier (297.7867ms)
+✔ the installer version follows the verified program release (1.4417ms)
+✔ installer build refuses customer data and local configuration before invoking tools (1614.5242ms)
+ℹ tests 16
+ℹ suites 0
+ℹ pass 16
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 9193.9303

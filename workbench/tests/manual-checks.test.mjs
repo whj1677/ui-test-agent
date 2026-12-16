@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
+import {existsSync} from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {ManualChecks,interruptManualChecks,validateAttachments} from '../server/native-dsh/manual-checks.mjs';
@@ -11,6 +12,10 @@ import {manualRecordsHtml,manualStepSummary} from '../web-v2/manual-check-ui.js'
 import {NativeDshManager} from '../server/native-dsh/manager.mjs';
 import {randomUUID} from 'node:crypto';
 import http from 'node:http';
+import net from 'node:net';
+import {once} from 'node:events';
+import {Readable,Writable} from 'node:stream';
+import {requestManualCheck} from '../server/native-dsh/manual-channel.mjs';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {nativeTaskHelper} from '../server/native-dsh/drafts.mjs';
@@ -65,35 +70,94 @@ test('service initialization persists interruption and never resumes a physical 
   assert.equal(stored.tasks[0].status,'INTERRUPTED');assert.equal(stored.tasks[0].manual_checks[0].status,'INTERRUPTED');assert.equal(manager.active,null);
 });
 
+test('manual channel allows a full five-minute wait and never retries rejected actions',async t=>{
+  const env = {WORKBENCH_MANUAL_PORT:'12345',WORKBENCH_MANUAL_ACCESS:'fixture'};
+  for(const key of Object.keys(env)){
+    const previous=process.env[key];
+    t.after(()=>{if(previous===undefined)delete process.env[key];else process.env[key]=previous;});
+  }
+  Object.assign(process.env,env);
+  const timeout=t.mock.method(AbortSignal,'timeout');
+  const requests=[];
+  t.mock.method(http,'request',(options,respond)=>new Writable({write(chunk,encoding,done){
+    const body=JSON.parse(chunk);
+    requests.push({auth:options.headers.Authorization,...body});
+    respond(Object.assign(Readable.from(['{"status":"READY"}']),{statusCode:body.phase==='READY'?200:409}));
+    done();
+  }}));
+  assert.deepEqual(await requestManualCheck(1,'READY'),{status:'READY'});
+  await assert.rejects(requestManualCheck(1,'OBSERVE'),/MANUAL_CHECK_UNAVAILABLE/);
+  assert.deepEqual(requests,[{auth:'Bearer fixture',order:1,phase:'READY'},{auth:'Bearer fixture',order:1,phase:'OBSERVE'}]);
+  assert.deepEqual(timeout.mock.calls.map(call=>call.arguments[0]),[330_000,330_000]);
+});
+
+// Windows may deny TCP loopback. Exercise the same HTTP handlers and child
+// processes over a per-test local pipe when that restriction is present.
+async function localHttpTransport(t) {
+  if(process.platform!=='win32')return '';
+  const probe=net.createServer(socket=>socket.end()).listen(0,'127.0.0.1');
+  await once(probe,'listening');
+  try {
+    const socket=net.connect(probe.address().port,'127.0.0.1');
+    await once(socket,'connect');
+    socket.destroy();
+    return '';
+  } catch(error) {
+    if(error.code!=='EACCES')throw error;
+  } finally {probe.close();}
+  const pipe=String.raw`\\.\pipe\LOCAL\manual-${randomUUID()}`;
+  const create=http.createServer;
+  t.mock.method(http,'createServer',handler=>{
+    const server=create(handler),ipc=create(handler).listen(pipe);
+    server.once('close',()=>ipc.close());
+    return server;
+  });
+  return `import http from 'node:http';import net from 'node:net';
+    http.globalAgent.createConnection=()=>net.connect(${JSON.stringify(pipe)});\n`;
+}
+
 test('model execution bridge uses one bounded HTTP request for a manual wait, with no retry on timeout',async t=>{
+  const transport=await localHttpTransport(t);
   const root=await fs.mkdtemp(path.join(os.tmpdir(),'manual-bridge-'));let requests=0;
   const server=http.createServer((req,res)=>{requests++;setTimeout(()=>{res.setHeader('Content-Type','application/json');res.end(JSON.stringify({status:'PASSED'}));},100);});
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
   t.after(async()=>{server.closeAllConnections();await new Promise(resolve=>server.close(resolve));await fs.rm(root,{recursive:true,force:true});});
   const entry=path.join(root,'execute.mjs'),endpoint=`http://127.0.0.1:${server.address().port}`;
-  await fs.writeFile(entry,nativeTaskHelper(endpoint,'fixture',{manualTimeouts:{'CASE-1':2000}}));
+  await fs.writeFile(entry,transport+nativeTaskHelper(endpoint,'fixture',{manualTimeouts:{'CASE-1':2000}}));
   const passed=await promisify(execFile)(process.execPath,[entry,'CASE-1','spec.mjs']);assert.equal(JSON.parse(passed.stdout).status,'PASSED');
-  await fs.writeFile(entry,nativeTaskHelper(endpoint,'fixture',{manualTimeouts:{'CASE-1':30}}));
+  await fs.writeFile(entry,transport+nativeTaskHelper(endpoint,'fixture',{manualTimeouts:{'CASE-1':30}}));
   await assert.rejects(promisify(execFile)(process.execPath,[entry,'CASE-1','spec.mjs']),/MANUAL_EXECUTION_RESPONSE_TIMEOUT/);
   assert.equal(requests,2);
 });
 
 test('real runner gates physical action and preserves pass, fail, unknown, and automatic failure', {timeout:240000}, async t=>{
-  const root=await fs.mkdtemp(path.join(os.tmpdir(),'manual-assertions-'));
+  const root=await fs.mkdtemp(path.join(import.meta.dirname,'manual-assertions-'));
   t.after(()=>fs.rm(root,{recursive:true,force:true}));
+  const symlink=fs.symlink;
+  t.mock.method(fs,'symlink',async(target,destination,type)=>{
+    try{await symlink(target,destination,type);}
+    catch(error){
+      if(error.code!=='EPERM'||path.basename(destination)!=='node_modules')throw error;
+      assert.equal(target,path.resolve(import.meta.dirname,'../node_modules'));
+    }
+  });
+  if(process.platform==='win32')process.env.PLAYWRIGHT_BROWSERS_PATH??=path.join(process.env.USERPROFILE,'AppData/Local/ms-playwright');
+  const chromium=(await promisify(execFile)(process.execPath,['-p',"require('playwright').chromium.executablePath()"],{cwd:import.meta.dirname})).stdout.trim();
+  const browserExecutable=process.env.DSH_PROBE_BROWSER_EXECUTABLE||(existsSync(chromium)?chromium:'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe');
   const workspace=path.join(root,'workspace');await fs.mkdir(workspace);
   for(const scenario of ['PASSED','FAILED','UNABLE','NOT_READY','AUTO_FAILED','MISSING']){
-    await t.test(scenario,async()=>{
+    await t.test(scenario,async subtest=>{
+      const transport=await localHttpTransport(subtest);
       const marker=path.join(root,scenario+'.txt');
       const content={external_id:'MANUAL-1',steps:[{order:1,action:'点击启动',expected:'指示灯亮起',verification_mode:'MIXED'},{order:2,action:'后续操作',expected:'继续'}]};
-      await fs.writeFile(path.join(workspace,'case.spec.mjs'),`import {test,expect} from '@playwright/test';import fs from 'node:fs/promises';test('MANUAL-1',async({page})=>{
+      await fs.writeFile(path.join(workspace,'case.spec.mjs'),transport+`import {test,expect} from '@playwright/test';import fs from 'node:fs/promises';test('MANUAL-1',async({page})=>{
         await test.step('CASE_STEP_1',async()=>{await page.setContent('<button>启动</button>');await page.getByRole('button').click();await fs.appendFile(${JSON.stringify(marker)},'click\\n');expect(1).toBe(${scenario==='AUTO_FAILED'?2:1});});
         await test.step('CASE_STEP_2',async()=>{await fs.appendFile(${JSON.stringify(marker)},'next\\n');expect(1).toBe(1);});});`);
       const receipts=[];
       const replayAbort = new AbortController();
       let manualVerdictRead = false;
 
-      const result=await executeNativeScript({workspace,runDirectory:path.join(root,scenario),entry:'case.spec.mjs',caseId:'MANUAL-1',executionMode:'BACKGROUND',browserExecutable:'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',timeoutMs:30000,
+      const result=await executeNativeScript({workspace,runDirectory:path.join(root,scenario),entry:'case.spec.mjs',caseId:'MANUAL-1',executionMode:'BACKGROUND',browserExecutable,timeoutMs:30000,
         recordingDisplay:{width:800,height:600,scale:1},identity:{run_id:'run-test',project_id:'project-test',source_task_id:'task-test',executed_case_id:'case-test',executed_case_version:1,executed_content_sha256:contentHash(content),executed_external_id:'MANUAL-1'},frozenCaseContent:content,
         signal:replayAbort.signal,
         onProgress:event=>{
@@ -108,6 +172,7 @@ test('real runner gates physical action and preserves pass, fail, unknown, and a
         },readManualChecks:async()=>{manualVerdictRead=true;return scenario==='MISSING'?[]:receipts;}});
       if(scenario==='MISSING'){
         assert.equal(result.evidence_status,'INCOMPLETE');
+        assert.ok(result.evidence_errors.includes('MANUAL_ASSERTION_MISSING'));
         assert.ok(result.evidence_errors.includes('STEP_REPLAY_CANCELLED'));
       }
       assert.equal(result.status,['UNABLE','NOT_READY','MISSING'].includes(scenario)?'INCOMPLETE':scenario==='AUTO_FAILED'?'FAILED':scenario,JSON.stringify({error:result.error,evidence:result.evidence_errors}));

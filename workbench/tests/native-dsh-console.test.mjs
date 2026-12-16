@@ -149,8 +149,23 @@ test('failed shared console read is released so a retry can recover',async t=>{
 test('parallel frozen path checks still reject directory links before reading source content',async t=>{
   const f=await fixture(t),task=f.task(),run=await f.run(f.p,task);
   const outside=path.join(f.root,'outside');await fs.mkdir(outside);await fs.writeFile(path.join(outside,'helper.mjs'),'outside source');
-  await fs.symlink(outside,path.join(run.dir,'snapshot/linked'),process.platform==='win32'?'junction':'dir');
+  const linked = path.join(run.dir, 'snapshot/linked');
+  try {
+    await fs.symlink(outside, linked, process.platform === 'win32' ? 'junction' : 'dir');
+  } catch (error) {
+    if (process.platform !== 'win32' || error.code !== 'EPERM') throw error;
+    t.diagnostic('Windows denied junction creation. Simulating the directory link flag on a readable fixture.');
+    await fs.cp(outside, linked, { recursive: true });
+    const { lstat } = fs;
+    t.mock.method(fs, 'lstat', async file => {
+      const info = await lstat(file);
+      if (file === linked) info.isSymbolicLink = () => true;
+      return info;
+    });
+  }
+  const read = t.mock.method(fs, 'readFile');
   await assert.rejects(readFrozenNativeFile(f.manager.directory(f.p.project_id),run.value.id,'snapshot/linked/helper.mjs'),/SOURCE_PATH_INVALID/);
+  assert.equal(read.mock.callCount(), 0);
 });
 
 test('case-scoped summary retains legacy version bindings and diagnostics without runs',async t=>{
@@ -194,7 +209,10 @@ test('legacy classification uses frozen manifest, while missing source remains v
   assert.equal(byId(unknown.value.id).purpose, 'unclassified');
   assert.equal(byId(unknown.value.id).source.reason, 'SOURCE_MANIFEST_MISSING');
   assert.equal(result.records.filter(row => row.is_latest_for_case).length, 0);
-  assert.equal(result.tasks[0].items[0].status, 'NOT_RUN');
+  assert.equal(result.tasks[0].items[0].status, 'INCOMPLETE');
+  assert.equal(result.tasks[0].summary.unverified_count, 1);
+  assert.equal(result.tasks[0].summary.not_run_count, 0);
+  assert.deepEqual(result.tasks[0].remaining_case_ids, []);
   assert.equal(result.scripts.length, 1);
 });
 
@@ -323,4 +341,71 @@ test('progress reads the active task and waiting manual check entirely from memo
   assert.equal(terminal.status,'BLOCKED');assert.equal(terminal.error,'LOW_DISK');
   assert.deepEqual(terminal.disk_budget,{code:'LOW_DISK'});assert.deepEqual(terminal.manual_checks,[]);
   assert.equal(terminal.runs,undefined);
+});
+
+test('task_id scopes the GET before source verification and keeps a failed task with no records', async t => {
+  const f = await fixture(t), other = f.task(), failed = f.task(f.p, {
+    status: 'FAILED', software_version: 'v3', turn_reason_kind: 'error', turn_error_code: 'AUTH_FAILED',
+    batch_progress: { current: 1 }, recovery_summary: { retries: 0 },
+  });
+  await f.run(f.p, other);
+  await f.save(f.p, [other, failed]);
+  const projectId = f.p.project_id;
+  const project = f.p;
+  Object.defineProperty(project.cases[0].versions[1], 'imported_scripts', { get() { assert.fail('imported scripts inspected'); } });
+  f.manager.caseStore.getProject = async () => project;
+  const projectResults = t.mock.method(f.manager, 'projectResults');
+  let value;
+  await nativeDshRoute({ request: { method: 'GET' }, manager: f.manager,
+    url: new URL('/api/case-library/projects/' + projectId + '/native-dsh/console?view=summary&task_id=' + failed.id, 'http://127.0.0.1:4322'),
+    sendJson: (_, status, body) => { assert.equal(status, 200); value = body; },
+  });
+  assert.deepEqual(projectResults.mock.calls.map(call => call.arguments[1].id), [failed.id]);
+  assert.deepEqual(value.tasks.map(row => row.task_id), [failed.id]);
+  assert.deepEqual(value.records, []);
+  const row = value.tasks[0];
+  for (const key of ['software_version', 'turn_reason_kind', 'turn_error_code', 'batch_progress', 'recovery_summary'])
+    assert.deepEqual(row[key], failed[key]);
+  assert.deepEqual(row.summary, { selected_count: 1, attempted_case_count: 0, attempt_count: 0, formal_executed_count: 0,
+    passed_count: 0, failed_count: 0, diagnostic_count: 0, blocked_count: 0, unverified_count: 0, not_run_count: 1 });
+  assert.deepEqual(row.remaining_case_ids, ['case-one']);
+  assert.equal(row.resumable, true);
+  await assert.rejects(f.manager.console(projectId, { taskId: 'invalid' }), /NATIVE_DSH_CONSOLE_SCOPE_INVALID/);
+});
+
+test('same-time attempts prefer append order and a preflight failure cannot erase prior business execution', async t => {
+  const f = await fixture(t), task = f.task();
+  const pass = await f.run(f.p, task);
+  const failed = await f.run(f.p, task, { status: 'ERROR' });
+  Object.assign(failed.value, { evidence_preflight: { business_execution_started: false }, error: 'NATIVE_EVIDENCE_UNBOUND' });
+  await f.run(f.p, task, { purpose: 'diagnostic' });
+  await f.save(f.p, [task]);
+  const read = async () => (await f.manager.console(f.p.project_id, { summary: true })).tasks[0];
+  const row = await read();
+  assert.deepEqual(row.summary, { selected_count: 1, attempted_case_count: 1, attempt_count: 3, formal_executed_count: 0,
+    passed_count: 0, failed_count: 0, diagnostic_count: 1, blocked_count: 0, unverified_count: 1, not_run_count: 0 });
+  assert.equal(row.items[0].status, 'INCOMPLETE');
+  assert.equal(row.resumable, false);
+  assert.deepEqual(row.remaining_case_ids, []);
+  task.runs = task.runs.filter(run => run !== pass.value);
+  await f.save(f.p, [task]);
+  const unstarted = await read();
+  assert.equal(unstarted.summary.not_run_count, 1);
+  assert.equal(unstarted.items[0].error, failed.value.error);
+  assert.equal(unstarted.resumable, true);
+});
+
+test('an undated trailing unknown blocks the latest pass even when the task has a timestamp', async t => {
+  const f = await fixture(t), task = f.task();
+  await f.run(f.p, task);
+  const { value } = await f.run(f.p, task);
+  value.entry = '../invalid';
+  delete value.finished_at;
+  delete value.started_at;
+  await f.save(f.p, [task]);
+  const { records, tasks } = await f.manager.console(f.p.project_id, { summary: true });
+  assert.equal(records.some(record => record.is_latest_for_case), false);
+  assert.equal(tasks[0].summary.unverified_count, 1);
+  assert.equal(tasks[0].summary.passed_count, 0);
+  assert.deepEqual(tasks[0].remaining_case_ids, []);
 });

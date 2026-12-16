@@ -13,11 +13,13 @@ const exists=async p=>{try{return await fs.lstat(p);}catch(e){if(e.code==='ENOEN
 const officeId='office-docx-read-v1',nativeId='workspace-native-assistant-v1';
 const stabilityId='workspace-stability-v2';
 const uxId='workspace-stability-v3';
+const batchRecoveryId='native-batch-recovery-v1';
 const upgrades=new Map([
   [officeId,{suffix:'+office-read.1',lock:'office-update.lock'}],
   [nativeId,{suffix:'+native-ca.1',lock:'incremental-update.lock'}],
   [stabilityId,{suffix:'+stability.2',lock:'incremental-update.lock'}],
   [uxId,{suffix:'+ux.3',lock:'incremental-update.lock'}],
+  [batchRecoveryId,{suffix:'+batch-fix.1',lock:'incremental-update.lock'}],
 ]);
 const upgradeLocks=new Set([...upgrades.values()].map(({lock})=>lock));
 const nativePaths=new Set([
@@ -238,7 +240,34 @@ const uxPaths=new Set([
   'workbench/web-v2/workflow.js',
   'workbench/web-v2/workspace-sync.js',
 ]);
+const batchRecoveryPaths=new Set([
+  'workbench/release.json',
+  'portable-manifest.json',
+  'workbench/server/native-dsh/batch-scheduler.mjs',
+  'workbench/server/native-dsh/summary.mjs',
+  'workbench/server/app.mjs',
+  'workbench/server/native-dsh/client.mjs',
+  'workbench/server/native-dsh/completion.mjs',
+  'workbench/server/native-dsh/console.mjs',
+  'workbench/server/native-dsh/executor.mjs',
+  'workbench/server/native-dsh/log-safety.mjs',
+  'workbench/server/native-dsh/manager.mjs',
+  'workbench/server/native-dsh/report-records.mjs',
+  'workbench/server/native-dsh/reporter.mjs',
+  'workbench/server/native-dsh/routes.mjs',
+  'workbench/server/report-snapshots.mjs',
+  'workbench/web-v2/batch-view.js',
+  'workbench/web-v2/error-messages.js',
+  'workbench/web-v2/native-console-view.js',
+  'workbench/web-v2/native-dsh.js',
+  'workbench/web-v2/project-test-progress.js',
+  'workbench/web-v2/test-history.js',
+  'workbench/web-v2/test-progress.css',
+  'workbench/web-v2/test-progress.js',
+  'workbench/web-v2/theme-apple.css',
+]);
 function safe(relative,id) {
+  if(id===batchRecoveryId)return batchRecoveryPaths.has(relative);
   if(id===uxId)return uxPaths.has(relative);
   if(id===stabilityId)return stabilityPaths.has(relative);
   if(id===nativeId)return nativePaths.has(relative);
@@ -401,7 +430,7 @@ export async function upgradeInstallation({selected,bundle,checkOnly=false,portC
   const definition=json(await fs.readFile(path.join(bundle,'upgrade.json')));
   const id=definition.id,upgrade=upgrades.get(id);
   if(definition.schema!=='workbench/incremental-upgrade-v1' || !upgrade || !Array.isArray(definition.payload) || !Array.isArray(definition.edits))fail('UPGRADE_BUNDLE_INVALID');
-  const supportsNewEdits=id===stabilityId || id===uxId;
+  const supportsNewEdits=id===stabilityId || id===uxId || id===batchRecoveryId;
   if(id===nativeId || supportsNewEdits)await assertNativeDsh(root);
   const installed=manifest.updates?.find(item=>item.id===id);
   if(installed) {

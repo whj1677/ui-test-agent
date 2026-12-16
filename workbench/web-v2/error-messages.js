@@ -234,17 +234,20 @@ const exactMessages = {
   MODEL_TOOL_RESPONSE_MALFORMED: '模型返回的工具参数格式无效；未取得有效审查结论',
   MODEL_UNAVAILABLE: '模型服务暂不可用，请检查模型设置及网络，恢复后重试。',
   MODULE_RESOLUTION_FAILURE: '模块加载线索',
+  NATIVE_CASE_TIMED_OUT: '单条用例执行达到 240 秒超时上限。',
   NATIVE_DSH_ACCOUNT_IDENTITIES_OVERLAP: '同一用例要求两种身份，请分别核对各自账号。',
   NATIVE_DSH_ACCOUNT_LOGIN_REQUIRED: '本条所需账号尚未就绪，请到前端测试页核对账号身份。',
   NATIVE_DSH_ACCOUNTS_REQUIRED: '所选用例要求的账号尚未全部确认，请重新检查账号列表。',
+  NATIVE_DSH_APPROVAL_TIMEOUT: '等待 DSH 权限审批超时，本轮已停止。请在后续轮次中及时打开 DSH 处理审批。',
   NATIVE_DSH_ARTIFACT_NOT_FOUND: '找不到该次运行的证据附件，请刷新任务结果后重新选择。',
   NATIVE_DSH_ATTEMPT_LIMIT: '本条已达到首次执行加两次修复的上限，请保留结果并继续其他用例。',
   NATIVE_DSH_AUTH_REQUIRED: '前端执行授权缺失，请确认运行权限和所选测试环境后重新提交。',
   NATIVE_DSH_BUSY: '已有任务正在执行，请等待结束或先停止该任务。',
   NATIVE_DSH_CASE_ALREADY_PASSED: '本条已通过，本批不再重复执行。',
   NATIVE_DSH_CASE_CHANGED: '用例版本或确认状态已变化，请重新核对。',
-  NATIVE_DSH_CLOSEOUT_STALLED: '用例已有结果，但 DSH 收尾长时间没有进展；已停止并保留结果，收尾未完整确认。',
-  NATIVE_DSH_CLOSEOUT_TOOL_LIMIT: 'DSH 收尾超过允许的后续工具次数；已停止并保留结果。',
+  NATIVE_DSH_CASE_TIMEOUT_LIMIT: '该用例连续 2 次执行超时，已自动止损并跳过继续修复。',
+  NATIVE_DSH_CLOSEOUT_STALLED: '本批用例已执行完毕，但收尾阶段超出限制，已保留此前结果。',
+  NATIVE_DSH_CLOSEOUT_TOOL_LIMIT: '本批用例已执行完毕，但收尾阶段超出限制，已保留此前结果。',
   NATIVE_DSH_CONFIRMED_UI_REQUIRED: '前端用例尚未确认，请先核对用例步骤和逐步预期。',
   NATIVE_DSH_CONNECTION_FAILED: '无法连接前端测试服务，请核对原生 DSH 运行状态后重试。',
   NATIVE_DSH_ENVIRONMENT_CHANGED: '项目环境已变化，请重新预检并确认。',
@@ -257,7 +260,7 @@ const exactMessages = {
   NATIVE_DSH_HOME_BUSY: '原生 DSH 正被其他任务使用，请等待占用任务结束后重试。',
   NATIVE_DSH_LOGIN_REQUIRED: '请先在目标项目的专用浏览器完成登录。',
   NATIVE_DSH_NO_ACTIVE_TASK: '当前没有在运行的前端测试任务，请刷新任务列表核对结果。',
-  NATIVE_DSH_NO_PROGRESS_TIMEOUT: '原生 DSH 长时间没有执行进展，已停止本次任务。',
+  NATIVE_DSH_NO_PROGRESS_TIMEOUT: '原生 DSH 长时间没有执行进展，本轮已停止。',
   NATIVE_DSH_NOT_CONFIGURED: '工作台尚未配置前端测试运行组件，请检查安装和启动配置。',
   NATIVE_DSH_PAGE_FACTS_REQUIRED: '请先保存本批定位经验，再提交完成回执。',
   NATIVE_DSH_REGISTER_ONE_CASE_REQUIRED: '仅登记模式每次请选择一条现有脚本。',
@@ -270,8 +273,10 @@ const exactMessages = {
   NATIVE_DSH_RUNTIME_UNAVAILABLE: '前端测试运行环境尚未就绪，请检查工作台与原生 DSH 组件后重试。',
   NATIVE_DSH_SESSION_BUSY: '当前前端测试会话仍在执行，请等待任务结束或先停止该任务。',
   NATIVE_DSH_STOP_UNCONFIRMED: '尚未确认前端测试已停止，请在任务列表核对停止结果后再启动任务。',
-  NATIVE_DSH_TASK_DEADLINE_EXCEEDED: '整个任务已达到总时限，已停止并保留已有结果。',
+  NATIVE_DSH_SYSTEM_CIRCUIT_OPEN: '连续多轮服务异常或多条用例重试后仍无进展，已停止派发并保留已有结果。请检查模型服务和执行器，恢复后续跑未执行用例。',
+  NATIVE_DSH_TASK_DEADLINE_EXCEEDED: '整个测试任务已达到总时限，已停止并保留已有结果。',
   NATIVE_DSH_TASK_NOT_FOUND: '前端测试任务不存在，请刷新任务列表后重新选择。',
+  NATIVE_DSH_TURN_FAILED: '原生 DSH 执行轮次异常结束，已保留此前运行记录。',
   NATIVE_DSH_UNAVAILABLE: '原生 dsh 运行环境尚未就绪，请检查工作台运行配置。',
   NATIVE_ENTRY_NOT_IN_SOURCE_BUNDLE: '所选用例尚无现有正式脚本；仅登记模式不会生成新稿。',
   NATIVE_TASK_NOT_FOUND: '指定前端测试任务不存在。请刷新任务列表后重新选择。',
@@ -774,6 +779,16 @@ export function describeError(input, context = {}) {
     if (Number.isFinite(diskBudget?.free_bytes) && Number.isFinite(diskBudget?.required_bytes)) {
       return `磁盘可用空间不足（当前剩余 ${formatBytes(diskBudget.free_bytes)}，至少需要 ${formatBytes(diskBudget.required_bytes)}），请清理磁盘空间后重试。`;
     }
+  }
+
+  if (code === 'NATIVE_DSH_TURN_FAILED') {
+    if (ctx.turn_reason_kind === 'error') {
+      const detail = typeof ctx.turn_error_code === 'string' && /^[\w.-]{1,64}$/.test(ctx.turn_error_code)
+        ? `错误码：${ctx.turn_error_code}。` : '';
+      return '模型请求或工具调用异常结束，已保留此前运行记录。' + detail;
+    }
+    if (ctx.turn_reason_kind === 'max-tokens') return '本轮生成达到模型输出上限，已保留此前运行记录。';
+    if (ctx.turn_reason_kind === 'blocked') return '本轮执行前被运行策略或前置检查拦截，已保留此前运行记录。';
   }
 
   if (code === 'REQUIREMENT_LOCAL_READER_BUSY') {

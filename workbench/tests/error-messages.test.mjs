@@ -68,6 +68,30 @@ test('exact messages provide the next step for common failures', () => {
   assert.match(describeError('SAVE_MODEL_STAGE'), /保存模型阶段.*磁盘空间/);
 });
 
+test('Native DSH explains turn reasons and only displays a short error identifier', () => {
+  const turn = (turn_reason_kind, turn_error_code) => describeError('NATIVE_DSH_TURN_FAILED', {turn_reason_kind, turn_error_code});
+  const failed = '模型请求或工具调用异常结束，已保留此前运行记录。';
+  assert.equal(turn('error', 'rate_limit-429'), failed + '错误码：rate_limit-429。');
+  assert.equal(turn('error', '<img onerror="alert()">'), failed);
+  assert.equal(turn('error'), failed);
+  assert.equal(turn('max-tokens'), '本轮生成达到模型输出上限，已保留此前运行记录。');
+  assert.equal(turn('blocked'), '本轮执行前被运行策略或前置检查拦截，已保留此前运行记录。');
+  assert.equal(turn('UNKNOWN'), '原生 DSH 执行轮次异常结束，已保留此前运行记录。');
+  assert.equal(describeError('NATIVE_DSH_TURN_FAILED'), turn('UNKNOWN'));
+});
+
+test('Native DSH distinguishes case, turn, task and closeout limits', () => {
+  assert.equal(describeError('NATIVE_CASE_TIMED_OUT'), '单条用例执行达到 240 秒超时上限。');
+  assert.match(describeError('NATIVE_DSH_APPROVAL_TIMEOUT'), /审批超时.*打开 DSH/);
+  assert.match(describeError('NATIVE_DSH_SYSTEM_CIRCUIT_OPEN'), /停止派发.*保留.*续跑/);
+  assert.equal(describeError('NATIVE_DSH_CASE_TIMEOUT_LIMIT'), '该用例连续 2 次执行超时，已自动止损并跳过继续修复。');
+  assert.equal(describeError('NATIVE_DSH_NO_PROGRESS_TIMEOUT'), '原生 DSH 长时间没有执行进展，本轮已停止。');
+  assert.equal(describeError('NATIVE_DSH_TASK_DEADLINE_EXCEEDED'), '整个测试任务已达到总时限，已停止并保留已有结果。');
+  for (const code of ['NATIVE_DSH_CLOSEOUT_TOOL_LIMIT', 'NATIVE_DSH_CLOSEOUT_STALLED']) {
+    assert.equal(describeError(code), '本批用例已执行完毕，但收尾阶段超出限制，已保留此前结果。');
+  }
+});
+
 test('local reader ownership and disk budget use the latest supplied context', () => {
   const code = 'REQUIREMENT_LOCAL_READER_BUSY';
   const other = '其他项目正在选择或读取本机文档，请先完成或取消另一项目的读取窗口后再试。';
@@ -223,9 +247,9 @@ test('blocked and partial rerun tasks expose their raw disk error and budget', a
   const diskBudget = { free_bytes: 0, required_bytes: 1024 ** 2, completed_count: 1, pending_count: 1 };
   const tasks = [
     ...['BLOCKED', 'PARTIAL'].map(status => ({
-      id: status, kind: 'FROZEN_SCRIPT_RERUN', status, error: 'LOW_DISK', disk_budget: diskBudget,
+      id: status, kind: 'FROZEN_SCRIPT_RERUN', status, items: [], error: 'LOW_DISK', disk_budget: diskBudget,
     })),
-    { id: 'complete', status: 'COMPLETED' },
+    { id: 'complete', status: 'COMPLETED', items: [] },
   ];
   const manager = {
     caseStore: { getProject: async () => ({ project_id: projectId, cases: [] }) },

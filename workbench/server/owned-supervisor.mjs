@@ -44,7 +44,14 @@ export async function supervise({childPath=defaultChild,spawn=fork,env=process.e
   };
   const launch = () => new Promise((resolve,reject) => {
     let settled=false;
-    const current=spawn(childPath,[],{cwd,env:launchEnv,execPath:process.execPath,stdio:['inherit','inherit','inherit','ipc']});
+    const childEnv={...launchEnv,WORKBENCH_SUPERVISOR_PID:String(process.pid)};
+    // Only the initial child is a candidate. Normal restarts after commit must stay live.
+    if(expected){
+      delete childEnv.WORKBENCH_UPDATE_PROBE;
+      delete childEnv.AGENT_UPDATE_PROBE_TOKEN;
+      delete childEnv.AGENT_UPDATE_WATCH_PID;
+    }
+    const current=spawn(childPath,[],{cwd,env:childEnv,execPath:process.execPath,stdio:['inherit','inherit','inherit','ipc']});
     child=current;
     current.exited=false;
     current.exitPromise=new Promise(resolve=>current.once('exit',(code,signal)=>{current.exited=true;resolve({code,signal});}));
@@ -75,18 +82,23 @@ export async function supervise({childPath=defaultChild,spawn=fork,env=process.e
     let current=await launch();
     for (;;) {
       drained=false;restarting=false;
-      let exited=false;
+      let exited=false, applying=false;
       const exit=current.exitPromise.then(result=>{exited=true;return result;});
       current.on('message',message=>{
         if(message?.type==='restart-request'){
-          const modeValid=message.mode===undefined || message.mode==='enable-model'&&typeof activateModel==='function';
+          const modeValid=message.mode===undefined || message.mode==='apply-update' || message.mode==='enable-model'&&typeof activateModel==='function';
           const accepted=modeValid&&!stopping&&!restarting&&message.service_instance_id===expected.service_instance_id;
-          if(accepted){restarting=true;modelTransition=message.mode==='enable-model';}
+          if(accepted){restarting=true;modelTransition=message.mode==='enable-model';applying=message.mode==='apply-update';}
           current.send({type:'restart-ack',request_id:message.request_id,accepted});
         }
         if(message?.type==='restart-drained')drained=message.closed===true;
       });
       while(!exited&&!stopping&&!restarting)await pause(50);
+      if(applying){
+        // The updater owns the wait deadline. Never kill or replace the draining child.
+        const result=await exit;
+        return drained && result.code===0 ? 0 : 1;
+      }
       const ended=(restarting||stopping)&&!exited
         ? await Promise.race([exit,pause(shutdownMs).then(()=>({timeout:true}))])
         : await exit;

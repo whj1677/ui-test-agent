@@ -21,6 +21,34 @@ test('unverified and diagnostic records cannot become passes; running is separat
  assert.deepEqual([entry.passed,entry.unverified,entry.running],[0,1,1]);
  assert.match(nativeHistoryDetailHtml(project,entry),/待核验/);
 });
+test('latest non-diagnostic attempt must verify independently even when the item still points to an old pass',()=>{
+ const old={...run,status:'PASSED',run_id:'old',failure_category:null};
+ const source={...task,items:[{...item,run_id:'old'}]};
+ const latest={...old,run_id:'retry',started_at:'2026-11-05T01:00:00Z',finished_at:'2026-11-05T01:02:00Z'};
+ const diag={...old,run_id:'diag',purpose:'diagnostic',finished_at:'2026-11-05T01:03:00Z'};
+ const history=records=>nativeHistoryEntries(project,{project_id:'p',tasks:[source],records})[0];
+ for(const invalid of [{counts_for_case:false},{binding_status:'UNBOUND'},{purpose:'unclassified'},
+   {error:'NATIVE_CASE_NOT_EXECUTED',status:'ERROR'},{business_execution_started:false,status:'ERROR'}]){
+   const entry=history([diag,{...latest,...invalid},old]);
+   assert.deepEqual([entry.passed,entry.failed,entry.unverified,entry.cases[0].attempts],[0,0,1,2]);
+   assert.doesNotMatch(nativeHistoryDetailHtml(project,entry),/native_run=old/);
+ }
+ assert.equal(history([diag,{...latest,business_execution_started:false,status:'ERROR'}]).notRun,1);
+ assert.equal(history([diag]).notRun,1);
+ assert.equal(history([{...old,run_id:'a',counts_for_case:false},old]).unverified,1);
+ assert.equal(history([{...latest,finished_at:null,started_at:null,created_at:latest.finished_at,status:'ERROR'},old]).failed,1);
+});
+test('partial task shows execution errors as failures and a scoped resume action only with remaining cases',()=>{
+ const [entry]=nativeHistoryEntries(project,{project_id:'p',tasks:[{...task,resumable:true,remaining_case_ids:['d']}],records:[{...run,status:'ERROR'}]});
+ assert.equal(entry.failed,1);
+ assert.match(historyListHtml(project,[entry]),/部分完成/);
+ const html=nativeHistoryDetailHtml(project,{...entry,id:'t/1'});
+ assert.match(html,/部分完成/);
+ assert.ok(html.includes('href="#/projects/p/native-dsh?resume_task=t%2F1">继续未执行用例（剩余 1 条）'));
+ for(const updates of [{resumable:false},{remaining_case_ids:[]}]){
+   assert.doesNotMatch(nativeHistoryDetailHtml(project,{...entry,...updates}),/resume_task=/);
+ }
+});
 test('elapsed time never fabricates zero for missing, invalid or reversed dates',()=>{
  assert.equal(historyDuration(null,null),'未记录');assert.equal(historyDuration('2026-11-05T00:00:00Z',null),'未记录');
  assert.equal(historyDuration('bad','bad'),'未记录');assert.equal(historyDuration('2026-11-05T00:00:01Z','2026-11-05T00:00:00Z'),'未记录');

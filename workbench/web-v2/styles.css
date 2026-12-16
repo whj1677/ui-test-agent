@@ -63,7 +63,8 @@ input,select,textarea{min-height:38px;padding:8px 10px;border:1px solid #d7ddd9;
 .execution-step{padding:12px;border:1px solid var(--line);border-radius:6px;min-width:0}
 .execution-step.playing{border-color:var(--accent);background:var(--accent-soft)}
 .execution-step.selected{box-shadow:inset 3px 0 var(--accent)}
-.execution-step-select{display:block;width:100%;padding:0;border:0;background:none;text-align:left;font-weight:600;white-space:normal;overflow-wrap:anywhere}
+.execution-step-select{display:block;width:100%;padding:0;border:0;background:none;text-align:left;font-weight:600;white-space:pre-wrap;overflow-wrap:anywhere}
+.continuous-details h4.preserve-text,.continuous-details p.preserve-text{overflow-wrap:anywhere}
 .execution-step-select:disabled{color:var(--muted);cursor:not-allowed}
 .execution-step .badge{margin:6px 0}.execution-step dl{display:grid;grid-template-columns:45px minmax(0,1fr);gap:5px 8px;margin:4px 0 0;font-size:12px}
 .execution-step dt{color:var(--muted)}.execution-step dd{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}

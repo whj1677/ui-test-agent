@@ -3,12 +3,12 @@
   "req_id": "REQ-0001",
   "title": "多界面真实链路发布就绪",
   "metadata": {
-    "requirement_status": "v18修复生成准备对受保护Office原件的ZIP重解析；54项相关工程通过，正式4322真实DSH读取102段、生成前端6/后端6条，用网页按钮下载两份Excel，55步骤和75引用核对通过；v3完整包57367文件与源码核验并编译成功。业务仍待确认、未执行，图片与真实WPS未验，新EXE未重复安装向导。",
+    "requirement_status": "v19 完整 Windows x64 安装包 0.2.0-native.20261214.3 已构建。106 项工程检查、正式 4322 只读核对、安装器文件释放及最终 7 项离线复测通过。首次执行有一次合成 Word 读取报错，原件及新件交替复测 6 次通过，原因未定。未在第二台干净电脑上安装，未做原地覆盖升级或发布者签名。",
     "governance_level": "G2",
-    "version": 18,
-    "last_updated": "2026-10-29"
+    "version": 19,
+    "last_updated": "2026-12-14"
   },
-  "original_input": "用户设定持续目标：把Agent优化到可以发布，不能只口头宣布；通过大量界面测试发现并修复问题，每修复一个问题Git同步，修改前创建需求包。用户授权本机操作、官方DeepSeek测试和现有GitHub项目同步。凭据原文省略，不写入文件。\n2026-09-25用户在发布差距评估后明确授权主管完成安装启动、有限真实业务接入、可信回归及执行边界收口。当前不自动commit/push/tag/发布，保留已有未提交修复。\n2026-10-28用户反馈另一台电脑使用测试Agent-工程师试用交付包-免激活-20261026.zip：密钥配置成功后AI用例助手仍不可用，点击添加/导入文档无反应；另反馈保存前端环境时报GENERATION_TARGET_UNREACHABLE。修复已有试用链路，不改变显式模型授权与测试范围。\n2026-10-28用户明确要求：接入需求Agent已有的本机Office只读后备，然后做升级包；不打包旧环境，用户选择之前安装的路径，只升级本次功能。",
+  "original_input": "用户设定持续目标：把Agent优化到可以发布，不能只口头宣布；通过大量界面测试发现并修复问题，每修复一个问题Git同步，修改前创建需求包。用户授权本机操作、官方DeepSeek测试和现有GitHub项目同步。凭据原文省略，不写入文件。\n2026-09-25用户在发布差距评估后明确授权主管完成安装启动、有限真实业务接入、可信回归及执行边界收口。当前不自动commit/push/tag/发布，保留已有未提交修复。\n2026-10-28用户反馈另一台电脑使用测试Agent-工程师试用交付包-免激活-20261026.zip：密钥配置成功后AI用例助手仍不可用，点击添加/导入文档无反应；另反馈保存前端环境时报GENERATION_TARGET_UNREACHABLE。修复已有试用链路，不改变显式模型授权与测试范围。\n2026-10-28用户明确要求：接入需求Agent已有的本机Office只读后备，然后做升级包；不打包旧环境，用户选择之前安装的路径，只升级本次功能。\n2026-12-14 用户原文“把最新工程打转成安装包的形式给别人使用。”",
   "user_requirements": [
     {
       "id": "UN-0001-01",
@@ -107,6 +107,13 @@
       "goal": "继续使用同一受保护需求文档，在AI用例助手真实生成一次并下载Excel，验证读取到下载的整个流程",
       "constraints": "本轮用户明确授权使用已配置模型实际生成；沿用正式4322、同一原件与既有配置。只验证草稿生成和下载，业务仍待核对。",
       "success_criteria": "实际模型生成任务完成；本轮选取前端6/后端6条代表性草稿，两份XLSX经网页按钮下载，字段、步骤、来源引用和待确认/未执行状态核对通过；失败与未覆盖项保留。"
+    },
+    {
+      "id": "UN-0001-15",
+      "status": "已确认",
+      "goal": "将当前工程制作为可交给其他人使用的 Windows 安装程序。",
+      "constraints": "包含最新工作台和运行依赖。排除个人项目、业务数据、诊断日志和凭据。保留旧包和原正式工作台。",
+      "success_criteria": "提供独立 EXE、安装说明、SHA-256 和可转发归档，确认解出的程序文件对应当前工程，验证运行依赖、首次配置和新版 Excel 导入。"
     }
   ],
   "confirmed_facts": [
@@ -179,7 +186,9 @@
     "解包后使用包内verifyCandidate、readBuildInfo和server.start核验：包/源代码/HTTP构建均9b7f132246fa，随机端口和新数据目录，首页/JS/CSS均HTTP200，JS/CSS字节摘要与包相同，未配置模型、无任务；关闭后监听器与写锁释放。已使用禁联网注入fetch且调用计数0，不是Agent业务运行；实际日志validation/REQ-0001-candidate-runtime.log。",
     "解包精确文件清单和敏感文件名排除检查未发现用户数据/依赖目录/凭据文件；指定Key/token/私钥正则扫描0命中，仅限所列模式，不证明所有敏感内容不存在。该HTTP验证共享工作区node_modules，未运行新包安装器/Chromium/Python导入，不是干净Windows；PENDING_ACCEPTANCE不变，完整证据及限制见candidate-check.md。",
     "2026-10-28：用户反馈目标地址问题已恢复；用例助手曾可用后又不可用，并反馈启动窗口很快关闭。原包普通启动固定model=false与页面禁用资料框均有源码证据；远端启动窗口关闭原因尚无日志。正式4322配置/数据指纹保持，本轮1个合成QA项目，DOCX/Markdown上传201/READ，浏览器available=false故障注入验证资料选择与禁用发送；49项定向通过，模型POST为0。",
-    "用户提供的受企业保护DOCX在当前Python视角为552045字节且ZIP有效，在Node视角为553069字节且文件头非ZIP；Node上传长度与用户截图一致。只检查容器、摘要和解析返回码，未运行Office、未解密/导出文档正文或发送模型。pm-req源码提供标准解析失败后的本机Office只读后备，测试Agent当前没有此能力。"
+    "用户提供的受企业保护DOCX在当前Python视角为552045字节且ZIP有效，在Node视角为553069字节且文件头非ZIP；Node上传长度与用户截图一致。只检查容器、摘要和解析返回码，未运行Office、未解密/导出文档正文或发送模型。pm-req源码提供标准解析失败后的本机Office只读后备，测试Agent当前没有此能力。",
+    "2026-12-14 交付的程序版本为 0.2.0-native.20261214.3，独立安装 EXE 的 SHA-256 为 E45243547C982C7CF978802A36D3AB5E9492F8B643CD1A45DBD4978B1B225BDD。",
+    "R2 在浏览器使用后因 debug.log 触发二次启动校验失败。旧探针文件在本机两处消失，未能从相关 Windows 事件确定原因。R2 已撤回，不作为正式交付证据。"
   ],
   "inferences_and_open_questions": [
     "本轮默认最多两轮固定零模型回归；真实模型验证仅在明确所需目标和预算后有限执行，工具调用与供应商费用分列。无操作系统级隔离时不可宣称可安全运行任意页面/代码。",
@@ -412,6 +421,20 @@
         "不为本机测试修复或调整企业加密策略",
         "不自动提交、推送或公开发布"
       ]
+    },
+    {
+      "id": "DR-0001-18",
+      "status": "已实现",
+      "requirement": "生成带版本标识的独立中文安装器，确保分发内容与最新用例导入及工作台功能一致。",
+      "acceptance_criteria": [
+        "下载安装模板与工作台同字节，安装器产品版本匹配发行元数据。",
+        "校验文件范围、哈希及四个依赖作用域，不附带本机浏览器日志和账户信息。",
+        "使用最终 EXE 在新目录释放并核对运行文件，保留现有安装及快捷方式。"
+      ],
+      "constraints": [
+        "测试只使用正式 4322 服务，离线安装检查不启动新的工作台。",
+        "安装包供用户自行转交，不自动对外发送。"
+      ]
     }
   ],
   "design_decisions": [
@@ -603,6 +626,15 @@
       "status": "已确认",
       "summary": "生成会话只对local-office/PARTIAL、图片UNANALYZED且嵌图清单为空的DOCX使用已冻结文字，不重开原件ZIP；原字节摘要仍核验，普通DOCX插图继续解析及校验，MCP清单保留读取方式和图片缺口。",
       "rationale": "原件可被Word读取不代表原字节为普通ZIP；真实生成必须沿用冻结正文并暴露未覆盖图片。"
+    },
+    {
+      "id": "DD-0001-22",
+      "dr_ids": [
+        "DR-0001-18"
+      ],
+      "status": "已实现",
+      "summary": "从当前受控清单及四份锁文件组装完整运行目录。下载模板直接使用项目文件，旧 M3A 示例保留可读副本。构建排除浏览器诊断、缓存和已退出当前调用链的旧 COM 探针，保留内置 Python 读取器。已安装运行时仅额外允许已登记浏览器产生的固定日志和词典文件。安装器版本取自经校验的 release.json，文件验证模式仅向新目录静默释放。",
+      "rationale": "可核对实际分发字节，同时避免测试过程接管已有安装、创建快捷方式或启动应用。"
     }
   ],
   "interfaces_and_data_flow": [
@@ -612,7 +644,8 @@
     "本次无需设计变更，原因：仅新增既定升级说明的端到端存储/服务回归；真实Git旧运行时生成合成历史→停止→现有备份→新空目录→当前服务核验→新版结果独立归档→用升级前备份在旧运行时回退。不把新版数据反向迁移到旧版本。",
     "本次无需设计变更，原因：报告媒体验证只通过现有BrowserSession、Store和report生成隔离合成产物，再用浏览器检查；固定计划故障夹具明确标注，不传入模型，不代表业务验收。",
     "本次无需设计变更，原因：仅运行既有createCandidate/verifyCandidate并检查归档与解包后程序，应用/依赖/协议未修改；运行时依赖明确复用本工作区，不冒充干净安装。",
-    "v16：原资料上传→标准解析→非标准DOCX调用本机Word/WPS只读后备→PARTIAL来源快照；同源sources/office接口只接收provider与原件路径，不在资料快照保存本机完整路径，不触发模型。"
+    "v16：原资料上传→标准解析→非标准DOCX调用本机Word/WPS只读后备→PARTIAL来源快照；同源sources/office接口只接收provider与原件路径，不在资料快照保存本机完整路径，不触发模型。",
+    "v19 从工作区受控文件生成全量程序清单，再由 Inno Setup 生成单文件安装器。转发 ZIP 只含 EXE、中文说明与 SHA256.txt。"
   ],
   "module_document_impact": [
     "2026-09-26本轮实际修改安装启动、workbench认证/生成/复跑与harness运行链路；已同步docs/modules/test-workbench.md、docs/ai_engineering/03_interfaces.md、04_build_test.md、workbench/README.md。此前无模块变更说明均为历史阶段，不用于本次。",
@@ -626,12 +659,14 @@
     "本轮只制作交付物与操作手册，当前.4运行时代码、依赖、接口及数据语义不变，无需修改模块事实。",
     "本轮设备许可策略和便携打包模式有变，根试用说明及Windows便携包说明同步更新；业务脚本、数据、接口和模型密钥语义不变。",
     "v11更新试用说明和工作台模块的显式模型模式恢复/只读诊断说明；不改变业务范围、原授权和用户数据。",
-    "v16助手DOCX自动Office只读后备、同输入区原件路径和完整安装器边界已写入docs/modules/workbench-case-library.md；不修改企业加密策略或原D安装。"
+    "v16助手DOCX自动Office只读后备、同输入区原件路径和完整安装器边界已写入docs/modules/workbench-case-library.md；不修改企业加密策略或原D安装。",
+    "v19 的安装范围与验证明细见 workbench/qa/20261214-full-installer/REPORT.md。"
   ],
   "risks_and_rollback": [
     "工具拒绝是执行环境阻塞，用户业务授权不能替代环境许可；不修改工具安全配置。",
     "每修复独立commit便于定位/回退，保留旧任务和数据，不使用reset --hard或删除失败记录。",
-    "对话出现的Key不复制到命令参数、文件、日志、知识库或Git；优先用已有内存连接，建议用户轮换已暴露Key。"
+    "对话出现的Key不复制到命令参数、文件、日志、知识库或Git；优先用已有内存连接，建议用户轮换已暴露Key。",
+    "v19 以全新目录为验证边界。早期安装可能残留清单外文件，建议备份后选空目录，旧项目不自动迁移。原发行物未被替换。"
   ],
   "tasks": [
     {
@@ -1080,6 +1115,48 @@
       "task": "完整安装包包含受保护资料生成修复",
       "verification_ids": [
         "VT-0001-32"
+      ]
+    },
+    {
+      "id": "TK-0001-33",
+      "dr_ids": [
+        "DR-0001-18"
+      ],
+      "dd_ids": [
+        "DD-0001-22"
+      ],
+      "status": "已完成本机限定验证",
+      "task": "核对模板来源、浏览器缓存排除规则、依赖、安装器和启动保护。",
+      "verification_ids": [
+        "VT-0001-33"
+      ]
+    },
+    {
+      "id": "TK-0001-34",
+      "dr_ids": [
+        "DR-0001-18"
+      ],
+      "dd_ids": [
+        "DD-0001-22"
+      ],
+      "status": "已完成本机限定验证",
+      "task": "生成当前源码的单文件安装程序并核验版本与实际文件。",
+      "verification_ids": [
+        "VT-0001-34"
+      ]
+    },
+    {
+      "id": "TK-0001-35",
+      "dr_ids": [
+        "DR-0001-18"
+      ],
+      "dd_ids": [
+        "DD-0001-22"
+      ],
+      "status": "已完成本机限定验证",
+      "task": "从交付 EXE 在全新目录释放文件并完成离线组件与启动准备验证。",
+      "verification_ids": [
+        "VT-0001-35"
       ]
     }
   ],
@@ -1596,20 +1673,78 @@
         "skipped_count": 0,
         "log_path": "workbench/qa/20261029-protected-document-retest/generation-build-v3.log"
       }
+    },
+    {
+      "id": "VT-0001-33",
+      "dr_ids": [
+        "DR-0001-18"
+      ],
+      "confirmation_status": "已确认",
+      "execution_status": "集成测试通过",
+      "item": "核对模板来源、浏览器缓存排除规则、依赖、安装器和启动保护。",
+      "evidence_standard": "106 项专项工程检查通过，0 失败、0 跳过。",
+      "current_evidence": {
+        "command": "& \"$env:LOCALAPPDATA\\UITestAgent\\program\\runtime\\node\\node.exe\" --test --test-concurrency=1 --test-reporter=tap workbench/tests/windows-installer.test.mjs workbench/tests/portable-package.test.mjs workbench/tests/portable-office-profile.test.mjs workbench/tests/installer-runtime-home.test.mjs workbench/tests/native-install-delivery.test.mjs workbench/tests/python-wheel-packaging.test.mjs workbench/tests/local-python-reader.test.mjs workbench/tests/python-docx-reader.test.mjs workbench/tests/python-xlsx-reader.test.mjs workbench/tests/requirements-local-python.test.mjs workbench/tests/requirements-python-xlsx.test.mjs workbench/tests/case-import-source-isolation.test.mjs workbench/tests/case-python-xlsx.test.mjs workbench/tests/case-content-review.test.mjs",
+        "exit_code": 0,
+        "test_count": 106,
+        "failure_count": 0,
+        "skipped_count": 0,
+        "log_path": "workbench/qa/20261214-full-installer/r3-tests.log"
+      }
+    },
+    {
+      "id": "VT-0001-34",
+      "dr_ids": [
+        "DR-0001-18"
+      ],
+      "confirmation_status": "已确认",
+      "execution_status": "集成测试通过",
+      "item": "生成当前源码的单文件安装程序并核验版本与实际文件。",
+      "evidence_standard": "安装器编译退出码为 0。安装文件集、归档内容、程序清单及转发 ZIP 另有摘要验证。",
+      "current_evidence": {
+        "command": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File 'workbench/scripts/build-windows-installer.ps1' -ProgramRoot 'workbench/.local/pkg1214/d' -OutputDirectory 'workbench/.local/pkg1214/compiled-d' -Iscc \"$env:LOCALAPPDATA\\Programs\\Inno Setup 6\\ISCC.exe\"",
+        "exit_code": 0,
+        "test_count": 1,
+        "failure_count": 0,
+        "skipped_count": 0,
+        "log_path": "workbench/qa/20261214-full-installer/build.log"
+      }
+    },
+    {
+      "id": "VT-0001-35",
+      "dr_ids": [
+        "DR-0001-18"
+      ],
+      "confirmation_status": "已确认",
+      "execution_status": "集成测试通过",
+      "item": "从交付 EXE 在全新目录释放文件并完成离线组件与启动准备验证。",
+      "evidence_standard": "最终复测核对程序清单、.NET、四个依赖作用域、首次配置、本机 Word、Excel、Chromium 与 FFmpeg、再次启动准备。首轮 6/7 和随后 6 次文档复查另见验证报告。仅正式 4322 实例实际在线。",
+      "current_evidence": {
+        "command": "& 'workbench/.local/pkg1214/w/program/runtime/node/node.exe' --test-reporter=tap workbench/qa/20261214-full-installer/verify-installed.mjs workbench/.local/pkg1214/w/program workbench/.local/pkg1214/d",
+        "exit_code": 0,
+        "test_count": 7,
+        "failure_count": 0,
+        "skipped_count": 0,
+        "log_path": "workbench/qa/20261214-full-installer/installed-retest.log"
+      }
     }
   ],
   "verification_environment": {
-    "working_directory": "D:/01_AI工程/01_工程项目/ui-test-agent",
+    "working_directory": "本轮使用当前工程根目录，历史记录保留当时路径。",
     "commands": [
       "node tests/release-candidate-runtime.integration.mjs validation/REQ-0001-extracted-20260918-739f82ba/REQ-0001-candidate-20260918-739f82ba：4TAP（1父项+3模式）0失败/跳过，仅包内HTTP和关闭，不是4条业务用例。",
       "node tests/runtime-regression.mjs",
       "按影响运行真实Chromium集成文件；真实模型必须经过产品自身链路。",
-      "node --test tests/release-upgrade.integration.mjs"
+      "node --test tests/release-upgrade.integration.mjs",
+      "& \"$env:LOCALAPPDATA\\UITestAgent\\program\\runtime\\node\\node.exe\" --test --test-concurrency=1 --test-reporter=tap workbench/tests/windows-installer.test.mjs workbench/tests/portable-package.test.mjs workbench/tests/portable-office-profile.test.mjs workbench/tests/installer-runtime-home.test.mjs workbench/tests/native-install-delivery.test.mjs workbench/tests/python-wheel-packaging.test.mjs workbench/tests/local-python-reader.test.mjs workbench/tests/python-docx-reader.test.mjs workbench/tests/python-xlsx-reader.test.mjs workbench/tests/requirements-local-python.test.mjs workbench/tests/requirements-python-xlsx.test.mjs workbench/tests/case-import-source-isolation.test.mjs workbench/tests/case-python-xlsx.test.mjs workbench/tests/case-content-review.test.mjs",
+      "powershell.exe -NoProfile -ExecutionPolicy Bypass -File 'workbench/scripts/build-windows-installer.ps1' -ProgramRoot 'workbench/.local/pkg1214/d' -OutputDirectory 'workbench/.local/pkg1214/compiled-d' -Iscc \"$env:LOCALAPPDATA\\Programs\\Inno Setup 6\\ISCC.exe\"",
+      "& 'workbench/.local/pkg1214/w/program/runtime/node/node.exe' --test-reporter=tap workbench/qa/20261214-full-installer/verify-installed.mjs workbench/.local/pkg1214/w/program workbench/.local/pkg1214/d"
     ],
     "environment": [
       "2026-09-26当前唯一正式入口4322/workspace，原fresh25-b数据；Kimi合成目标4381，DeepSeek官方现有配置。",
       "Windows11 / PowerShell / Node22 / Chromium",
-      "4179恢复至构建653a95ecb090；未配置模型连接；仅本机合成目标"
+      "4179恢复至构建653a95ecb090；未配置模型连接；仅本机合成目标",
+      "2026-12-14 本机 Windows x64，Inno Setup 6.7.3，随包 Node.js 22.19.0、Python 3.14.10、Chromium 151.0.7922.34 和 DSH 0.2.0-rc.2。"
     ],
     "conclusion": [
       "2026-09-26当前4322时间保真续修：106工程项通过；新CASE02五步与原400–600ms已真实生成/独立审查/零模型复跑验证，原CASE03复跑正常。新增Harness1/2，26工具，1自测；最终呈现修正与执行逻辑字节一致证据分开。整体发布未达标；下列既往版本和未执行范围保留历史含义。",
@@ -1624,7 +1759,8 @@
       "上轮9b7f代码已形成带SHA的待验ZIP，解包HTTP运行身份一致且正常关闭；不含当前739f经验能力，不将共享依赖运行视为干净安装或整体可发布。",
       "最新REQ-0012已形成有限技术经验闭环：593项程序与52项重叠受影响验证0失败/跳过，默认observe。真实模型配对对照尚未运行，不能宣称学习收益或发布就绪。",
       "上一轮739f已补对应新待验ZIP及包内三模式HTTP实际验证，旧包仍保留。当时只增加可复跑包验证/证据；模型0调用、4179未动，不把共享主机依赖当作干净环境验收。",
-      "最新REQ-0008/A工程实现614项回归及其中21项正式专项无失败/跳过，真实模型调用0；原REQS-003固定计划执行不是Agent自主规划成功。源码为97fa构建，739f包及旧4179未切换，不以工程结果提升发布状态。"
+      "最新REQ-0008/A工程实现614项回归及其中21项正式专项无失败/跳过，真实模型调用0；原REQS-003固定计划执行不是Agent自主规划成功。源码为97fa构建，739f包及旧4179未切换，不以工程结果提升发布状态。",
+      "v19 完整 Windows x64 安装包 0.2.0-native.20261214.3 已构建。106 项工程检查、正式 4322 只读核对、安装器文件释放及最终 7 项离线复测通过。首次执行有一次合成 Word 读取报错，原件及新件交替复测 6 次通过，原因未定。未在第二台干净电脑上安装，未做原地覆盖升级或发布者签名。"
     ]
   },
   "trace_current": [
@@ -1883,6 +2019,30 @@
       "tk_id": "TK-0001-32",
       "vt_id": "VT-0001-32",
       "status": "限定实现与集成通过；业务确认及真实WPS待验"
+    },
+    {
+      "un_id": "UN-0001-15",
+      "dr_id": "DR-0001-18",
+      "dd_id": "DD-0001-22",
+      "tk_id": "TK-0001-33",
+      "vt_id": "VT-0001-33",
+      "status": "已完成本机限定验证"
+    },
+    {
+      "un_id": "UN-0001-15",
+      "dr_id": "DR-0001-18",
+      "dd_id": "DD-0001-22",
+      "tk_id": "TK-0001-34",
+      "vt_id": "VT-0001-34",
+      "status": "已完成本机限定验证"
+    },
+    {
+      "un_id": "UN-0001-15",
+      "dr_id": "DR-0001-18",
+      "dd_id": "DD-0001-22",
+      "tk_id": "TK-0001-35",
+      "vt_id": "VT-0001-35",
+      "status": "已完成本机限定验证"
     }
   ],
   "trace_history": [
@@ -1957,6 +2117,12 @@
       "link": "DR-0001-05 / TK-0001-05 / VT-0001-05",
       "status": "进行中",
       "notes": "9b7f候选ZIP逐项摘要、解包清单与隔离HTTP验证已完成；原VT整体仍未验收，不改变审批/模型/独立安装门槛。"
+    },
+    {
+      "version": 19,
+      "link": "UN-0001-15 / DR-0001-18 / DD-0001-22 / TK-0001-33..35 / VT-0001-33..35",
+      "status": "本机验证完成",
+      "notes": "本次保留旧安装器及既有试验结论，不将本机文件验证视为新电脑实装。"
     }
   ],
   "open_questions": [
@@ -2255,6 +2421,14 @@
       "description": "v18修复生成准备对受保护Office原件的ZIP重解析；54项相关工程通过，正式4322真实DSH读取102段、生成前端6/后端6条，用网页按钮下载两份Excel，55步骤和75引用核对通过；v3完整包57367文件与源码核验并编译成功。业务仍待确认、未执行，图片与真实WPS未验，新EXE未重复安装向导。",
       "impact": "修复生成准备对受保护原件的ZIP重解析；更新完整安装包，不改变原件与加密策略。",
       "confirmed_by": "用户明确要求继续同一加密文档，在AI用例助手实际生成一次用例并下载Excel验证整个流程"
+    },
+    {
+      "date": "2026-12-14",
+      "version": 19,
+      "type": "完整安装器",
+      "description": "v19 完整 Windows x64 安装包 0.2.0-native.20261214.3 已构建。106 项工程检查、正式 4322 只读核对、安装器文件释放及最终 7 项离线复测通过。首次执行有一次合成 Word 读取报错，原件及新件交替复测 6 次通过，原因未定。未在第二台干净电脑上安装，未做原地覆盖升级或发布者签名。",
+      "impact": "Windows 打包和安装核验、模板及分发说明。",
+      "confirmed_by": "用户要求将最新工程制作成安装包供他人使用。"
     }
   ]
 }

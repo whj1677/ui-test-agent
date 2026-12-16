@@ -31,6 +31,7 @@ import fs from 'node:fs/promises';
 import { createServiceIdentity, isolateStartupRegistries } from './service-identity.mjs';
 import { createServiceShutdown } from './service-shutdown.mjs';
 import { createServiceRestart } from './service-restart.mjs';
+import { createUpdateProbe } from './update-manager.mjs';
 import { CaseAssistantManager } from './case-assistant/manager.mjs';
 import { createCaseAssistantClient } from './case-assistant/dsh-client.mjs';
 import { WorkspaceStore, createWorkspaceQueue } from './requirements/workspace-store.mjs';
@@ -71,6 +72,15 @@ await startupPhase('LICENSE',()=>ensureLicensedStartup(deploymentPolicy));
 const paths = createPaths();
 const serviceInstanceId = `service-${randomUUID()}`;
 const serviceState = {accepting:true,shutting_down:false};
+const probeEnv = process.env.WORKBENCH_UPDATE_PROBE === '1' ? {
+  AGENT_UPDATE_PROBE_TOKEN:process.env.AGENT_UPDATE_PROBE_TOKEN,
+  AGENT_UPDATE_WATCH_PID:process.env.AGENT_UPDATE_WATCH_PID,
+} : null;
+if (probeEnv) {
+  delete process.env.AGENT_UPDATE_PROBE_TOKEN;
+  delete process.env.AGENT_UPDATE_WATCH_PID;
+  delete process.env.WORKBENCH_UPDATE_PROBE;
+}
 let requirementsManager = null;
 let caseAssistantManager = null;
 let backendManager;
@@ -305,10 +315,20 @@ const serviceRestart = createServiceRestart({serviceState,serviceIdentity,
   inFlightMutations:()=>serviceState.inFlightMutations || 0,onDrain:()=>drain()});
 manager.onStorageFault = (error,operation) => buildManager.reportStorageFault(error,operation);
 manager.otherActive = () => Boolean(nativeDshManager.storageFault || nativeDshManager.active||nativeDshManager.starting||buildManager.active||buildManager.starting||buildManager.storageFault||scriptOperations.active||scriptOperations.starting||batchManager.active||batchManager.starting||requirementsManager.active||requirementsManager.starting||caseAssistantManager?.active||caseAssistantManager?.starting||backendManager?.active || backendManager?.generationBatchActive || backendManager?.storageFault||demonstrations?.active||demonstrations?.starting);
-const server = createWorkbenchServer({ codegate, workspaceStore, workspaceQueue, workbenchWindow, nativeDshManager, frontendHandoffs, caseAssistantManager, demonstrations, projectEnvironments, projectTargetAccess, projectTrialAuthorization, backendManager, serviceState, serviceIdentity, serviceRestart, requirementsManager, scriptOperations, reportSnapshots, batchManager, store, manager, buildStore, buildManager, buildRevalidationStore, buildAssessmentStore, caseStore, caseManager, authSessions });
+const updateProbe = probeEnv ? createUpdateProbe({
+  env:probeEnv,
+  onCommit() {
+    codegate.start();
+    void workbenchWindow.open().catch(error => diagnostics.record('service','update.window.failed',{error},'error'));
+  },
+  onShutdown() {
+    void shutdown('update-probe').then(() => { if (process.connected) process.disconnect(); });
+  },
+}) : null;
+const server = createWorkbenchServer({ release:diagnosticRelease, updateProbe, codegate, workspaceStore, workspaceQueue, workbenchWindow, nativeDshManager, frontendHandoffs, caseAssistantManager, demonstrations, projectEnvironments, projectTargetAccess, projectTrialAuthorization, backendManager, serviceState, serviceIdentity, serviceRestart, requirementsManager, scriptOperations, reportSnapshots, batchManager, store, manager, buildStore, buildManager, buildRevalidationStore, buildAssessmentStore, caseStore, caseManager, authSessions });
 server.listen(port, host, () => {
   void diagnostics.record('service','ready',{service_instance_id:serviceIdentity.service_instance_id,source_sha256:serviceIdentity.source_sha256,configuration_sha256:serviceIdentity.configuration_sha256,data_root_sha256:serviceIdentity.data_root_sha256});
-  codegate.start();
+  if (!updateProbe) codegate.start();
   server.once('close', () => codegate.stop());
   serviceRestart.markReady();
   console.log(`Approved test workbench http://${host}:${port}`);
@@ -326,5 +346,5 @@ function shutdown(signal) {
 process.once('SIGINT', () => void shutdown('SIGINT'));
 process.once('SIGTERM', () => void shutdown('SIGTERM'));
 
-// Owned test/launcher IPC only; no HTTP shutdown endpoint.
+// Normal service shutdown is restricted to owned IPC and process signals.
 if (process.send) process.on('message', message => { if (message?.type === 'shutdown') void shutdown('owned-ipc').then(() => process.disconnect()); });

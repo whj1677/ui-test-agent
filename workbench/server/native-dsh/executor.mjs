@@ -208,7 +208,7 @@ export async function collectArtifacts(root) {
 }
 
 /** Owns one isolated execution. This is an execution boundary, not a hostile-code sandbox. */
-export async function executeNativeScript({ workspace, runDirectory, entry, purpose = 'case', caseId, baseUrl, storageState, accounts = [], readAccount, requestManualCheck, readManualChecks, browserExecutable, executionMode = 'FOREGROUND', signal, timeoutMs = 180_000, onProgress, onOwnedProcess, identity, frozenCaseContent, frozenSource, recordingDisplay, recordingPresentation }, { execute = runOwnedProcess, startMonitor = startCaseEvidenceMonitor, renderReplay, prepareRecorder = prepareWindowRecorder, finalizeEvidence = finalizeNativeEvidence } = {}) {
+export async function executeNativeScript({ workspace, runDirectory, entry, purpose = 'case', countsForCase = purpose === 'case', caseId, baseUrl, storageState, accounts = [], readAccount, requestManualCheck, readManualChecks, browserExecutable, executionMode = 'FOREGROUND', signal, timeoutMs = 540_000, onProgress, onOwnedProcess, identity, frozenCaseContent, frozenSource, recordingDisplay, recordingPresentation }, { execute = runOwnedProcess, startMonitor = startCaseEvidenceMonitor, renderReplay, prepareRecorder = prepareWindowRecorder, finalizeEvidence = finalizeNativeEvidence } = {}) {
   const started_at = new Date().toISOString();
   const result = { entry, purpose, status: 'ERROR', error: null, execution_mode: executionMode, started_at, finished_at: null, script_sha256: null, bundle_sha256: null, artifacts: [], tests: [], report: null };
   const budgetController = new AbortController();
@@ -265,6 +265,7 @@ export async function executeNativeScript({ workspace, runDirectory, entry, purp
       result.evidence_preflight = { ...mapping, business_execution_started: false };
       await atomicJson(path.join(root, 'evidence-preflight.json'), result.evidence_preflight);
       if (mapping.status !== 'BOUND') {
+        result.failure_category = 'EVIDENCE_CONTRACT_UNBOUND';
         result.evidence_mapping = mapping;
         result.evidence_errors = ['NATIVE_EVIDENCE_CONTRACT_UNBOUND'];
         throw Error('NATIVE_EVIDENCE_CONTRACT_UNBOUND');
@@ -282,7 +283,7 @@ export async function executeNativeScript({ workspace, runDirectory, entry, purp
     const reportPath = path.join(root, 'execution-report.json');
     const config = {
       testDir: snapshot, testMatch: null, grep: null, workers: 1, retries: 0, fullyParallel: false, forbidOnly: true,
-      timeout: Math.min(timeoutMs, 120_000), globalTimeout: timeoutMs+manualBudget, expect: { timeout: 10_000 },
+      timeout: Math.min(timeoutMs, 240_000), globalTimeout: (timeoutMs >= 540_000 ? 510_000 : timeoutMs) + manualBudget, expect: { timeout: 10_000 },
       outputDir: path.join(root, 'artifacts'), preserveOutput: 'always',
       reporter: [[path.join(here, 'reporter.mjs'), { outputFile: reportPath, caseId }]],
       use: { browserName: 'chromium', headless: background, video: 'on', trace: channel ? 'off' : 'on', screenshot: 'on', baseURL: baseUrl || undefined, launchOptions: browserExecutable ? { executablePath: browserExecutable } : {} },
@@ -293,7 +294,7 @@ export async function executeNativeScript({ workspace, runDirectory, entry, purp
       const evidenceConfigPath = path.join(privateDirectory, 'evidence-config.json');
       const recorderPrepared = background ? null : await prepareRecorder().catch(() => null);
       await fs.writeFile(evidenceConfigPath, JSON.stringify({ runDirectory: root, snapshot, entry, files: manifest.files,
-        identity: evidenceIdentity, caseContent: frozenCaseContent, manualPlan, accounts: accounts.map(({account,steps})=>({account,steps})), executionMode, timeoutMs, recorderPrepared, recordingDisplay, recordingPresentation }), { mode: 0o600 });
+        identity: evidenceIdentity, caseContent: frozenCaseContent, manualPlan, manualBudget, accounts: accounts.map(({account,steps})=>({account,steps})), executionMode, timeoutMs, recorderPrepared, recordingDisplay, recordingPresentation }), { mode: 0o600 });
       childEnv.NATIVE_EVIDENCE_CONFIG = evidenceConfigPath;
       config['@playwright/test'] = { babelPlugins: [[path.join(here, 'evidence-plugin.cjs'), { run_id: identity.run_id }]] };
     }
@@ -315,7 +316,7 @@ export async function executeNativeScript({ workspace, runDirectory, entry, purp
     }
     if (signal?.aborted) { result.status = 'CANCELLED'; result.error = 'NATIVE_CANCELLED_BEFORE_START'; return result; }
     onProgress?.({ type: 'execution_started', case_id: caseId, script_sha256: manifest.script_sha256, bundle_sha256: manifest.bundle_sha256 });
-    void diagnostics.record('browser','execution.started',{case_id:caseId,run_id:identity?.run_id,browser_executable:browserExecutable,execution_mode:executionMode});
+    void diagnostics.record('browser','execution.started',{case_id:caseId,run_id:identity?.run_id,purpose,counts_for_case:Boolean(countsForCase),browser_executable:browserExecutable,execution_mode:executionMode});
     if (result.evidence_preflight) result.evidence_preflight.business_execution_started = true;
     const child = await execute(command, args, {
       ...(owner && {terminate: () => stopOwnedJob(owner), onLifecycle: async event => {
@@ -345,12 +346,23 @@ export async function executeNativeScript({ workspace, runDirectory, entry, purp
     if (!owner && child.pid && (child.exitObserved === false && child.closeObserved === false ||
         process.platform === 'win32' && execute === runOwnedProcess && child.termination)) result.stop_unconfirmed = true;
     if (signal?.aborted || child.termination === 'cancelled') { result.status = 'CANCELLED'; result.error = 'NATIVE_EXECUTION_CANCELLED'; }
-    else if (child.termination === 'timeout' || result.report?.status === 'timedout') { result.status = 'TIMED_OUT'; result.error = 'NATIVE_EXECUTION_TIMED_OUT'; }
+    else if (child.termination === 'timeout' || result.report?.status === 'timedout') {
+      result.status = 'TIMED_OUT'; result.error = 'NATIVE_EXECUTION_TIMED_OUT'; result.failure_category = 'GLOBAL_TIMEOUT';
+    } else if (result.tests.some(test => test.status === 'timedout')) {
+      result.status = 'TIMED_OUT'; result.error = 'NATIVE_CASE_TIMED_OUT'; result.failure_category = 'TEST_TIMEOUT';
+    }
     else if (child.error || child.termination || child.observerError || !result.report?.finished_at || child.outputComplete === false) { result.status = 'ERROR'; result.error = child.error ? errorText(child.error) : child.observerError ? errorText(child.observerError) : child.termination ? 'NATIVE_EXECUTION_TERMINATED' : 'NATIVE_EXECUTION_REPORT_INCOMPLETE'; }
-    else if (!result.tests.length) { result.status = 'ERROR'; result.error = 'NATIVE_CASE_NOT_EXECUTED'; }
+    else if (!result.tests.length) {
+      result.status = 'ERROR'; result.error = 'NATIVE_CASE_NOT_EXECUTED';
+      result.failure_category = result.report.errors.length || result.report.collection_error ? 'TEST_COLLECTION_FAILED' : 'TEST_NOT_EXECUTED_OR_FILTERED';
+      if (result.evidence_preflight) result.evidence_preflight.business_execution_started = false;
+    }
     else if (result.tests.some(test => !test.title.includes(caseId) || test.status === 'skipped')) { result.status = 'FAILED'; result.error = 'NATIVE_CASE_SKIPPED_OR_MISMATCHED'; }
     else if (child.exitCode === 0 && result.report.status === 'passed' && result.tests.every(test => test.status === 'passed' && test.expected_status === 'passed')) result.status = 'PASSED';
-    else { result.status = 'FAILED'; result.error = result.tests.flatMap(test => test.errors || []).join('\n').slice(0, 12000) || result.report.errors?.join('\n') || 'NATIVE_TEST_FAILED'; }
+    else {
+      result.status = 'FAILED'; result.failure_category = 'ASSERTION_FAILED';
+      result.error = result.tests.flatMap(test => test.errors || []).join('\n').slice(0, 12000) || result.report.errors?.join('\n') || 'NATIVE_TEST_FAILED';
+    }
     const evidenceInput = { root, result, identity: evidenceIdentity, caseContent: frozenCaseContent };
     let canReplay = false;
     if (evidenceIdentity && !result.stop_unconfirmed) {
@@ -365,7 +377,10 @@ export async function executeNativeScript({ workspace, runDirectory, entry, purp
       else if(autoFailed && result.status==='PASSED'){result.status='FAILED';result.error='NATIVE_TEST_FAILED';}
       else if(!autoFailed && result.manual_checks.some(check=>['UNABLE','TIMED_OUT','INTERRUPTED','CANCELLED'].includes(check.status)) && !['CANCELLED','ERROR','TIMED_OUT'].includes(result.status)){
         result.status='INCOMPLETE';result.error='MANUAL_ASSERTION_NOT_CONFIRMED';
-      }else if(result.status==='PASSED' && manualPlan.some(step=>!checks.some(check=>check.order===step.order&&check.status==='PASSED'))){result.status='INCOMPLETE';result.error='MANUAL_ASSERTION_MISSING';}
+      }else if(result.status==='PASSED' && manualPlan.some(step=>!checks.some(check=>check.order===step.order&&check.status==='PASSED'))){
+        result.status='INCOMPLETE';result.error='MANUAL_ASSERTION_MISSING';
+        result.evidence_errors.push(result.error);
+      }
     }catch{result.status='ERROR';result.error='MANUAL_CHECK_PERSISTENCE_UNCONFIRMED';}
     if (budgetController.signal.aborted) {
       result.status = 'ERROR';
@@ -422,7 +437,12 @@ export async function executeNativeScript({ workspace, runDirectory, entry, purp
       }
     }
     onProgress?.({ type: 'execution_finished', status: result.status, error: result.error, case_id: caseId });
-    void diagnostics.record('browser','execution.finished',{case_id:caseId,status:result.status,error:result.error},result.status==='PASSED'?'info':'warn');
+    void diagnostics.record('browser','execution.finished',{
+      case_id:caseId, run_id:identity?.run_id || null, purpose, counts_for_case:Boolean(countsForCase), status:result.status, error:result.error,
+      business_execution_started:result.evidence_preflight ? Boolean(result.evidence_preflight.business_execution_started) : null,
+      evidence_status:result.evidence_status || null, discovered_tests:result.report?.discovered_tests ?? null,
+      executed_tests:result.tests.length, failure_category:result.failure_category || null,
+    },result.status==='PASSED'?'info':'warn');
   }
   return result;
 }

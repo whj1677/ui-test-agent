@@ -1,10 +1,24 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { nativeConsoleModel, nativeScriptAvailability, nativeScriptsHtml, nativeRecordsHtml, nativeTasksHtml, loadNativeConsole } from '../web-v2/native-console-view.js';
+import { nativeConsoleModel, nativeScriptAvailability, nativeScriptsHtml, nativeRecordsHtml, nativeTasksHtml, loadNativeConsole, nativeEvidenceHtml } from '../web-v2/native-console-view.js';
 
 const project={project_id:'p',cases:[{case_id:'c',current_version:2,versions:[{version:1,content_sha256:'old'},{version:2,content_sha256:'ABC'}]}]};
 const record=(run_id,status,started_at,extra={})=>({project_id:'p',case_id:'c',external_id:'TC-001',case_version:2,content_sha256:'abc',task_id:'t',run_id,status,started_at,purpose:'case',counts_for_case:true,binding_status:'CURRENT',source:{available:true,script_url:'/api/case-library/projects/p/native-dsh/tasks/t/files/source'},...extra});
 const script=(id,created_at,extra={})=>({...record(id,'PASSED',created_at),script_id:id,created_at,run_ids:[id],latest_run_id:id,...extra});
+
+test('native run views preserve multiline step text and display the ordinal once',()=>{
+  const steps=[{order:1,action:'1. 打开列表\n  • 保留筛选条件',expected:'（1）显示列表\n  - 条件仍有效'}];
+  const row=record('numbered','PASSED','2026-10-01',{frozen_case_content:{steps}});
+  const cards=nativeEvidenceHtml(project,row);
+  assert.match(cards,/>1\. 打开列表\n  • 保留筛选条件<\/button>/);
+  assert.match(cards,/<dd>显示列表\n  - 条件仍有效<\/dd>/);
+  const continuous=nativeEvidenceHtml(project,{...row,files:[{file_id:'video',file_name:'test-recording.webm',
+    kind:'trial_video',url:'/api/case-library/projects/p/native-dsh/tasks/t/files/video'}]});
+  assert.match(continuous,/<th scope="row">1<\/th><td>打开列表\n  • 保留筛选条件<\/td><td>显示列表\n  - 条件仍有效<\/td>/);
+  assert.match(continuous,/<ol><li><h4 class="preserve-text">打开列表\n  • 保留筛选条件 · /);
+  assert.equal(steps[0].action,'1. 打开列表\n  • 保留筛选条件');
+  assert.equal(steps[0].expected,'（1）显示列表\n  - 条件仍有效');
+});
 
 test('summary cards defer full evidence and scope requests without leaking options to fetch',async()=>{
   const row=record('run-deferred','FAILED','2026-10-01',{evidence_deferred:true,assertion_coverage:{total:4,actual:3,missing:1}});
@@ -12,6 +26,19 @@ test('summary cards defer full evidence and scope requests without leaking optio
   assert.match(html,/data-native-detail=/);assert.match(html,/run_id=run-deferred/);assert.match(html,/展开后读取本次完整步骤/);assert.doesNotMatch(html,/<video/);
   const signal=new AbortController().signal;
   await loadNativeConsole(project,async(url,options)=>{assert.match(url,/view=summary&case_id=c&case_version=2$/);assert.equal(options.signal,signal);assert.equal(options.caseId,undefined);return {project_id:'p'};},{caseId:'c',caseVersion:2,signal});
+});
+
+test('single-task summary scopes the URL and forwards only fetch options',async()=>{
+ const signal=new AbortController().signal,requests=[];
+ const data=await loadNativeConsole(project,async(url,options)=>{requests.push([url,options]);return {project_id:'p'};},{taskId:'t/1&2',signal});
+ assert.equal(data.load_error,undefined);
+ assert.deepEqual(requests,[['/api/case-library/projects/p/native-dsh/console?view=summary&task_id=t%2F1%262',{signal}]]);
+});
+test('a formal ERROR counts as failed and has the localized failure badge',()=>{
+ const model=nativeConsoleModel(project,{records:[record('error','ERROR','2026-10-01')]});
+ assert.equal(model.failed,1);
+ assert.equal(model.passed,0);
+ assert.match(nativeRecordsHtml(project,model),/badge danger">执行异常/);
 });
 
 test('project history names the full frontend scope while task filtering keeps its actual scope',()=>{

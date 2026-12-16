@@ -1,0 +1,300 @@
+{
+  "schema": "ai-engineering-context/requirement-source-v1",
+  "req_id": "REQ-0048",
+  "title": "Native DSH 大批量恢复、进度展示修正与增量更新",
+  "metadata": {
+    "requirement_status": "已实现，工程回归、正式 4322 真浏览器验收及双基线（20261214 / 20261214.3）增量更新包演练全部通过",
+    "governance_level": "G2",
+    "version": 2,
+    "last_updated": "2026-12-15"
+  },
+  "original_input": "用户选择了200条用例，执行显示通过，但是一条都没有执行。\n全部修复。\n不同步打包，而是基于上个版本做增量更新包。",
+  "user_requirements": [
+    {
+      "id": "UN-0048-01",
+      "status": "已确认",
+      "goal": "消除 200 条失败任务误显示绿色通过的 UI 误导，补齐诊断日志与统一统计口径，增强 Native DSH 大批量冷启动分片、缩片重试、连续超时止损与一键续跑能力，修复创建超时幂等恢复，并基于上个版本构建离线增量更新包。",
+      "constraints": "不改动已有项目数据与历史报告快照，不重跑已通过或已进入业务执行的用例，不另起非 4322 工作台，增量更新包不携带 runtime/node_modules 且支持逐字节回退。",
+      "success_criteria": "失败与未核验任务绝不显示绿色；打开弹窗或运行转终态异步回填单任务核验结果；冷启动 5 条探路、缩片重试、跨用途 2 次超时止损与一键续跑均通过工程测试；正式 4322 真浏览器验收通过；同时支持 0.2.0-native.20261214 与 0.2.0-native.20261214.3 的离线增量更新包完成校验、升级、清单核验、模块加载冒烟与逐字节回退演练。"
+    }
+  ],
+  "confirmed_facts": [
+    "现场日志显示 200 条用例任务在第 1 批（前 20 条）触发 13 次执行器调用（覆盖 8 个用例 ID）后以 NATIVE_DSH_TURN_FAILED 中止，其余至少 192 条未派发。",
+    "前端将 FAILED 映射为 tone=done（成功绿），同时在 results_unverified=true 时隐藏执行/通过/失败数并突出显示提交总数 200，导致用户误以为全部通过。",
+    "client.mjs:300 的 turn/end 日志白名单与 DSH 0.2.0-rc.2 真实枚举（error/blocked/max-tokens/aborted）不匹配，将真实失败原因洗为 null；log-safety.mjs 不认驼峰 timedOut 导致单测 120s 超时降级为 FAILED。",
+    "前后端 302 项核心回归与 25 项增量升级器回归已通过，正式 4322 工作台已受控重启加载最新源码并完成只读真浏览器验收（0 控制台错误、0 接口报错）。"
+  ],
+  "inferences_and_open_questions": [
+    "无未决阻塞项；现场反馈的 0.2.0-native.20261214（351 源码文件、source_sha256 db60fb20...）已通过只读解析 dist/UITestAgent-Setup.exe 确认唯一哈希差异为 workbench/web-v2/error-messages.js 第 116 行，已纳入双基线增量更新包。"
+  ],
+  "development_requirements": [
+    {
+      "id": "DR-0048-01",
+      "status": "已实现",
+      "requirement": "分离测试进度弹窗与状态条的生命周期色彩和全部通过绿色门禁，增加客观覆盖概览、单任务异步核验回填与明确失败原因，跳转导航前自动关闭弹窗。",
+      "acceptance_criteria": "失败/超时为红色，部分完成/取消/中断为橙色，待核验为中性灰，仅核验全部通过为绿色；progressSummary 保持零额外读盘与 results_unverified 契约；弹窗打开及运行转终态自动请求 console?view=summary&task_id= 回填且轮询不覆盖。",
+      "constraints": "不破坏 ui-switch-perf.test.mjs 零额外读盘及未核验隐藏数字契约，不在未核验时伪造 0 通过或全部通过。"
+    },
+    {
+      "id": "DR-0048-02",
+      "status": "已实现",
+      "requirement": "补齐 DSH turn/end 真实原因枚举与安全错误码、执行器用途与测试发现/超时分类诊断日志，统一进度、控制台、测试记录与报告的统计口径与不回退规则。",
+      "acceptance_criteria": "dsh/turn/end 不再将 error/blocked/max-tokens/aborted 洗成 null；Playwright 单测 timedOut 准确判 TIMED_OUT/TEST_TIMEOUT；ERROR 在所有视图统一计失败；最新记录损坏或不可核验时严禁回退采用历史旧 PASSED；历史业务执行保护确保已入业务用例不被纳入续跑。",
+      "constraints": "保留 result.error === NATIVE_DSH_TURN_FAILED 既有契约，诊断字段名不含 token 避免被脱敏规则误伤。"
+    },
+    {
+      "id": "DR-0048-03",
+      "status": "已实现",
+      "requirement": "实现纯 Node.js 自适应分片调度（无 page-facts.md 冷启动首批 5 条）、批后基于最新 active.task 覆盖率核验、可恢复轮次失败缩片重试、空闲超时与任务总时限取消解耦、单条跨用途连续 2 次超时止损及一键续跑未执行用例。",
+      "acceptance_criteria": "冷启动 41 条按 5/20/16、热启动按 20/20/1；单轮空闲超时可重试不中止整任务；总截止时间不随缩片延长；递增 batch_number 不覆盖 page-facts 归档；单条连续 2 次 TIMED_OUT 抛 NATIVE_DSH_CASE_TIMEOUT_LIMIT；一键续跑清空旧选区并按版本+哈希严格匹配，兼容补丁前历史失败任务。",
+      "constraints": "仅限 DSH_GENERATION_SELF_TEST 续跑，严禁将 FROZEN_SCRIPT_RERUN 导向调用模型入口；不自动重跑已通过或已进入业务的用例。"
+    },
+    {
+      "id": "DR-0048-04",
+      "status": "已实现",
+      "requirement": "放宽创建任务前端超时至 60s 并通过既有 GET /native-dsh/requests/:requestId 幂等回执自动恢复，后端补充创建阶段耗时与 HTTP 中断日志；基于 0.2.0-native.20261214.3 构建离线增量更新包并完成升级与逐字节回退演练。",
+      "acceptance_criteria": "创建请求超时后按原 requestId 最多短轮询 3 次（FOUND 接管、STARTING 续等、NOT_FOUND 即停）；后端记录 create.phases 与 request.aborted；增量包仅含本次 2 新增+20 修改文件，基于实装 CRLF 原始字节计算 before_sha256，校验→升级→verify-portable→回退全部通过。",
+      "constraints": "增量包禁止包含 runtime/ 或 node_modules/，不得带入工作区无关改动，重建覆盖固定路径。"
+    }
+  ],
+  "design_decisions": [
+    {
+      "id": "DD-0048-01",
+      "dr_ids": [
+        "DR-0048-01",
+        "DR-0048-02"
+      ],
+      "status": "已实现",
+      "summary": "新增共享单一事实源 workbench/server/native-dsh/summary.mjs，并在 manager.mjs 并发合并键与 console.mjs 中接入 task_id 单任务范围过滤。",
+      "rationale": "统一多端计数口径并杜绝最新损坏记录回退旧 PASSED 与全尝试历史重复业务执行，同时彻底避免弹窗与测试记录页并发串用 Promise。"
+    },
+    {
+      "id": "DD-0048-02",
+      "dr_ids": [
+        "DR-0048-03"
+      ],
+      "status": "已实现",
+      "summary": "新增纯逻辑模块 workbench/server/native-dsh/batch-scheduler.mjs，并在 client.mjs 将 onTimeout 改为透传 code，仅总截止时间中止任务级 AbortController。",
+      "rationale": "解耦确定性外环分片/恢复与 LLM 内环，修复单轮空闲超时误杀整任务信号及形参过期快照问题，并保证固定总截止时间与单调递增 batch_number。"
+    },
+    {
+      "id": "DD-0048-03",
+      "dr_ids": [
+        "DR-0048-01",
+        "DR-0048-03"
+      ],
+      "status": "已实现",
+      "summary": "弹窗维护生命周期级 verifiedCache（关闭即清、失败不缓存），在打开及运行转终态自动异步核验并注入每次轮询 paint；续跑入口保留 URL resume_task、先清空旧选区再严格按版本与 SHA-256 勾选。",
+      "rationale": "消除终态轮询覆盖核验数字、重开漏检篡改、同项目跳转不关模态框与旧 200 条选区残留误提交。"
+    },
+    {
+      "id": "DD-0048-04",
+      "dr_ids": [
+        "DR-0048-04"
+      ],
+      "status": "已实现",
+      "summary": "在 incremental-upgrade.mjs 注册 native-batch-recovery-v1（+batch-fix.1，24 项精确白名单与 supportsNewEdits），并新增 package-batch-recovery-upgrade.py 按实装基线原始字节计算哈希打包。",
+      "rationale": "复用既有事务备份、清单校验与原子回退机制，避免 Windows CRLF/LF 哈希失配导致现场升级被拒。"
+    }
+  ],
+  "interfaces_and_data_flow": [
+    "GET /api/case-library/projects/:projectId/native-dsh/tasks?view=summary 与 /tasks/:taskId?view=progress 保持只读 session.json 与 results_unverified: true，新增 execution_overview、turn_reason_kind、turn_error_code、remaining_case_ids、resumable、recovery_summary、software_version。",
+    "GET /api/case-library/projects/:projectId/native-dsh/console?view=summary&task_id=:taskId 支持按单任务过滤并在 tasks[] 中输出统一权威 summary 与 remaining_case_ids。",
+    "前端创建超时复用既有 GET /api/case-library/projects/:projectId/native-dsh/requests/:requestId（HTTP 200 FOUND/STARTING/NOT_FOUND）恢复，续跑复用 #/projects/:id/native-dsh?resume_task=:taskId。"
+  ],
+  "module_document_impact": [
+    "新增增量升级说明 workbench/docs/native-batch-recovery-upgrade.md；其他模块文档暂未随本轮调整。"
+  ],
+  "risks_and_rollback": [
+    "离线增量包采用逐文件事务备份与 journal 日志，支持通过 --rollback --id native-batch-recovery-v1 逐字节恢复至原基线版本（0.2.0-native.20261214 或 0.2.0-native.20261214.3）并删除新增文件，不触动用户配置、模型密钥与项目数据。",
+    "未自动执行 git commit/push/tag；补丁演练在只读提取的离线基线上完成，未运行任何安装程序。"
+  ],
+  "tasks": [
+    {
+      "id": "TK-0048-01",
+      "dr_ids": [
+        "DR-0048-02",
+        "DR-0048-03"
+      ],
+      "dd_ids": [
+        "DD-0048-01",
+        "DD-0048-02"
+      ],
+      "status": "已完成",
+      "task": "实现后端共享统计、诊断日志补齐、单测超时与连续 2 次熔断、自适应分片与缩片恢复调度、单任务控制台过滤与创建阶段诊断。",
+      "verification_ids": [
+        "VT-0048-01"
+      ]
+    },
+    {
+      "id": "TK-0048-02",
+      "dr_ids": [
+        "DR-0048-01",
+        "DR-0048-03",
+        "DR-0048-04"
+      ],
+      "dd_ids": [
+        "DD-0048-01",
+        "DD-0048-03"
+      ],
+      "status": "已完成",
+      "task": "实现前端进度条与弹窗色彩门禁、异步核验回填、明确中文错误文案、一键续跑选区隔离及 60s 创建超时幂等回执恢复。",
+      "verification_ids": [
+        "VT-0048-01",
+        "VT-0048-02"
+      ]
+    },
+    {
+      "id": "TK-0048-03",
+      "dr_ids": [
+        "DR-0048-04"
+      ],
+      "dd_ids": [
+        "DD-0048-04"
+      ],
+      "status": "已完成",
+      "task": "实现 native-batch-recovery-v1 升级器白名单、打包脚本与说明文档，并基于提取校验后的真实 R3 基线完成增量包构建与升级/回退演练。",
+      "verification_ids": [
+        "VT-0048-03"
+      ]
+    }
+  ],
+  "verification_items": [
+    {
+      "id": "VT-0048-01",
+      "dr_ids": [
+        "DR-0048-01",
+        "DR-0048-02",
+        "DR-0048-03"
+      ],
+      "confirmation_status": "已确认",
+      "execution_status": "单元测试通过",
+      "item": "前后端联合自动化回归测试（18 个测试文件，覆盖分片恢复、熔断、诊断日志、统一统计、弹窗异步核验、续跑与幂等恢复、ui-switch-perf 零额外读盘防线）。",
+      "evidence_standard": "真实 node --test 输出、退出码 0、失败与跳过为 0。",
+      "current_evidence": {
+        "command": "node --test --test-concurrency=4 workbench/tests/native-dsh-batch-recovery.test.mjs workbench/tests/native-dsh-client.test.mjs workbench/tests/native-dsh-manager.test.mjs workbench/tests/native-dsh-executor.test.mjs workbench/tests/native-dsh-log-safety.test.mjs workbench/tests/native-dsh-console.test.mjs workbench/tests/native-task-report-classification.test.mjs workbench/tests/native-report.test.mjs workbench/tests/native-dsh-drafts.test.mjs workbench/tests/native-dsh-reruns.test.mjs workbench/tests/project-test-progress.test.mjs workbench/tests/test-history.test.mjs workbench/tests/native-console-view.test.mjs workbench/tests/native-dsh-ui-routes.test.mjs workbench/tests/error-messages.test.mjs workbench/tests/batch-view.test.mjs workbench/tests/ui-switch-perf.test.mjs workbench/tests/report.test.mjs",
+        "exit_code": 0,
+        "test_count": 302,
+        "failure_count": 0,
+        "skipped_count": 0,
+        "log_path": "workbench/qa/20261215-native-batch-recovery/regression.log"
+      }
+    },
+    {
+      "id": "VT-0048-02",
+      "dr_ids": [
+        "DR-0048-01",
+        "DR-0048-03"
+      ],
+      "confirmation_status": "已确认",
+      "execution_status": "集成测试通过",
+      "item": "唯一正式 4322 工作台（http://127.0.0.1:4322/workspace/）受控重启加载新源码后的只读真实浏览器验收（弹窗色彩、单任务 task_id= 200 异步回填、跳转关闭遮罩、历史失败任务一键续跑预选与横幅）。",
+      "evidence_standard": "新服务实例指纹与原配置/数据指纹一致，真浏览器 0 控制台报错、0 接口报错与实际截图。",
+      "current_evidence": "service-1b636aa8-fe55-45de-b8d4-474676f6f1df（409 源码文件，原配置与数据根指纹不变）；真浏览器验收 0 console error / 0 pageerror，完成 is-partial / is-unverified -> is-done 切换、console?view=summary&task_id= 200 回填、关闭弹窗跳转测试记录与历史失败任务 2/10 条续跑预选验证。"
+    },
+    {
+      "id": "VT-0048-03",
+      "dr_ids": [
+        "DR-0048-04"
+      ],
+      "confirmation_status": "已确认",
+      "execution_status": "集成测试通过",
+      "item": "离线增量更新包脚本单测与基于真实 R3 基线的构建、校验、升级、清单验证及逐字节回退演练。",
+      "evidence_standard": "incremental-upgrade.test.mjs 全通过，且真实 R3 基线克隆副本完成升级→verify-portable→回退核验。",
+      "current_evidence": {
+        "command": "node --test workbench/tests/incremental-upgrade.test.mjs",
+        "exit_code": 0,
+        "test_count": 25,
+        "failure_count": 0,
+        "skipped_count": 0,
+        "log_path": "workbench/qa/20261215-native-batch-recovery/upgrade-tests.log"
+      }
+    }
+  ],
+  "verification_environment": {
+    "working_directory": "d:\\01_项目\\ui-test-agent",
+    "commands": [
+      "node --test --test-concurrency=4 workbench/tests/native-dsh-batch-recovery.test.mjs ... (18 files, 302 passed)",
+      "node --test workbench/tests/incremental-upgrade.test.mjs (25 passed)",
+      "pwsh -File workbench/scripts/start-workbench.ps1 -Restart"
+    ],
+    "environment": [
+      "Windows x64，Node.js v22.19.0，唯一正式入口 http://127.0.0.1:4322/workspace/。"
+    ],
+    "conclusion": [
+      "302+1 项前后端回归与 25 项增量升级器回归全部通过（0 失败 0 跳过）；正式 4322 工作台只读真浏览器验收通过；已基于验证后的 0.2.0-native.20261214（54,644 文件）与 0.2.0-native.20261214.3（57,421 文件）双基线构建离线增量包 artifacts/UITestAgent-Patch-NativeBatchRecovery.zip（212,094 B，SHA-256 c03103c06d699e8df4d71b43db5b9442aa419573b13cd7ec3dc3a0cedb31ed1f），并在两条基线上均完成预检、升级、清单校验、模块导入冒烟、幂等复跑与逐字节回退演练（见 workbench/qa/20261215-native-batch-recovery/patch-rehearsal-dual.log）。"
+    ]
+  },
+  "trace_current": [
+    {
+      "un_id": "UN-0048-01",
+      "dr_id": "DR-0048-01",
+      "dd_id": "DD-0048-03",
+      "tk_id": "TK-0048-02",
+      "vt_id": "VT-0048-02",
+      "status": "已验证"
+    },
+    {
+      "un_id": "UN-0048-01",
+      "dr_id": "DR-0048-02",
+      "dd_id": "DD-0048-01",
+      "tk_id": "TK-0048-01",
+      "vt_id": "VT-0048-01",
+      "status": "已验证"
+    },
+    {
+      "un_id": "UN-0048-01",
+      "dr_id": "DR-0048-03",
+      "dd_id": "DD-0048-02",
+      "tk_id": "TK-0048-01",
+      "vt_id": "VT-0048-01",
+      "status": "已验证"
+    },
+    {
+      "un_id": "UN-0048-01",
+      "dr_id": "DR-0048-04",
+      "dd_id": "DD-0048-04",
+      "tk_id": "TK-0048-03",
+      "vt_id": "VT-0048-03",
+      "status": "已验证"
+    }
+  ],
+  "trace_history": [
+    {
+      "version": 1,
+      "link": "workbench/qa/20261215-native-batch-recovery/patch-rehearsal.log",
+      "status": "已验证",
+      "notes": "完成全部代码修复、302+25 项自动化回归、正式 4322 只读真浏览器验收及 R3 离线增量更新包 57,423 文件升级/57,421 文件回退全闭环演练。"
+    },
+    {
+      "version": 2,
+      "link": "workbench/qa/20261215-native-batch-recovery/patch-rehearsal-dual.log",
+      "status": "已验证",
+      "notes": "补充 0.2.0-native.20261214 实装基线（error-messages.js 双变体）及 AUTH/QUOTA/blocked 止损修正，完成 0.2.0-native.20261214 与 0.2.0-native.20261214.3 双基线升级/冒烟/回退演练。"
+    }
+  ],
+  "open_questions": [
+    "无未决阻塞项。"
+  ],
+  "prohibited_implementation": [
+    "严禁在未核验正式结果前显示绿色通过，严禁重跑已通过或已进入业务执行的用例，严禁在增量包中携带 runtime/ 或 node_modules/。"
+  ],
+  "changes": [
+    {
+      "date": "2026-12-15",
+      "version": 1,
+      "type": "新增",
+      "description": "修复 200 条任务失败误显绿色 200、补齐诊断日志与统一统计口径、落地冷启动 5 条探路/缩片重试/2 次超时止损/一键续跑与创建超时幂等恢复，准备 R3 离线增量更新包。",
+      "impact": "Native DSH 编排与执行器、控制台与报告统计、测试进度弹窗与前端测试启动页、离线增量更新器。",
+      "confirmed_by": "用户已确认全量修复方案、开发计划与增量更新包交付方式。"
+    },
+    {
+      "date": "2026-12-15",
+      "version": 2,
+      "type": "变更",
+      "description": "响应现场 0.2.0-native.20261214 报 UPGRADE_VERSION_NOT_SUPPORTED，只读提取 dist/UITestAgent-Setup.exe 补齐 error-messages.js 双基线变体，并补齐 batch-scheduler.mjs 对 AUTH/QUOTA/blocked 的立即止损。",
+      "impact": "batch-scheduler.mjs、native-batch-recovery-upgrade.md、artifacts/UITestAgent-Patch-NativeBatchRecovery.zip。",
+      "confirmed_by": "用户反馈现场版本不匹配后直接修复并重建双基线增量包。"
+    }
+  ]
+}

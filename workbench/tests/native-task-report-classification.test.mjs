@@ -127,3 +127,42 @@ test('undated historical attempts retain append order and a later confirmed run 
   const resolved=await f.snapshot('confirmed-after-unknown');
   assert.equal(resolved.counts.passed,1);assert.equal(resolved.entries[0].run_id,confirmed.run.id);
 });
+
+test('native reports preserve a preflight error without retrying or counting an older pass',async t=>{
+  const f=await fixture(t),failed=await f.add({status:'ERROR'});
+  failed.run.error='NATIVE_CASE_NOT_EXECUTED';
+  await f.save();
+  const unstarted=await f.snapshot('case-never-started');
+  assert.equal(unstarted.counts.not_run,1);
+  assert.equal(unstarted.counts.failed,0);
+  assert.equal(unstarted.entries[0].reason,failed.run.error);
+  assert.equal(unstarted.entries[0].source_run_id,failed.run.id);
+  assert.equal((await nativeReportRecords(f.manager,f.project.project_id))[0].status,'NOT_RUN');
+
+  await f.add({at:'2026-10-31T00:00:00Z'});
+  await f.save();
+  const protectedCase=await f.snapshot('prior-business-run');
+  assert.equal(protectedCase.entries[0].source_run_id,failed.run.id);
+  assert.equal(protectedCase.entries[0].result,'INCOMPLETE');
+  assert.equal(protectedCase.counts.incomplete,1);
+  assert.equal(protectedCase.counts.passed,0);
+  assert.equal(protectedCase.counts.failed,0);
+  assert.equal(protectedCase.counts.not_run,0);
+  assert.equal((await nativeReportRecords(f.manager,f.project.project_id))[0].status,'INCOMPLETE');
+  assert.deepEqual(await f.snapshot('case-never-started'),unstarted);
+});
+
+test('report and console agree on both timeout spellings and process errors',async t=>{
+  const f=await fixture(t),{run}=await f.add();
+  for (const status of ['TIMED_OUT','TIMEDOUT','ERROR']) {
+    run.status=status;
+    await f.save();
+    const report=await f.snapshot('failed-'+status);
+    const {tasks}=await f.manager.console(f.project.project_id,{summary:true});
+    assert.equal(report.counts.failed,1);
+    assert.equal(report.counts.executed,1);
+    assert.equal(tasks[0].summary.failed_count,1);
+    assert.equal(tasks[0].summary.formal_executed_count,1);
+    assert.deepEqual(tasks[0].remaining_case_ids,[]);
+  }
+});

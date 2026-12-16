@@ -4,6 +4,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {execFile} from 'node:child_process';
+import {createHash} from 'node:crypto';
 import {promisify} from 'node:util';
 import {fileURLToPath} from 'node:url';
 const exec=promisify(execFile);
@@ -12,13 +13,16 @@ test('installer upgrades the previous registered directory without making versio
   assert.match(script,/AppId=\{\{ACB05159-C0F8-4B5B-8E57-6F734FA1A2AC\}/);
   assert.match(script,/UsePreviousAppDir=yes/);assert.match(script,/UsePreviousGroup=yes/);
   assert.doesNotMatch(script,/请选择新的安装位置|所选位置已有测试工作台/);
-  assert.match(script,/DefaultDirName=\{localappdata\}\\UITestAgent\s/);
+  assert.match(script,/DefaultDirName=\{code:DefaultInstallDir\}/);
+  assert.match(script,/ExpandConstant\('\{localappdata\}\\UITestAgent'\)/);
 });
-test('upgrade closes exact installed resources through Restart Manager and preserves mutable data',()=>{
+test('upgrade and uninstall require a normal exit and never force close processes',()=>{
   assert.doesNotMatch(script,/\[InstallDelete\]|\[UninstallDelete\]|taskkill|Stop-Process/i);
-  assert.match(script,/CloseApplications=force/);assert.match(script,/CloseApplicationsFilter=\*\.exe,\*\.dll/);assert.match(script,/RestartApplications=no/);
-  const prepare=script.slice(script.indexOf('function PrepareToInstall'),script.indexOf('function InitializeUninstall'));
-  assert.doesNotMatch(prepare,/工作台仍在运行|127\.0\.0\.1:4322/);assert.match(script,/Flags: ignoreversion recursesubdirs createallsubdirs/);
+  assert.match(script,/CloseApplications=no/);assert.match(script,/RestartApplications=no/);
+  assert.match(script,/function WorkbenchRunning[\s\S]*'GET', 'http:\/\/127\.0\.0\.1:4322\/api\/health'[\s\S]*Request.SetProxy\(1\)/);
+  assert.match(script,/function PrepareToInstall[\s\S]*else if WorkbenchRunning then\s+Result := '工作台仍在运行/);
+  assert.match(script,/function InitializeUninstall[\s\S]*Result := not WorkbenchRunning/);
+  assert.match(script,/Flags: ignoreversion recursesubdirs createallsubdirs/);
 });
 test('silent installer does not launch a second workbench during verification',()=>{
   const section=script.slice(script.indexOf('[Run]'),script.indexOf('[Code]'));
@@ -30,15 +34,50 @@ test('payload verification cannot register an uninstall entry, replace shortcuts
   assert.match(script,/CreateUninstallRegKey=not VerifyFilesOnly/);
   const icons=script.slice(script.indexOf('[Icons]'),script.indexOf('[Run]')).split(/\r?\n/).filter(line=>line.startsWith('Name:'));
   assert.equal(icons.length,2);
-  for(const icon of icons) assert.match(icon,/Check: not VerifyFilesOnly/);
+  const launch=script.slice(script.indexOf('[Run]'),script.indexOf('[Code]'));
+  for(const shortcut of [...icons,launch]) {
+    assert.match(shortcut,/Check: not VerifyFilesOnly/);
+    assert.ok(shortcut.includes('Filename: "{app}\\updater\\WorkbenchUpdater.exe"; Parameters: "launch --config ""{app}\\updater\\install-config.json"""'));
+  }
   assert.match(script,/\{param:VerifyFilesOnly\|0\}.*= '1'/);
-  assert.match(script,/if VerifyFilesOnly and \(not WizardSilent or .*\{param:DIR\|\}.* or DirExists\(ExpandConstant\('\{app\}'\)\)\)/);
+  assert.match(script,/if VerifyFilesOnly then\s+begin\s+if not WizardSilent or .*\{param:DIR\|\}.* or DirExists\(ExpandConstant\('\{app\}'\)\)/);
+  assert.match(script,/Length\(ExpandConstant\('\{app\}'\)\) > 52/);
+  assert.match(script,/DestDir: "\{code:ProgramDir\}"/);
+  assert.match(script,/function ProgramDir[\s\S]*if VerifyFilesOnly then\s+Result := ExpandConstant\('\{app\}'\)\s+else\s+Result := ExpandConstant\('\{app\}\\program'\)/);
+  assert.match(script,/Source: "\{#UpdaterExe\}"; DestDir: "\{app\}\\updater"; .*Check: not VerifyFilesOnly/);
+  assert.match(script,/procedure CurStepChanged[^]*?begin\s+if VerifyFilesOnly then Exit/);
+});
+
+test('installer generates the updater config with fixed service URLs and protected paths',()=>{
+  const config=script.split('Config := ')[1].split(';')[0]
+    .replaceAll(' + Root + ', " + 'D:\\\\中文 安装' + ")
+    .split(/\s*\+\s*/).map(literal=>literal.slice(1,-1)).join('');
+  const entry='workbench\\scripts\\native-entry.mjs';
+  const service='http://127.0.0.1:4322';
+  assert.deepEqual(JSON.parse(config),{
+    schema:'agent-updater-config/v1',app_id:'ui-test-agent',app_name:'测试工作台',
+    install_root:'D:\\中文 安装',program_dir:'D:\\中文 安装\\program',updates_dir:'D:\\中文 安装\\updates',
+    hub_url:'{#HubUrl}',manifest_rel_path:'portable-manifest.json',release_rel_path:'workbench/release.json',
+    protected_paths:['workbench/.local','workbench/scripts/start-workbench.local.json'],
+    launch_exe:'runtime\\node\\node.exe',launch_args:[entry,'launch'],probe_args:[entry,'launch','--no-open','--update-probe'],
+    health_url:service+'/api/health',commit_url:service+'/api/update/commit',shutdown_url:service+'/api/update/probe-shutdown',
+    browser_url:service+'/workspace/',probe_timeout_sec:600,sqlite_db_path:''
+  });
+  assert.match(script,/SaveStringToFile\(ExpandConstant\('\{app\}\\updater\\install-config.json'\), UTF8Encode\(Config\)/);
+});
+
+test('postinstall reconciles full program tree against new manifest with backup and protected paths',()=>{
+  assert.match(script,/CurStep = ssPostInstall then[\s\S]*WriteInstallConfig;[\s\S]*CleanupProgramTree;/);
+  assert.match(script,/postinstall-cleanup --program [\s\S]*--new-manifest [\s\S]*--backup-dir [\s\S]*updates\\backups\\postinstall[\s\S]*--protect "workbench\/\.local" --protect "workbench\/scripts\/start-workbench.local.json"[\s\S]*Exec\(ExpandConstant\('\{app\}\\updater\\WorkbenchUpdater.exe'\)/);
 });
 
 test('the installer version follows the verified program release',async()=>{
   const builder=await fs.readFile(new URL('../scripts/build-windows-installer.ps1',import.meta.url),'utf8');
   assert.match(builder,/Join-Path \$ProgramRoot 'workbench\/release\.json'/);
   assert.match(builder,/\/DAppBuildVersion=\$\(\$release\.version\)/);
+  assert.ok(builder.includes('D:\\01_项目\\agent-release-hub\\updater\\dist\\WorkbenchUpdater.exe'));
+  assert.match(builder,/\$HubUrl='http:\/\/192\.168\.1\.249:8900'/);
+  assert.match(builder,/\/DUpdaterExe=\$UpdaterExe" "\/DHubUrl=\$HubUrl/);
   assert.match(script,/AppVersion=\{#AppBuildVersion\}/);
   assert.match(script,/VersionInfoProductTextVersion=\{#AppBuildVersion\}/);
   assert.match(script,/VersionInfoVersion=\{#AppFileVersion\}/);

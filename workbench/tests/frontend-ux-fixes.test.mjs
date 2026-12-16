@@ -83,6 +83,81 @@ test('CodeGate header, case filters and saved reports fit desktop viewports', as
   }
 });
 
+async function codegateFixture(t) {
+  const page = await fixture(t, '#/projects/project-12345678/cases');
+  const responses = {
+    config: {authenticated:true}, alerts: [], projects: [], 'project-12345678': {cases:[]},
+    state: {binding:{requirement_title:'需求', synced_prd_version:1}, watch:{}, missing_req_ids:[], cases:{}},
+    'sync-cases': {},
+  };
+  let pending;
+  await page.route('**/api/**', async route => {
+    const endpoint = new URL(route.request().url()).pathname.split('/').pop();
+    if (endpoint === pending?.endpoint) await pending.promise;
+    await route.fulfill({json:responses[endpoint]});
+  });
+  await page.evaluate(async () => {
+    showPage('<div id="codegate-project"></div><div id="codegate-alert"></div><button id="codegate-connection"></button>' +
+      '<dialog id="codegate-dialog"></dialog><div id="toast" class="toast" role="status"></div>');
+    await import('/codegate.js');
+  });
+  const summary = page.locator('.cg-pill summary');
+  await summary.waitFor();
+  async function start(action, endpoint) {
+    pending = {endpoint, ...Promise.withResolvers()};
+    await summary.click();
+    await page.locator(`#codegate-project [data-cg="${action}"]`).click();
+    return pending.resolve;
+  }
+  return {page, summary, start};
+}
+
+test('CodeGate 全量同步立即反馈，刷新后仍在忙碌且完成时明确提示', async t => {
+  const {page, summary, start} = await codegateFixture(t);
+  const sync = page.locator('[data-cg=sync]');
+  const finish = await start('sync', 'sync-cases');
+  assert.match(await page.locator('#toast.visible').innerText(), /正在.*同步/);
+  assert.match(await summary.innerText(), /同步中/);
+  assert.ok(await sync.isDisabled());
+  await page.evaluate(() => {
+    window.oldPill = $('.cg-pill');
+    document.dispatchEvent(new Event('codegate-page'));
+  });
+  await page.waitForFunction(() => !oldPill.isConnected);
+  assert.match(await summary.innerText(), /同步中/);
+  assert.ok(await sync.isDisabled());
+  finish();
+  await page.waitForFunction(() => !$('[data-cg=sync]').disabled);
+  assert.doesNotMatch(await summary.innerText(), /同步中/);
+  assert.match(await page.locator('#toast.visible:not(.error)').innerText(), /完成.*同步|同步.*成功/);
+});
+
+test('CodeGate keeps sync success distinct from a subsequent refresh error and translates the code', async t => {
+  const {page, start} = await codegateFixture(t);
+  const finish = await start('sync', 'sync-cases');
+  await page.route('**/codegate/state', route => route.fulfill({status:503, json:{error:'CASE_ASSISTANT_UNAVAILABLE'}}));
+  finish();
+  const error = await page.locator('#toast.visible.error').innerText();
+  assert.match(error, /完成.*同步.*刷新失败.*AI 用例助手尚未启用/);
+  assert.doesNotMatch(error, /CASE_ASSISTANT_UNAVAILABLE/);
+});
+
+test('CodeGate 设置、关联和变更影响在请求期间显示加载弹窗，状态栏在内容上方', async t => {
+  const {page, start} = await codegateFixture(t);
+  const dialog = page.locator('#codegate-dialog');
+  for (const [action, endpoint, ready] of [
+    ['settings', 'config', 'save'], ['bind', 'projects', 'bind-save'], ['impact', 'state', 'pull-impact'],
+  ]) {
+    const finish = await start(action, endpoint);
+    assert.ok(await dialog.isVisible(), action);
+    assert.match(await dialog.locator('.cg-loading[role=status]').innerText(), /正在读取/);
+    finish();
+    await dialog.locator(`[data-cg="${ready}"]`).waitFor();
+    assert.equal(await dialog.locator('header + #codegate-message[role=status] + section').count(), 1);
+    await dialog.locator('[data-cg=close]').click();
+  }
+});
+
 test('01 · both legacy task pollers cancel timers and discard a terminal read after leaving', async t => {
   const page = await fixture(t);
   await page.addScriptTag({content:part('async function renderBuildTasksRoute(', 'function failureSummary(')});
@@ -281,6 +356,77 @@ test('08 · assistant startup retry repeats reads in place and unlocks the origi
   await page.getByRole('button',{name:'重新加载'}).click();
   assert.deepEqual(await page.evaluate(()=>[attempts,composer===$('[data-ca-text]'),composer.readOnly,$('[data-ca-send]').disabled,$('[data-ca-upload]').disabled]),[2,true,false,false,false]);
   await page.evaluate(()=>leave());
+});
+
+test('assistant focus refresh keeps chat nodes, expanded details and scroll position while a turn completes', async t => {
+  const page = await fixture(t);
+  await page.addScriptTag({content:workspaceFacade.toString()});
+  await page.addStyleTag({content:'.ca-feed {height:120px;overflow:auto} .ca-message {min-height:90px}'});
+  const result = await page.evaluate(async () => {
+    const {renderCaseAssistant} = await import('/case-assistant.js');
+    const requirementsApi = workspaceFacade({conversation_id:'c'});
+    const assistant = requirementsApi.state('p').assistant;
+    Object.assign(assistant, {selected_turn_id:'A', selected_draft_indices:[0]});
+    const first = {id:'A', status:'COMPLETED', user_message_id:'m0', questions:['范围？'], checks:{issues:['检查提示']}};
+    const conversation = {id:'c', active_turn_id:'B', turns:[first, {id:'B', status:'RUNNING'}],
+      messages:Array.from({length:6}, (_,i) => ({id:'m'+i, role:'user', text:'消息'+i}))};
+    let reads = 0;
+    const leave = await renderCaseAssistant({project:{project_id:'p'}, showPage, requirementsApi,
+      assistantApi:{list:async () => ({conversations:[]}), get:async () => { reads++; return structuredClone(conversation); }}});
+    const refresh = async () => {
+      document.dispatchEvent(new Event('visibilitychange'));
+      window.dispatchEvent(new Event('focus'));
+      await new Promise(resolve => setTimeout(resolve, 0));
+    };
+    const feed = $('.ca-feed'), message = $('.ca-message'), checks = $('.ca-checks'), progress = $('[data-ca-cancel]');
+    $('.ca-history-questions').open = checks.open = true;
+    feed.scrollTop = 80;
+    await refresh();
+    const unchanged = [reads, message.isConnected, checks.isConnected, progress.isConnected,
+      $('.ca-history-questions').open, checks.open, feed.scrollTop];
+    conversation.turns[1].stage = 'GENERATING';
+    feed.scrollTop = feed.scrollHeight - feed.clientHeight - 12;
+    const nearBottom = feed.scrollTop;
+    await refresh();
+    const progressOnly = [message.isConnected, checks.isConnected, feed.scrollTop === nearBottom];
+    conversation.messages.push({id:'m6', role:'assistant', text:'生成完成'});
+    conversation.turns[1].status = 'COMPLETED';
+    conversation.active_turn_id = null;
+    await refresh();
+    const completed = [assistant.selected_turn_id, assistant.selected_draft_indices, $('[data-ca-turn]').value,
+      $('.ca-history-questions').open, feed.scrollTop === feed.scrollHeight - feed.clientHeight];
+    assistant.selected_turn_id = 'A'; // A late workspace snapshot still has the original selection.
+    await refresh();
+    const selected = $('[data-ca-turn]').value;
+    await leave();
+    return {unchanged, progressOnly, completed, selected};
+  });
+  assert.deepEqual(result.unchanged, [2, true, true, true, true, true, 80]);
+  assert.deepEqual(result.progressOnly, [true, true, true]);
+  assert.deepEqual(result.completed, ['B', [], 'B', true, true]);
+  assert.equal(result.selected, 'B');
+});
+
+test('assistant editing preserves other expanded previews, checks and the terminal error', async t => {
+  const page = await fixture(t);
+  await page.addScriptTag({content:workspaceFacade.toString()});
+  const states = await page.evaluate(async () => {
+    const {renderCaseAssistant} = await import('/case-assistant.js');
+    const turn = {id:'A', status:'FAILED', partial_draft:true, error:'CASE_ASSISTANT_DSH_FAILED',
+      cases:[{title:'A', original:{title:'原始稿'}}, {title:'B'}], checks:{issues:['核对']}};
+    const leave = await renderCaseAssistant({project:{project_id:'p'}, showPage, requirementsApi:workspaceFacade({conversation_id:'c'}),
+      assistantApi:{list:async () => ({conversations:[]}), get:async () => ({id:'c', turns:[turn], messages:[]})}});
+    const expanded = () => [...document.querySelectorAll('[data-ca-results] details')].map(n => n.open);
+    for (const node of document.querySelectorAll('[data-ca-results] details:not(details details)')) node.open = true;
+    $('[data-ca-edit="0"]').click();
+    const editing = expanded();
+    $('[data-ca-cancel-edit]').click();
+    const cancelled = expanded();
+    await leave();
+    return {editing, cancelled};
+  });
+  assert.deepEqual(states.editing, [true, true, true, true]);
+  assert.deepEqual(states.cancelled, [true, true, true, false, true]);
 });
 
 test('09 · case and page selection update counts, actions and script link without repaint or scrolling',async t=>{

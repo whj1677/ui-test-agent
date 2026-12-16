@@ -21,6 +21,7 @@ export async function nativeDshRoute({ request, response, url, manager, sendJson
   let value, status = 200;
   if (!parts.length && method === 'GET') value = await manager.describe(projectId);
   else if (parts.length === 1 && parts[0] === 'console' && method === 'GET') value = await manager.console(projectId, {
+    taskId: url.searchParams.get('task_id') || undefined,
     caseId: url.searchParams.get('case_id') || undefined,
     caseVersion: url.searchParams.has('case_version') ? Number(url.searchParams.get('case_version')) : undefined,
     runId: url.searchParams.get('run_id') || undefined, summary: url.searchParams.get('view') === 'summary',

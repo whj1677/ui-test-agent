@@ -215,6 +215,7 @@
 }
 
 .case-assistant .ca-feed {
+  overscroll-behavior: contain;
   flex: 1 1 auto;
   min-height: 0;
   padding: 20px clamp(16px, 2vw, 28px);
@@ -595,6 +596,7 @@
 [data-ca-edit-status]:empty { display: none; }
 
 .ca-draft-pane {
+  overscroll-behavior: contain;
   padding: 16px clamp(12px, 1.6vw, 20px);
   container-type: inline-size;
 }

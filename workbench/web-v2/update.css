@@ -1,0 +1,67 @@
+#update-check.has-update::after {
+  content: "";
+  width: 7px;
+  height: 7px;
+  margin-left: auto;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+#update-badge, #update-mode {
+  display: inline-block;
+  padding: 4px 10px;
+  border: 0;
+  border-radius: var(--r-pill);
+  background: var(--accent-soft);
+  color: var(--accent-link);
+  font-size: 12px;
+  font-weight: 600;
+}
+#update-badge { white-space: nowrap; }
+#update-badge:hover { background: var(--accent); color: white; }
+
+.update-banner {
+  position: fixed;
+  z-index: 40;
+  inset-inline-end: 16px;
+  inset-block-end: 16px;
+  width: min(360px, calc(100vw - 32px));
+  box-sizing: border-box;
+  padding: 16px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--r-panel);
+  background: var(--surface);
+  box-shadow: var(--sh-panel);
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+.update-banner h2 { margin: 0 0 6px; font-size: 16px; }
+.update-banner p { margin: 4px 0; color: var(--text-body); font-size: 13px; }
+.update-banner-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+
+#update-dialog {
+  width: min(440px, 92vw);
+  padding: 26px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--r-panel);
+  box-shadow: var(--sh-overlay);
+  background: var(--surface);
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+#update-dialog::backdrop { background: rgba(0, 0, 0, .28); }
+#update-title { font-size: 21px; line-height: 1.3; margin: 0 0 14px; }
+#update-versions { margin: 0 0 8px; font-weight: 600; font-variant-numeric: tabular-nums; }
+#update-dialog h3 { margin: 20px 0 6px; font-size: 14px; }
+#update-notes {
+  max-height: 26vh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  color: var(--text-body);
+  white-space: pre-wrap;
+}
+#update-dialog .update-hint { color: var(--muted); font-size: 12px; margin: 16px 0; }
+#update-progress { display: block; width: 100%; accent-color: var(--accent); }
+#update-status { margin: 8px 0 0; font-variant-numeric: tabular-nums; white-space: pre-line; }
+#update-status.update-error { color: var(--danger); }
+#update-dialog footer { display: flex; justify-content: flex-end; gap: 10px; margin-top: 22px; }

@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createNativeDshClient } from '../server/native-dsh/client.mjs';
+import { diagnostics, diagnosticValue } from '../server/diagnostics.mjs';
 
 const workspace = process.cwd();
 const e = (seq, type, data = {}) => ({ seq, type, time: 1000 + seq, data });
@@ -228,6 +229,55 @@ test('returns real turn failure rather than the previous successful reply', asyn
   assert.equal(result.busy, false);
 });
 
+test('turn diagnostics and results preserve safe structured reasons and batch context', async t => {
+  const logs = [], batchMeta = { batch_number: 3, batch_total: 4, batch_size: 5, batch_attempt: 2, session_restarted: true };
+  t.mock.method(diagnostics, 'record', (component, event, data) => {
+    if (component === 'dsh' && event.startsWith('turn/')) logs.push(diagnosticValue(data));
+  });
+  for (const kind of ['completed', 'aborted', 'blocked', 'error', 'max-tokens', 'interrupted', 'forked', 'failed', 'cancelled']) {
+    const host = mockHost({ states: ({ requestId }) => {
+      const state = turn(prior, requestId, { reason: kind });
+      state.events.at(-1).data.reason.error = { code: 'AUTH_EXPIRED.v1-2', detail: 'private failure details' };
+      return state;
+    } });
+    const events = [];
+    const result = await clientFor(host).run({ workspace, prompt: 'task', batchMeta, onEvent: event => events.push(event) });
+    assert.equal(result.error, kind === 'completed' ? null : ['aborted', 'interrupted'].includes(kind) ? 'NATIVE_DSH_INTERRUPTED' : 'NATIVE_DSH_TURN_FAILED');
+    assert.equal(result.turn_reason_kind, kind);
+    assert.equal(result.turn_error_code, 'AUTH_EXPIRED.v1-2');
+    assert.deepEqual(logs.slice(-2).map(row => row.batch_number), [3, 3]);
+    const end = logs.at(-1);
+    assert.equal(end.reason, kind);
+    assert.equal(end.turn_error_code, result.turn_error_code);
+    assert.equal(end.turn, 2);
+    assert.equal(end.seen_prompt, true);
+    assert.equal(end.queued_prompt, true);
+    assert.equal(events.at(-1).turn_reason_kind, kind);
+    assert.equal(events.at(-1).session_restarted, true);
+    assert.ok(!JSON.stringify({ result, logs, events }).includes('private failure details'));
+  }
+});
+
+test('unknown turn reasons expose only bounded diagnostic labels and safe codes', async t => {
+  const logs = [];
+  t.mock.method(diagnostics, 'record', (_, event, data) => { if (event === 'turn/end') logs.push(data); });
+  for (const [kind, code, raw] of [['future-v2', 'private details', 'future-v2'], ['private details', 'X'.repeat(81)], ['x'.repeat(41), ['AUTH_DENIED']]]) {
+    const host = mockHost({ states: ({ requestId }) => {
+      const state = turn(prior, requestId, { reason: kind });
+      state.events.at(-1).data.reason.error = { code };
+      return state;
+    } });
+    const result = await clientFor(host).run({ workspace, prompt: 'task' });
+    assert.equal(result.error, 'NATIVE_DSH_TURN_FAILED');
+    assert.equal(result.turn_reason_kind, 'UNKNOWN');
+    assert.equal(result.turn_error_code, null);
+    assert.equal(logs.at(-1).reason, 'UNKNOWN');
+    assert.equal(logs.at(-1).raw_reason_kind, raw);
+    assert.equal(logs.at(-1).turn_error_code, null);
+    assert.ok(!JSON.stringify({ result, logs }).includes('private details'));
+  }
+});
+
 test('pre-step rejection can close claimed input without producing a user/message', async () => {
   const host = mockHost({ states: ({ requestId }) => {
     const rows = turn(prior, requestId, { reason: 'blocked' }).events.filter(event => !['user/message', 'assistant/message'].includes(event.type) || event.seq <= 4);
@@ -428,11 +478,100 @@ test('pwsh final nonzero exit footer counts as a failure without treating body e
 });
 
 
+test('new events prevent silence but cannot extend the substantive progress budget', async t => {
+  let clock = 0;
+  t.mock.method(Date, 'now', () => clock);
+  const host = mockHost({ states: ({ requestId, count, cancelled }) => {
+    if (count && !cancelled) clock += 60_000;
+    const state = turn(prior, requestId, { end: false });
+    for (let i = 0; i < count; i++) state.events.push(e(state.events.length, 'step/start', { turn: 2 }));
+    if (cancelled || count > 15) state.events.push(e(state.events.length, 'turn/end', { turn: 2, reason: { kind: 'aborted' } }));
+    return state;
+  } });
+  const result = await clientFor(host).run({ workspace, prompt: 'task', progressToken: () => 0 });
+  assert.equal(result.error, 'NATIVE_DSH_NO_PROGRESS_TIMEOUT');
+  assert.equal(result.stop_confirmed, true);
+  assert.equal(clock, 15 * 60_000);
+});
+
+test('execution receipts extend both watchdogs beyond the former task deadline', async t => {
+  let clock = 0, receipts = 0;
+  t.mock.method(Date, 'now', () => clock);
+  const host = mockHost({ states: ({ requestId, count, cancelled }) => {
+    if (count) { clock += 4 * 60_000; receipts++; }
+    return turn(prior, requestId, { end: count === 9 || cancelled });
+  } });
+  const result = await clientFor(host, { substantiveIdleTimeoutMs: 5 * 60_000 })
+    .run({ workspace, prompt: 'task', progressToken: () => receipts });
+  assert.equal(result.error, null);
+  assert.equal(clock, 36 * 60_000);
+});
+
+test('pending approvals have their own timeout and require a confirmed stop', async t => {
+  let clock = 0;
+  t.mock.method(Date, 'now', () => clock);
+  const host = mockHost({ states: ({ requestId, count, cancelled }) => {
+    if (count && !cancelled) clock += 50;
+    const state = turn(prior, requestId, { end: false });
+    state.events.push(e(state.events.length, 'approval/asked', { id: 'a' }));
+    if (cancelled || count > 2) state.events.push(e(state.events.length, 'turn/end', { turn: 2, reason: { kind: 'aborted' } }));
+    return state;
+  } });
+  const timeouts = [];
+  const result = await clientFor(host, { idleTimeoutMs: 10, substantiveIdleTimeoutMs: 20, approvalWaitTimeoutMs: 100 })
+    .run({ workspace, prompt: 'task', onTimeout: code => timeouts.push(code) });
+  assert.equal(result.error, 'NATIVE_DSH_APPROVAL_TIMEOUT');
+  assert.deepEqual(timeouts, [result.error]);
+  assert.equal(result.stop_confirmed, true);
+  assert.equal(clock, 100);
+});
+
+test('poll retries allow three consecutive failures, reset on success and never resubmit', async t => {
+  const schedule = globalThis.setTimeout;
+  let retries = 0;
+  t.mock.method(globalThis, 'setTimeout', (fn, ms) => {
+    if (ms === 1000) retries++;
+    return schedule(fn, 0);
+  });
+  for (const failPermanently of [false, true]) {
+    retries = 0;
+    const host = mockHost({ states: ({ requestId, count }) => {
+      if (failPermanently || count % 4 !== 3) throw Error('connection reset');
+      return turn(prior, requestId, { end: count === 7 });
+    } });
+    const result = await clientFor(host).run({ workspace, prompt: 'task' });
+    assert.equal(result.error, failPermanently ? 'NATIVE_DSH_CONNECTION_FAILED' : null);
+    assert.equal(result.busy, failPermanently);
+    assert.equal(retries, failPermanently ? 3 : 6);
+    assert.equal(host.calls.filter(call => call.method === 'session/prompt').length, 1);
+  }
+});
+
+test('stopping during a polling retry cancels the delay and confirms the owned turn', async t => {
+  const controller = new AbortController(), schedule = globalThis.setTimeout;
+  let retryStarted = false, elapsed = false;
+  t.mock.method(globalThis, 'setTimeout', (fn, ms) => {
+    if (ms !== 1000) return schedule(fn, ms);
+    retryStarted = true;
+    queueMicrotask(() => controller.abort());
+    return schedule(() => { elapsed = true; fn(); }, 10);
+  });
+  const host = mockHost({ states: ({ requestId, cancelled }) => {
+    if (!cancelled) throw Error('connection reset');
+    return turn(prior, requestId, { reason: 'aborted' });
+  } });
+  const result = await clientFor(host).run({ workspace, prompt: 'task', signal: controller.signal });
+  assert.equal(result.error, 'NATIVE_DSH_CANCELLED');
+  assert.equal(result.stop_confirmed, true);
+  assert.equal(retryStarted, true);
+  assert.equal(elapsed, false);
+});
+
 test('diagnostic journal captures a zero-exit Chromium error and redacts credentials while preserving tool verdict', async t => {
   const fs=await import('node:fs/promises'),os=await import('node:os'),path=await import('node:path');
   const {configureDiagnostics}=await import('../server/diagnostics.mjs');
   const root=await fs.mkdtemp(path.join(os.tmpdir(),'dsh-diagnostic-test-'));
-  t.after(()=>{assert.equal(path.dirname(path.resolve(root)),path.resolve(os.tmpdir()));assert.ok(path.basename(root).startsWith('dsh-diagnostic-test-'));return fs.rm(root,{recursive:true,force:true});});
+  test.after(async()=>{await journal.flush();assert.equal(path.dirname(path.resolve(root)),path.resolve(os.tmpdir()));assert.ok(path.basename(root).startsWith('dsh-diagnostic-test-'));return fs.rm(root,{recursive:true,force:true});});
   const journal=configureDiagnostics({root,programRoot:workspace,version:'fixture'});
   const host=mockHost({states:({requestId})=>{
     const state=turn(prior,requestId,{end:false});
@@ -487,8 +626,10 @@ test('empty snapshots expire after five idle minutes and cancel gets a fresh 15-
     if(url.endsWith('/session/cancel'))cancelAt=[clock,cancelBudget];
     return host.fetchImpl(url,options);
   };
-  const result=await clientFor(host,{fetchImpl,requestTimeoutMs:60000,cancelTimeoutMs:undefined}).run({workspace,prompt:'task'});
+  const timeouts=[];
+  const result=await clientFor(host,{fetchImpl,requestTimeoutMs:60000,cancelTimeoutMs:undefined}).run({workspace,prompt:'task',onTimeout:code=>timeouts.push(code)});
   assert.equal(result.error,'NATIVE_DSH_NO_PROGRESS_TIMEOUT');
+  assert.deepEqual(timeouts,[result.error]);
   assert.equal(result.stop_confirmed,true);
   assert.deepEqual(cancelAt,[400000,15000]);
 });
@@ -508,7 +649,7 @@ test('approvals and controlled execution pause idle time; a registered reply ref
     if(count===8 || cancelled)add('turn/end',{turn:2,reason:{kind:'completed'}});
     return state;
   }});
-  const result=await clientFor(host,{idleTimeoutMs:100}).run({workspace,prompt:'task',
+  const result=await clientFor(host,{idleTimeoutMs:100,substantiveIdleTimeoutMs:100}).run({workspace,prompt:'task',
     isExternallyActive:()=>external,progressToken:()=>reply});
   assert.equal(result.error,null);
   assert.equal(host.calls.some(c=>c.method==='session/cancel'),false);
@@ -523,8 +664,10 @@ test('absolute parent deadline survives group changes and expires during externa
   const second=mockHost({states:({requestId,cancelled})=>{
     clock+=25;return turn(prior,requestId,{end:cancelled});
   }});
-  const result=await clientFor(second,{cancelTimeoutMs:15000}).run({workspace,prompt:'group two',deadline,isExternallyActive:()=>true});
+  const timeouts=[];
+  const result=await clientFor(second,{cancelTimeoutMs:15000}).run({workspace,prompt:'group two',deadline,isExternallyActive:()=>true,onTimeout:code=>timeouts.push(code)});
   assert.equal(result.error,'NATIVE_DSH_TASK_DEADLINE_EXCEEDED');assert.equal(result.stop_confirmed,true);
+  assert.deepEqual(timeouts,[result.error]);
 });
 
 test('history permission command is confirmed before dispatch, including failure paths', async()=>{

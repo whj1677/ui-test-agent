@@ -23,6 +23,14 @@
 
 # 需求索引
 
+- [REQ-0050 取消整任务超时、按步骤序号导入与249自动增量更新](REQ-0050-unlimited-run-numbered-import-auto-update/current_state.md) · 已完成三模块编码与双模型两轮评审修订：取消整任务总超时并补有效进展/审批看门狗、单坏用例隔离、系统级熔断、单条 240s/510s/540s/750s 超时对齐、`native-dsh.js` 轮询保快照与 `session.json` 内存缓存/紧凑合并写盘；Excel/CSV 确立显式 `FINAL` 优先与顶层步骤序号分组对齐、展示层去重 `1. 1.`；249 接入 `silent=1` 探测、断网重连自动弹出轻量增量更新提示条与跨布局旧数据保护。定向回归（277/277 + 92/92 + 9/9 + 23/23）、`-DryRun` 增量包 `app-layer.zip`（4.25 MB，`runtime_hash` 与 `2026121601` 逐字节一致）及唯一正式工作台 4322 真浏览器只读验收（16 行带符号 Excel 预览 6 步零待澄清、8 存量项目完整保留）均通过；未自动提交，生产 249 发版与 200 条实机大模型长跑待人工确认。
+
+- [REQ-0049 测试工作台分层在线升级、覆盖清理与一键发版](REQ-0049-online-update/current_state.md) · 已接入共享升级器，定向测试 16 项通过，未发布。
+
+- [REQ-0048 Native DSH 大批量恢复、进度展示修正与增量更新](REQ-0048-native-batch-recovery-and-progress/current_state.md) · 修复 200 条任务失败误显绿色 200 与诊断原因丢失，统一统计口径，落地冷启动 5 条探路、缩片重试、AUTH/QUOTA/blocked 止损、跨用途 2 次超时止损、一键续跑及 60s 创建超时幂等恢复；303+25 项工程回归、正式 4322 真浏览器验收及支持 `0.2.0-native.20261214` / `0.2.0-native.20261214.3` 双基线的离线增量更新包 `artifacts/UITestAgent-Patch-NativeBatchRecovery.zip`（212,094 B，双基线升级校验、模块导入冒烟与逐字节回退演练）全部通过；未自动提交。
+
+- [REQ-0001 v19 完整 Windows x64 安装包](REQ-0001-release-readiness/current_state.md) · R3 包含最新用例导入和模板。106 项工程检查通过，交付 EXE 在空目录释放后 7 项复测通过。首次合成 Word 读取有一次报错，后续 6 次文档复查通过，详见[验证与分发记录](../../workbench/qa/20261214-full-installer/REPORT.md)。
+
 - [REQ-0047 用例导入支持多步操作共用最终预期](REQ-0047-case-import-final-expected/current_state.md) · 普通 Excel 和 CSV 可自动识别单条最终预期，也可整表选择只看最终结果或逐步对应。111 项工程检查及[正式工作台导入、确认和回导验证](../../workbench/qa/20261214-final-expected/REPORT.md)通过。
 
 - [REQ-0045 工作台中文错误解释与结构化报告下载](REQ-0045-workbench-error-messages/current_state.md)：四主线（中文错误解释引擎与折叠技术详情、切页去探活/缓存/轻载优化、10 项前端交互与局部重绘修复、DLP 友好结构化 JSON 报告导出供 AIcode 导入）全部完成；工程回归（Phase 1 `52+77`、Phase 2 `839/839`、Phase 3 `863/863`、Phase 4 `335/335`、Phase 5 `460/460`、Phase 6A `22/22`）零失败零跳过；已构建统一三基线增量补丁包 `artifacts/UITestAgent-Patch-WorkbenchUpgrade.zip`（`772,113 B`，支持 `1118`、`+native-ca.1`、`+native-ca.1+stability.2` 三基线升级与回退）并实装至本地正式目录升级为 `+ux.3`（`54,684` 文件 `verify-portable.mjs` 全通过），正式 `4322` 真浏览器四主线验收与在线导出 JSON 直通 `AIcode` `parse_report()` 全部通过，本地未自动提交。

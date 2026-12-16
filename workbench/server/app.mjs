@@ -28,6 +28,7 @@ import { changeCaseLifecycle } from './cases/lifecycle.mjs';
 import {diagnostics,diagnosticValue} from './diagnostics.mjs';
 import {randomUUID} from 'node:crypto';
 import {assessServiceActivity} from './service-activity.mjs';
+import {createUpdateManager} from './update-manager.mjs';
 import {projectAutomation} from './project-automation.mjs';
 
 const defaultWebRoot = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'web');
@@ -81,6 +82,8 @@ async function sendStatic(response, workspaceRoot, pathname) {
   workspaceFiles.set('/workspace/native-console-view.js', ['native-console-view.js', 'text/javascript; charset=utf-8']);
   workspaceFiles.set('/workspace/test-history.js', ['test-history.js', 'text/javascript; charset=utf-8']);
   workspaceFiles.set('/workspace/test-history.css', ['test-history.css', 'text/css; charset=utf-8']);
+  workspaceFiles.set('/workspace/update.js', ['update.js', 'text/javascript; charset=utf-8']);
+  workspaceFiles.set('/workspace/update.css', ['update.css', 'text/css; charset=utf-8']);
   const selected = workspaceFiles.get(pathname);
   if (!selected) return false;
   response.writeHead(200, { ...securityHeaders(selected[1]), ...(pathname === '/workspace/test-case-template.xlsx' ? { 'content-disposition': "attachment; filename*=UTF-8''%E6%B5%8B%E8%AF%95%E7%94%A8%E4%BE%8B%E6%A8%A1%E6%9D%BF.xlsx" } : {}) });
@@ -301,15 +304,68 @@ export function createWorkbenchServer(options = {}) {
   const webRoot = options.webRoot || defaultWebRoot;
   const workspaceRoot = options.workspaceRoot || defaultWorkspaceRoot;
   const modelSettings=options.modelSettings||createModelSettings({busy:()=>serviceState.inFlightMutations>1||Object.values({manager,buildManager,batchManager,scriptOperations,demonstrations,requirementsManager,workbenchWindow,caseAssistantManager,backendManager,...(options.nativeDshManager?{nativeDsh:options.nativeDshManager}:{})}).some(m=>m&&(m.active||m.starting||m.documentReads>0||m.generationOwner||m.generationStarting||m.generationBatchActive||m.storageFault))});
+  const release = options.release || serviceIdentity?.release || {version:'unknown'};
+  const updateProbe = options.updateProbe;
+  function healthSnapshot(budget, authorization, journal) {
+    const buildDiagnostics = buildManager?.diagnostics?.() || null;
+    const health = {
+      service: 'approved-test-workbench', status: serviceState.accepting === false ? 'stopping' : (buildDiagnostics?.storage_status === 'FAILED'||manager?.storageFault||backendManager?.storageFault||options.nativeDshManager?.storageFault) ? 'degraded' : 'ready',
+      service_identity: serviceIdentity,
+      release:{version:release.version, build_number:release.build_number ?? 0},
+      update_probe:updateProbe?.active === true,
+      restart: {managed:serviceRestart?.isManaged() === true,available:serviceRestart?.available() === true},
+      accepting: !updateProbe?.active && serviceState.accepting !== false && !options.nativeDshManager?.storageFault && !buildManager?.storageFault && !manager?.storageFault && !backendManager?.storageFault,
+      preparing: Boolean(buildManager?.generationOwner || buildManager?.generationStarting || backendManager?.starting || options.nativeDshManager?.starting || manager?.starting || buildManager?.starting || batchManager?.starting || scriptOperations?.starting || requirementsManager?.starting || requirementsManager?.documentReads > 0 || workbenchWindow?.starting || workbenchWindow?.documentReads > 0 || caseManager?.starting || demonstrations?.starting),
+      active_demonstration_id: demonstrations?.active?.recording?.demonstration_id || demonstrations?.active?.demonstration_id || null,
+      active_run_id: manager?.active?.runId || buildManager?.active?.runId || null,
+      active_build_task_id: buildManager?.active?.taskId || null,
+      active_batch_id: batchManager?.active?.id || null,
+      active_batch_project_id: batchManager?.active?.batch?.project_id || null,
+      active_script_operation_id: scriptOperations?.active?.operation.operation_id || null,
+      requirements: requirementsManager?.diagnostics?.() || null,
+      case_import: caseManager?.diagnostics?.() || null,
+      workbench_window: workbenchWindow?.diagnostics?.() || null,
+      case_assistant: caseAssistantManager?.diagnostics?.() || null,
+      native_dsh: options.nativeDshManager?.diagnostics?.() || null,
+      diagnostic_logging: journal.status(),
+      backend: backendManager?.active ? {kind:backendManager.active.kind,plan_id:backendManager.active.plan_id,run_id:backendManager.active.run_id} : null,
+      active_backend_generation_batch_id: backendManager?.generationBatchActive?.batch?.batch_id || null,
+      build_budget: budget,
+      build_authorization: authorization,
+      build_diagnostics: buildDiagnostics,
+      run_storage_error: manager?.storageFault || null,
+      storage_fault: Boolean(buildManager?.storageFault || manager?.storageFault || backendManager?.storageFault || options.nativeDshManager?.storageFault),
+    };
+    return health;
+  }
+  const updates = options.updateManager || createUpdateManager({serviceRestart, serviceIdentity, release,
+    activity:() => assessServiceActivity(healthSnapshot(null, null, options.diagnostics || diagnostics))});
   return http.createServer(async (request, response) => {
     const requestId=randomUUID(),started=Date.now(),journal=options.diagnostics||diagnostics;
     response.setHeader?.('x-diagnostic-id',requestId);
     return journal.context({request_id:requestId},async()=>{
     const route=String(request.url||'').split('?')[0].slice(0,1000);
     void journal.record('http','request.started',{method:request.method,route});
-    response.once?.('finish',()=>void journal.context({request_id:requestId},()=>journal.record('http','request.finished',{method:request.method,route,status:response.statusCode,elapsed_ms:Date.now()-started},response.statusCode>=500?'error':response.statusCode>=400?'warn':'info')));
+    let finished = false;
+    response.once?.('finish',()=>{
+      finished = true;
+      void journal.context({request_id:requestId},()=>journal.record('http','request.finished',{method:request.method,route,status:response.statusCode,elapsed_ms:Date.now()-started},response.statusCode>=500?'error':response.statusCode>=400?'warn':'info'));
+    });
+    response.once?.('close',()=>{
+      if (!finished && !response.writableEnded) void journal.context({request_id:requestId},()=>journal.record('http','request.aborted',{method:request.method,route,elapsed_ms:Date.now()-started},'warn'));
+    });
     try {
       const url = new URL(request.url, 'http://127.0.0.1');
+      const commit = url.pathname === '/api/update/commit';
+      if (request.method === 'POST' && (commit || url.pathname === '/api/update/probe-shutdown')) {
+        // The native updater posts an empty body with a per-attempt token, without a browser Origin.
+        if (!updateProbe?.active || !updateProbe.accepts(request.headers['x-update-probe-token']) ||
+            (request.headers.origin && !trustedMutation(request))) return sendJson(response,403,{error:'UPDATE_PROBE_DENIED'});
+        updateProbe.finish(commit);
+        return sendJson(response,200,{ok:true});
+      }
+      if (updateProbe?.active && !(request.method === 'GET' && url.pathname === '/api/health'))
+        return sendJson(response,503,{error:'UPDATE_PROBE_PENDING'});
       const probeOptions = { probe: url.searchParams.get('probe') !== '0', refresh: url.searchParams.get('refresh') === '1' };
       if(url.pathname.startsWith('/api/diagnostics')) {
         if(!/^(127\.0\.0\.1|localhost):4322$/.test(request.headers.host||''))return sendJson(response,403,{error:'UNTRUSTED_LOCAL_ORIGIN'});
@@ -331,15 +387,30 @@ export function createWorkbenchServer(options = {}) {
         return sendJson(response,404,{error:'NOT_FOUND'});
       }
       const mutation = !['GET','HEAD','OPTIONS'].includes(request.method);
+      const silentUpdateCheck = url.pathname === '/api/update/check' && url.searchParams.get('silent') === '1';
       const stopping = /\/(?:stop|cancel|reconcile-stop)$/.test(url.pathname);
       if (mutation && caseLifecycleMutation) return sendJson(response,409,{error:'CASE_LIFECYCLE_BUSY'});
       if (mutation && serviceState.accepting === false) return sendJson(response,503,{error:'WORKBENCH_SHUTTING_DOWN'});
-      if (mutation) {
+      if (mutation && !silentUpdateCheck) {
         serviceState.inFlightMutations = (serviceState.inFlightMutations || 0) + 1;
         let released = false;
         const release = () => { if (!released) { released = true; serviceState.inFlightMutations--; } };
         response.once?.('finish',release);
         response.once?.('close',release);
+      }
+      if (url.pathname.startsWith('/api/update/')) {
+        const action = url.pathname.slice('/api/update/'.length);
+        if (request.method === 'GET' && action === 'status') return sendJson(response,200,updates.status());
+        if (request.method === 'GET' && action === 'result') return sendJson(response,200,updates.result());
+        if (request.method !== 'POST' || !trustedMutation(request)) return sendJson(response,403,{error:'UNTRUSTED_LOCAL_ORIGIN'});
+        if (!updates.enabled()) return sendJson(response,503,{error:'UPDATE_DISABLED'});
+        if (action === 'result/ack') {
+          const body = await readJsonBody(request);
+          return sendJson(response,200,{acknowledged:updates.acknowledge(body.transaction_id)});
+        }
+        if (action === 'check') return sendJson(response,200,await updates.check({silent:silentUpdateCheck}));
+        if (['start','cancel'].includes(action)) return sendJson(response,200,await updates[action]());
+        return sendJson(response,404,{error:'NOT_FOUND'});
       }
       if (url.pathname === '/api/dsh-settings') {
         if (!/^(127\.0\.0\.1|localhost):4322$/.test(request.headers.host || '')) return sendJson(response,403,{error:'UNTRUSTED_LOCAL_ORIGIN'});
@@ -384,33 +455,7 @@ export function createWorkbenchServer(options = {}) {
         try { budget = buildStore ? await buildStore.getBudget() : null;
           authorization = buildStore?.getRevalidationAuthorization ? await buildStore.getRevalidationAuthorization() : null;
         } catch (error) { buildManager?.reportStorageFault?.(error,'health_storage_read'); }
-        const buildDiagnostics = buildManager?.diagnostics?.() || null;
-        const health = {
-          service: 'approved-test-workbench', status: serviceState.accepting === false ? 'stopping' : (buildDiagnostics?.storage_status === 'FAILED'||manager?.storageFault||backendManager?.storageFault||options.nativeDshManager?.storageFault) ? 'degraded' : 'ready',
-          service_identity: serviceIdentity,
-          restart: {managed:serviceRestart?.isManaged() === true,available:serviceRestart?.available() === true},
-          accepting: serviceState.accepting !== false && !options.nativeDshManager?.storageFault && !buildManager?.storageFault && !manager?.storageFault && !backendManager?.storageFault,
-          preparing: Boolean(buildManager?.generationOwner || buildManager?.generationStarting || backendManager?.starting || options.nativeDshManager?.starting || manager?.starting || buildManager?.starting || batchManager?.starting || scriptOperations?.starting || requirementsManager?.starting || requirementsManager?.documentReads > 0 || workbenchWindow?.starting || workbenchWindow?.documentReads > 0 || caseManager?.starting || demonstrations?.starting),
-          active_demonstration_id: demonstrations?.active?.recording?.demonstration_id || demonstrations?.active?.demonstration_id || null,
-          active_run_id: manager?.active?.runId || buildManager?.active?.runId || null,
-          active_build_task_id: buildManager?.active?.taskId || null,
-          active_batch_id: batchManager?.active?.id || null,
-          active_batch_project_id: batchManager?.active?.batch?.project_id || null,
-          active_script_operation_id: scriptOperations?.active?.operation.operation_id || null,
-          requirements: requirementsManager?.diagnostics?.() || null,
-          case_import: caseManager?.diagnostics?.() || null,
-          workbench_window: workbenchWindow?.diagnostics?.() || null,
-          case_assistant: caseAssistantManager?.diagnostics?.() || null,
-          native_dsh: options.nativeDshManager?.diagnostics?.() || null,
-          diagnostic_logging: journal.status(),
-          backend: backendManager?.active ? {kind:backendManager.active.kind,plan_id:backendManager.active.plan_id,run_id:backendManager.active.run_id} : null,
-          active_backend_generation_batch_id: backendManager?.generationBatchActive?.batch?.batch_id || null,
-          build_budget: budget,
-          build_authorization: authorization,
-          build_diagnostics: buildDiagnostics,
-          run_storage_error: manager?.storageFault || null,
-          storage_fault: Boolean(buildManager?.storageFault || manager?.storageFault || backendManager?.storageFault || options.nativeDshManager?.storageFault),
-        };
+        const health = healthSnapshot(budget, authorization, journal);
         sendJson(response, 200, {...health, activity:assessServiceActivity(health)});
         return;
       }

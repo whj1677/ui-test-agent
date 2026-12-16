@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { Writable, Readable } from 'node:stream';
 import { randomUUID } from 'node:crypto';
 import { NativeDshManager } from '../server/native-dsh/manager.mjs';
 import { nativeTaskHelper, nativeTaskOutcome } from '../server/native-dsh/drafts.mjs';
@@ -116,7 +117,14 @@ test('workspace cannot contain the draft store and linked source paths are rejec
   await assert.rejects(f.register(), /DIRECTORY_UNSAFE/);
   f.manager.active.workspace = f.workspace;
   const target = path.join(f.root, 'linked-target'); await fs.mkdir(target);
-  await fs.symlink(target, path.join(f.workspace, 'linked'), process.platform === 'win32' ? 'junction' : 'dir');
+  const linked = path.join(f.workspace, 'linked');
+  try { await fs.symlink(target, linked, process.platform === 'win32' ? 'junction' : 'dir'); }
+  catch (error) {
+    if (error.code !== 'EPERM') throw error;
+    await fs.writeFile(linked, '');
+    const lstat = fs.lstat;
+    t.mock.method(fs, 'lstat', (file, ...args) => file === linked ? {isSymbolicLink:()=>true} : lstat(file, ...args));
+  }
   await assert.rejects(f.register(), /SYMLINK_NOT_ALLOWED/);
   assert.equal((await f.manager.get(f.project.project_id, f.task.id)).drafts, undefined);
 });
@@ -185,10 +193,31 @@ test('task outcomes keep model errors, cancellation and timeout ahead of draft s
   const controller = new AbortController(), active = { controller }, task = { items: [{ case_id: 'one', status: 'NOT_RUN' }], runs: [], drafts: [{ case_id: 'one', draft_status: 'BLOCKED_PRECONDITION' }] };
   assert.equal(nativeTaskOutcome(task, {}, active), 'BLOCKED');
   assert.equal(nativeTaskOutcome(task, { error: 'MODEL_FAILED' }, active), 'FAILED');
-  task.drafts.push({ case_id: 'one', draft_status: 'UNEXECUTED' }); assert.equal(nativeTaskOutcome(task, {}, active), 'PARTIAL');
+  task.drafts.push({ case_id: 'one', draft_status: 'UNEXECUTED' }); assert.equal(nativeTaskOutcome(task, {}, active), 'FAILED');
   controller.abort('timeout'); assert.equal(nativeTaskOutcome(task, {}, active), 'TIMED_OUT');
   const cancelled = new AbortController(); cancelled.abort('cancelled'); assert.equal(nativeTaskOutcome(task, {}, { controller: cancelled }), 'CANCELLED');
   assert.equal(nativeTaskOutcome(task, {}, { controller, unconfirmed: true }), 'STOP_UNCONFIRMED');
+});
+
+test('generation outcomes preserve completed work through isolated gaps, disk stops and systemic failures', () => {
+  const active = { controller: new AbortController() };
+  const task = { items: [{case_id:'one',status:'NOT_RUN'}, {case_id:'two',status:'NOT_RUN'}], runs: [], drafts: [] };
+  const outcome = error => nativeTaskOutcome(task, { error }, active);
+  assert.equal(outcome(), 'FAILED');
+  assert.equal(outcome('LOW_DISK'), 'BLOCKED');
+  assert.equal(outcome('NATIVE_DSH_SYSTEM_CIRCUIT_OPEN'), 'FAILED');
+  task.drafts.push({case_id:'one',draft_status:'BLOCKED_PRECONDITION'});
+  assert.equal(outcome(), 'PARTIAL');
+  assert.equal(outcome('NATIVE_DSH_SYSTEM_CIRCUIT_OPEN'), 'PARTIAL');
+  task.items[0].status = 'PASSED';
+  task.runs.push({case_id:'one',counts_for_case:true,evidence_status:'COMPLETE'});
+  assert.equal(outcome('LOW_DISK'), 'PARTIAL');
+  assert.equal(outcome(), 'PARTIAL');
+  task.items[1].status = 'PASSED';
+  task.runs.push({case_id:'two',counts_for_case:true,evidence_status:'INCOMPLETE'});
+  assert.equal(outcome(), 'PARTIAL');
+  task.runs.push({case_id:'two',counts_for_case:true,evidence_status:'COMPLETE'});
+  assert.equal(outcome(), 'COMPLETED');
 });
 
 test('only the precise draft route delegates its task bearer without relying on a browser Origin', async () => {
@@ -201,18 +230,40 @@ test('only the precise draft route delegates its task bearer without relying on 
   assert.deepEqual(called, ['p', 't', { request_id: 'fixture-request' }, 'Bearer fixture']); assert.equal(body.counts_for_case, false);
 });
 
-test('DSH helper has explicit non-execution registration and preserves existing execution syntax', async () => {
+test('generated helper sends one authenticated node:http request per operation with the correct timeout', async () => {
+  const calls = [], timeouts = [];
+  const request = (target, options, respond) => new Writable({write(chunk, encoding, done) {
+    const url = new URL(target).pathname;
+    calls.push({url, token:options.headers.Authorization, body:JSON.parse(chunk)});
+    const result = url === '/drafts' ? {operation:'REGISTER_DRAFT', execution_status:'NOT_RUN'}
+      : url === '/finish' ? {operation:'BATCH_FINISHED'} : {status:'PASSED'};
+    respond(Object.assign(Readable.from([JSON.stringify(result)]), {statusCode:200}));
+    done();
+  }});
+  const helper = nativeTaskHelper('http://local.invalid', 'fixture-token', {manualTimeouts:{'TC-025':1_350_000}});
+  assert.match(helper, /node:http/);
+  assert.doesNotMatch(helper, /fetch\(/);
   const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
-  const source = nativeTaskHelper('http://local.invalid/tasks/t', 'fixture-token').replace("import { readFile } from 'node:fs/promises';", '').replaceAll('import.meta.url', "'file:///fixture/execute.mjs'");
-  for (const register of [true, false]) {
-    let call, exit;
-    const argv = ['node', 'execute.mjs', ...(register ? ['register-draft'] : []), 'TC-024', 'specs/TC-024.spec.mjs', ...(register ? ['--blocked-code', 'MISSING_AUTHORIZED_TEST_DATA', '--reason', '两个园区缺失'] : ['--diagnostic'])];
-    await new AsyncFunction('readFile', 'fetch', 'process', 'crypto', 'console', source)(
-      async () => JSON.stringify({ cases: [{ case_id: 'case-one', external_id: 'TC-024', case_version: 1, content_sha256: 'a'.repeat(64) }] }),
-      async (url, options) => { call = { url, body: JSON.parse(options.body) }; return { ok: true, json: async () => register ? { operation: 'REGISTER_DRAFT', execution_status: 'NOT_RUN' } : { status: 'PASSED' } }; },
-      { argv, exit: code => { exit = code; } }, { randomUUID: () => 'fixture-request' }, { log() {} });
-    assert.equal(exit, 0); assert.equal(call.url, `http://local.invalid/tasks/t/${register ? 'drafts' : 'execute'}`);
-    if (register) { assert.equal(call.body.case_id, 'case-one'); assert.equal(call.body.draft_status, 'BLOCKED_PRECONDITION'); assert.equal(call.body.blocker.summary, '两个园区缺失'); }
-    else assert.equal(call.body.purpose, 'diagnostic');
-  }
+  const run = new AsyncFunction('readFile', 'request', 'process', 'console', 'setTimeout',
+    helper.replace("import { readFile } from 'node:fs/promises';", '').replace("const {request}=await import('node:http');", '')
+      .replaceAll('import.meta.url', "'file:///fixture/execute.mjs'"));
+  const readFile = async () => JSON.stringify({batch_number:7,
+    cases:[{case_id:'case-one', external_id:'TC-024', case_version:1, content_sha256:'a'.repeat(64)}]});
+  const invoke = (...args) => run(readFile, request, {argv:['node','execute.mjs',...args], exit:code=>assert.equal(code,0)},
+    {log() {}}, (_, ms) => { timeouts.push(ms); });
+  const spec = ['TC-024', 'specs/TC-024.spec.mjs'];
+  await invoke('register-draft', ...spec, '--blocked-code', 'MISSING_AUTHORIZED_TEST_DATA', '--reason', '两个园区缺失');
+  await invoke(...spec);
+  await invoke(...spec, '--diagnostic');
+  await invoke('TC-025', 'specs/TC-025.spec.mjs');
+  await invoke('finish-batch');
+  assert.deepEqual(calls.map(call => call.url), ['/drafts','/execute','/execute','/execute','/finish']);
+  assert.deepEqual(timeouts, [30_000,750_000,750_000,1_350_000,30_000]);
+  assert.ok(calls.every(call => call.token === 'Bearer fixture-token'));
+  assert.equal(calls[0].body.case_id, 'case-one');
+  assert.equal(calls[0].body.draft_status, 'BLOCKED_PRECONDITION');
+  assert.equal(calls[0].body.blocker.summary, '两个园区缺失');
+  assert.equal(calls[1].body.purpose, 'case');
+  assert.equal(calls[2].body.purpose, 'diagnostic');
+  assert.deepEqual(calls[4].body, {batch_number:7});
 });

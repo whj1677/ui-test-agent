@@ -77,7 +77,7 @@ export function install(api, sourceMapping) {
       try{await pageRecording.start(currentPage);}catch{errors.push('CONTINUOUS_RECORDING_START_FAILED');}
     }
     if(config.executionMode !== 'BACKGROUND') try { recorder = await startWindowRecording({ page, directory: path.join(config.runDirectory, 'artifacts', 'window-recording'), identity,
-      maximumDurationMs: config.timeoutMs, prepared: config.recorderPrepared }); }
+      maximumDurationMs: Math.min(config.timeoutMs + config.manualBudget, 3_600_000), prepared: config.recorderPrepared }); }
     catch (error) {
       errors.push('WINDOW_RECORDING_START_FAILED');
       try { const target = path.join(config.runDirectory, 'artifacts', 'window-recording'); await fs.mkdir(target, { recursive: true });

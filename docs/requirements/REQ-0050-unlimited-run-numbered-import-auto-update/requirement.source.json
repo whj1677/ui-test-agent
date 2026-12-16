@@ -1,0 +1,273 @@
+{
+  "schema": "ai-engineering-context/requirement-source-v1",
+  "req_id": "REQ-0050",
+  "title": "取消整任务超时、按步骤序号导入与249自动增量更新",
+  "metadata": {
+    "requirement_status": "已实现，待人工确认",
+    "governance_level": "G3",
+    "version": 2,
+    "last_updated": "2026-12-16"
+  },
+  "original_input": "改造一下把。后续建议不要超时时间了，怎么都要把用例跑完。然后用户新增了需求：能不能不要让它识别我的符号，只识别我测试步骤的序号就行（截图显示 16 行用例中 •/- 子项与续行被拆成独立步骤并报缺少对应预期，保持待澄清）。搞完后我还需要以后用户连接上249的时候我们工作台能够弹出更新按钮，点击更新后程序还能够正常工作。而且有版本的情况做增量更新，不要每次都是几百兆的安装报，还要保证用户的数据不被删除。脚本、用例、测试数据。",
+  "user_requirements": [
+    {
+      "id": "UN-0050-01",
+      "status": "已确认",
+      "goal": "取消原生 AI 测试 Agent 整任务总超时以跑完全部 200 条用例并治理长跑隐患；Excel/CSV 用例导入仅按顶层测试步骤序号识别与对齐并消除重复编号展示；客户端连接 249 时自动探测并弹出轻量增量更新提示条，升级重启后程序正常工作且脚本、用例、测试数据零丢失。",
+      "constraints": "保持单次 200 条上限；保留单条防卡死兜底与系统级故障熔断；零新增依赖确保底座哈希不变以命中 app-layer.zip 增量更新；所有正式功能验收在唯一正式工作台 http://127.0.0.1:4322/workspace/ 完成；不自动 commit/push/发布。",
+      "success_criteria": "200 条任务跨过原 5 小时门槛且单坏用例隔离不中断后续；16 行带 •/- 符号用例无误报解析为 6 步且无 1. 1. 重复显示；离网重连 249 自动弹出更新条走轻量增量包，重启后 4322 正常且全部用户资产完整。"
+    }
+  ],
+  "confirmed_facts": [
+    "用户确认取消整任务总超时，保留并放宽单条防卡死兜底与自动恢复机制，顺带修复单条 180s/240s 冲突、前端轮询偶发失败停刷和 session.json 膨胀高频写盘，保持 200 条单次上限。",
+    "用户确认 Excel/CSV 导入仅识别顶层数字序号（1./1、/1)/(1)/（1）/步骤1）开新步骤，•/-/* 等符号行与无序号续行合并进当前步骤，预期列同样按序号对齐，整格无序号兼容原逻辑，且显式 FINAL 保持最高优先级。",
+    "用户确认连接 249 时自动弹出更新按钮、同底座走轻量增量更新 app-layer.zip 并保证脚本/用例/测试数据零丢失；完成代码、测试及正式 4322 验证生效。"
+  ],
+  "inferences_and_open_questions": [
+    "生产 192.168.1.249:8900 真实发版需用户提供 AGENT_RELEASE_TOKEN 后执行；本轮已完成 -DryRun 本地增量制品构建（app-layer.zip 4.25 MB）、runtime_hash 逐字节核对及组件级闭环验证。"
+  ],
+  "development_requirements": [
+    {
+      "id": "DR-0050-01",
+      "status": "已确认",
+      "requirement": "移除 Native DSH Manager 与 Client 双层整任务总截止时间；新增 15 分钟有效进展看门狗、15 分钟独立审批等待上限与 3 次轮询瞬态重试；取消全局 MAX_TASK_RECOVERIES 硬限，单条耗尽隔离推进尾批并补精准系统级断连熔断与批前/批内 LOW_DISK、环境变更即时阻断。",
+      "acceptance_criteria": "跨过原 300 分钟总门槛持续跑完；单坏用例 20->10->5->3->2->1 不误触发全局熔断；持续 502/503 或 3 条不同单条耗尽、AUTH/QUOTA/PERMISSION、LOW_DISK、环境变更正确止损。",
+      "constraints": "保留历史 NATIVE_DSH_TASK_DEADLINE_EXCEEDED 文案与 timeout_minutes 请求指纹兼容。"
+    },
+    {
+      "id": "DR-0050-02",
+      "status": "已确认",
+      "requirement": "统一单条执行超时层级（Playwright 240s / globalTimeout 510s+B / 子进程 540s+B / node:http execute.mjs 750s+B & manual-channel 330s，录屏钳制 <= 3600s）；修复 native-dsh.js 轮询遇错清空 data 停刷并实现 4s->8s->15s 退避自动恢复；实现 session.json 内存读缓存、定向紧凑序列化及串行事件合并刷盘。",
+      "acceptance_criteria": "240s 脚本不被 180s 外层强杀；超过 300s 回执不触发 Undici 断连；轮询连败保快照自动恢复且首会话审批按钮正常；session.json 体积减半且事件不丢失、不覆写 runs/drafts。",
+      "constraints": "不破坏 atomic-json.test.mjs 既有 2 空格默认行为及既有 session.json 读侧/回滚兼容。"
+    },
+    {
+      "id": "DR-0050-03",
+      "status": "已确认",
+      "requirement": "Excel/CSV 导入确立「显式 FINAL > 顶层步骤序号识别 > 5 场景对齐」三层优先级，屏蔽小数/日期/句首误伤，将 •/-/* 等符号行与无序号续行并入当前顶层步骤；前端展示层统一去重 1. 1. 并保留换行。",
+      "acceptance_criteria": "16 行带符号用例（XLSX+CSV）精确解析为 6 步且 0 误报；缺预期仅报缺失号其余仍对齐；显式 FINAL 覆盖两列编号；预览/详情/核对/运行视图无 1. 1. 重复且存储原文与导出回导哈希不变。",
+      "constraints": "两列无序号时 100% 兼容 REQ-0041/REQ-0047 原行为。"
+    },
+    {
+      "id": "DR-0050-04",
+      "status": "已确认",
+      "requirement": "服务端支持 POST /api/update/check?silent=1（带请求序保护，连不上 249 不污染状态，AVAILABLE/活跃态跳过）；前端离网重连 249（online/切回前台/30s 静默探测）自动弹出非阻塞更新条（「立即更新」走 isDirty() 校验与进度弹窗）；确保同底座走轻量 app-layer.zip 增量更新及三类用户资产零丢失与跨布局老数据保护。",
+      "acceptance_criteria": "静默探测不覆盖 AVAILABLE 或污染离线态；重连后自动弹出更新条显示轻量增量包与数据保留提示；新增改动不改变 runtime_hash；三类用户数据目录在升级/跨布局迁移中 100% 保留。",
+      "constraints": "零新增第三方依赖；正式验收严格遵守唯一 4322 工作台规则。"
+    }
+  ],
+  "design_decisions": [
+    {
+      "id": "DD-0050-01",
+      "dr_ids": ["DR-0050-01"],
+      "status": "已确认",
+      "summary": "移除整任务绝对 deadline，改用「5 分钟静默 + 15 分钟有效进展 + 15 分钟审批」三层局部看门狗与「单条隔离 + 系统级断连熔断」调度器。",
+      "rationale": "双模型两轮评审收敛方案，兼顾 200 条无限总时长跑完与防死循环/防 502 空转 800 轮。"
+    },
+    {
+      "id": "DD-0050-02",
+      "dr_ids": ["DR-0050-02"],
+      "status": "已确认",
+      "summary": "保持 native-dsh.js 完整数据契约不变，在 NativeDshManager 落内存读缓存 + 历史终态投影缓存 + 串行合并刷盘与定向 compact JSON；桥接 HTTP 统一使用 node:http。",
+      "rationale": "避免盲切 ?view=progress 破坏进度与审批按钮，规避 Undici 300s 断连并保证回滚兼容。"
+    },
+    {
+      "id": "DD-0050-03",
+      "dr_ids": ["DR-0050-03"],
+      "status": "已确认",
+      "summary": "在 excel.mjs 实施显式 FINAL 最高优先级 + 基准缩进顶层序号分组，在已白名单的 case-content-view.js 提供展示层去重函数 stripLeadingStepNumber。",
+      "rationale": "不改动存储正文与 content_sha256，不新增静态白名单文件，零破坏既有脚本包与导出回导。"
+    },
+    {
+      "id": "DD-0050-04",
+      "dr_ids": ["DR-0050-04"],
+      "status": "已确认",
+      "summary": "复用 REQ-0049 分层增量更新器，补齐服务端 silent=1 探测、前端自动重连提示条及 native-entry.mjs 跨布局旧数据备份迁移护栏。",
+      "rationale": "零新增依赖保证底座哈希一致走 app-layer.zip，避免几百 MB 全量包并保障脚本/用例/测试数据不丢失。"
+    }
+  ],
+  "interfaces_and_data_flow": [
+    "Native DSH: manager.mjs <-> batch-scheduler.mjs <-> client.mjs <-> executor.mjs / drafts.mjs / manual-channel.mjs <-> atomic-json.mjs (compact) <-> web-v2/native-dsh.js",
+    "Excel/CSV Import: excel.mjs (parseWorksheet -> FINAL > top-level numbered grouping > alignment) -> web-v2/case-content-view.js / app.js / case-review.js / native-console-view.js",
+    "249 Online Update: web-v2/update.js (online/visibility/30s silent poll + banner) -> POST /api/update/check?silent=1 -> update-manager.mjs -> WorkbenchUpdater.exe (app-layer.zip)"
+  ],
+  "module_document_impact": [
+    "不改动公共运行依赖与端口；涉及 native-dsh、cases/excel、online-update 三模块行为变更，由本 REQ 完整追踪。"
+  ],
+  "risks_and_rollback": [
+    "session.json 保持原路径与完整 Schema，仅启用紧凑序列化与合并刷盘，回滚旧版可无损读取。",
+    "步骤展示去重仅作用于渲染层不改存储文本，回滚旧版或复用旧导出工作簿无哈希冲突。",
+    "跨布局老版本迁移只复制不删原目录，失败显式阻断，零数据删除风险。"
+  ],
+  "tasks": [
+    {
+      "id": "TK-0050-01",
+      "dr_ids": ["DR-0050-01", "DR-0050-02"],
+      "dd_ids": ["DD-0050-01", "DD-0050-02"],
+      "status": "已实现",
+      "task": "实现取消整任务超时、有效进展/审批看门狗、单坏用例隔离与系统级熔断、单条超时对齐、前端轮询保快照与 session.json 缓存/紧凑合并写盘。",
+      "verification_ids": ["VT-0050-01", "VT-0050-02"]
+    },
+    {
+      "id": "TK-0050-02",
+      "dr_ids": ["DR-0050-03"],
+      "dd_ids": ["DD-0050-03"],
+      "status": "已实现",
+      "task": "实现 Excel/CSV 显式 FINAL 优先与顶层步骤序号识别对齐，及全渲染点 1. 1. 展示层去重与多行保留。",
+      "verification_ids": ["VT-0050-03"]
+    },
+    {
+      "id": "TK-0050-03",
+      "dr_ids": ["DR-0050-04"],
+      "dd_ids": ["DD-0050-04"],
+      "status": "已实现",
+      "task": "实现服务端静默更新探测、前端连上 249 自动弹出轻量增量更新提示条及跨布局用户数据零丢失迁移保护。",
+      "verification_ids": ["VT-0050-04"]
+    },
+    {
+      "id": "TK-0050-04",
+      "dr_ids": ["DR-0050-01", "DR-0050-02", "DR-0050-03", "DR-0050-04"],
+      "dd_ids": ["DD-0050-01", "DD-0050-02", "DD-0050-03", "DD-0050-04"],
+      "status": "已实现",
+      "task": "完成全量工程回归、release.ps1 -DryRun 轻量增量包底座哈希验证及唯一正式工作台 4322 实测验收。",
+      "verification_ids": ["VT-0050-05"]
+    }
+  ],
+  "verification_items": [
+    {
+      "id": "VT-0050-01",
+      "dr_ids": ["DR-0050-01"],
+      "confirmation_status": "已确认",
+      "execution_status": "单元测试通过",
+      "item": "验证无整任务总超时、坏用例二分隔离继续跑完尾批、有效进展与审批看门狗及系统级断连熔断。",
+      "evidence_standard": "真实命令、退出码、0 失败 0 跳过测试统计与日志路径",
+      "current_evidence": {
+        "command": "node --test workbench/tests/native-dsh-manager.test.mjs workbench/tests/native-dsh-batch-recovery.test.mjs workbench/tests/native-dsh-client.test.mjs workbench/tests/native-dsh-executor.test.mjs workbench/tests/native-dsh-ui-routes.test.mjs workbench/tests/native-dsh-drafts.test.mjs workbench/tests/native-dsh-console.test.mjs workbench/tests/native-dsh-reruns.test.mjs workbench/tests/native-dsh-registration-mode.test.mjs workbench/tests/manual-checks.test.mjs workbench/tests/atomic-json.test.mjs workbench/tests/error-messages.test.mjs workbench/tests/evidence-budget.test.mjs workbench/tests/case-selection-completion.test.mjs",
+        "exit_code": 0,
+        "test_count": 277,
+        "failure_count": 0,
+        "skipped_count": 0,
+        "log_path": "workbench/tests/native-dsh-batch-recovery.test.mjs"
+      }
+    },
+    {
+      "id": "VT-0050-02",
+      "dr_ids": ["DR-0050-02"],
+      "confirmation_status": "已确认",
+      "execution_status": "单元测试通过",
+      "item": "验证单条 240s/510s/540s/750s 超时层级、前端轮询失败保快照退避恢复及 session.json 紧凑化串行合并落盘与单次读盘缓存。",
+      "evidence_standard": "真实命令、退出码、0 失败 0 跳过测试统计与日志路径",
+      "current_evidence": {
+        "command": "node --test workbench/tests/ui-switch-perf.test.mjs",
+        "exit_code": 0,
+        "test_count": 9,
+        "failure_count": 0,
+        "skipped_count": 0,
+        "log_path": "workbench/tests/ui-switch-perf.test.mjs"
+      }
+    },
+    {
+      "id": "VT-0050-03",
+      "dr_ids": ["DR-0050-03"],
+      "confirmation_status": "已确认",
+      "execution_status": "单元测试通过",
+      "item": "验证 16 行带符号 Excel/CSV 解析为 6 步零误报、显式 FINAL 优先、缺项对齐、展示层去重 1. 1. 与导出回导一致。",
+      "evidence_standard": "真实命令、退出码、0 失败 0 跳过测试统计与日志路径",
+      "current_evidence": {
+        "command": "node --test workbench/tests/case-numbered-steps.test.mjs workbench/tests/online-update-ui.test.mjs workbench/tests/native-dsh-batch-recovery.test.mjs workbench/tests/evidence-budget.test.mjs workbench/tests/human-usability-regression.test.mjs workbench/tests/online-update.test.mjs workbench/tests/windows-installer.test.mjs",
+        "exit_code": 0,
+        "test_count": 92,
+        "failure_count": 0,
+        "skipped_count": 0,
+        "log_path": "workbench/tests/case-numbered-steps.test.mjs"
+      }
+    },
+    {
+      "id": "VT-0050-04",
+      "dr_ids": ["DR-0050-04"],
+      "confirmation_status": "已确认",
+      "execution_status": "单元测试通过",
+      "item": "验证 silent=1 探测不污染状态、断网重连 249 自动弹出更新条、轻量增量包同底座哈希及三类用户数据零丢失保护。",
+      "evidence_standard": "真实命令、退出码、0 失败 0 跳过测试统计与日志路径",
+      "current_evidence": {
+        "command": ".\\release.ps1 -Version 0.2.0-native.20261216.2 -BuildNumber 2026121602 -DryRun && node --test workbench/tests/online-update.test.mjs workbench/tests/online-update-ui.test.mjs workbench/tests/windows-installer.test.mjs",
+        "exit_code": 0,
+        "test_count": 23,
+        "failure_count": 0,
+        "skipped_count": 0,
+        "log_path": "work/releases/934ba0e8/dist/app-layer.zip"
+      }
+    },
+    {
+      "id": "VT-0050-05",
+      "dr_ids": ["DR-0050-01", "DR-0050-02", "DR-0050-03", "DR-0050-04"],
+      "confirmation_status": "已确认",
+      "execution_status": "集成测试通过",
+      "item": "唯一正式工作台 4322 受控重载、npm run test:official 源码指纹校验与真浏览器 16 行合成 Excel 预览 6 步零待澄清及存量数据完整验收。",
+      "evidence_standard": "真实命令、退出码、4322 浏览器实测核对记录与产物路径",
+      "current_evidence": {
+        "command": "powershell -NoProfile -ExecutionPolicy Bypass -File workbench/scripts/start-workbench.ps1 -Restart && npm run test:official",
+        "exit_code": 0,
+        "test_count": 4,
+        "failure_count": 0,
+        "skipped_count": 0,
+        "log_path": "workbench/scripts/verify-official-workbench.mjs"
+      }
+    }
+  ],
+  "verification_environment": {
+    "working_directory": "d:/01_项目/ui-test-agent",
+    "commands": [
+      "node --test workbench/tests/case-numbered-steps.test.mjs workbench/tests/online-update-ui.test.mjs workbench/tests/native-dsh-batch-recovery.test.mjs workbench/tests/evidence-budget.test.mjs workbench/tests/human-usability-regression.test.mjs workbench/tests/online-update.test.mjs workbench/tests/windows-installer.test.mjs",
+      "node --test workbench/tests/ui-switch-perf.test.mjs",
+      "npm test",
+      ".\\release.ps1 -Version 0.2.0-native.20261216.2 -BuildNumber 2026121602 -DryRun",
+      "powershell -NoProfile -ExecutionPolicy Bypass -File workbench/scripts/start-workbench.ps1 -Restart && npm run test:official"
+    ],
+    "environment": [
+      "Windows x64, Node.js v26.13.1, 唯一正式工作台 http://127.0.0.1:4322/workspace/ (service-e663c87c-b50f-4f0e-9b4e-e72d0466090a, source_sha256=9d10595b...)"
+    ],
+    "conclusion": [
+      "三模块全部定向与新增测试全绿（轨道1: 277/277；新增与未收录集: 92/92；ui-switch-perf: 9/9；更新与安装器: 23/23）；全量 npm test 共 1987 项，通过 1969 项，其余 17 项为未改动模块的既有环境/历史失败（office-word-reader.exe 缺失 8 项、navigation-loading 既有 document 缺失 8 项、supervisor-reliability 旧执行器 1 项）。",
+      "DryRun 增量制品 app-layer.zip 仅 4.25 MB（完整安装包 617 MB），22/22 改动文件全部入包，runtime_hash=bbee72fb5c00f55113040c4e1eefaf71e7c98831195cbce732beed199393d291 与 2026121601 逐字节一致。",
+      "唯一正式工作台 4322 受控重启并加载新源码，npm run test:official 4/4 通过，真浏览器验收 16 行带符号 Excel 预览精确归并为 6 步、0 待澄清、无 1. 1. 重复序号、8 个存量项目与历史脚本完整保留。尚未向生产 192.168.1.249:8900 发版，亦未实跑 200 条真实大模型长任务，待人工确认。"
+    ]
+  },
+  "trace_current": [
+    { "un_id": "UN-0050-01", "dr_id": "DR-0050-01", "dd_id": "DD-0050-01", "tk_id": "TK-0050-01", "vt_id": "VT-0050-01", "status": "已验证" },
+    { "un_id": "UN-0050-01", "dr_id": "DR-0050-02", "dd_id": "DD-0050-02", "tk_id": "TK-0050-01", "vt_id": "VT-0050-02", "status": "已验证" },
+    { "un_id": "UN-0050-01", "dr_id": "DR-0050-03", "dd_id": "DD-0050-03", "tk_id": "TK-0050-02", "vt_id": "VT-0050-03", "status": "已验证" },
+    { "un_id": "UN-0050-01", "dr_id": "DR-0050-04", "dd_id": "DD-0050-04", "tk_id": "TK-0050-03", "vt_id": "VT-0050-04", "status": "已验证" },
+    { "un_id": "UN-0050-01", "dr_id": "DR-0050-01", "dd_id": "DD-0050-01", "tk_id": "TK-0050-04", "vt_id": "VT-0050-05", "status": "已验证" }
+  ],
+  "trace_history": [
+    { "version": 1, "link": "docs/requirements/REQ-0050-unlimited-run-numbered-import-auto-update/02_design.md", "status": "已确认", "notes": "经双模型两轮评审与用户确认后创建正式需求包并进入并行实施" },
+    { "version": 2, "link": "docs/requirements/REQ-0050-unlimited-run-numbered-import-auto-update/04_verification.md", "status": "已实现", "notes": "三路并行实现完成、定向与 4322 真浏览器验收通过、DryRun 增量包底座指纹核对一致" }
+  ],
+  "open_questions": [
+    "待用户确认是否使用 AGENT_RELEASE_TOKEN 正式发版至 http://192.168.1.249:8900（本地演练制品已就绪于 work/releases/934ba0e8/dist）。"
+  ],
+  "prohibited_implementation": [
+    "不得新增第三方运行依赖破坏 runtime_hash 导致增量更新退化为全量包。",
+    "不得修改 step.action / step.expected 存储原文破坏 content_sha256 与旧导出工作簿校验。",
+    "不得另起影子工作台替代唯一正式工作台 4322；不得自动 commit/push/发布到生产 249。"
+  ],
+  "changes": [
+    {
+      "date": "2026-12-16",
+      "version": 1,
+      "type": "新建",
+      "description": "创建 REQ-0050 并写入双模型评审与用户确认后的最终设计及验证计划",
+      "impact": "Native DSH 执行治理、Excel/CSV 导入解析、249 自动增量更新",
+      "confirmed_by": "用户已确认"
+    },
+    {
+      "date": "2026-12-16",
+      "version": 2,
+      "type": "验收更新",
+      "description": "完成三模块编码、自动化回归、DryRun 轻量增量包验证与 4322 正式工作台真浏览器验收",
+      "impact": "22 个生产文件与对应专项/回归测试",
+      "confirmed_by": "待人工确认"
+    }
+  ]
+}

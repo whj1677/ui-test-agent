@@ -20,7 +20,14 @@ export async function openManualChannel(requestCheck) {
 export async function requestManualCheck(order,phase) {
   const port=process.env.WORKBENCH_MANUAL_PORT,token=process.env.WORKBENCH_MANUAL_ACCESS;
   if(!/^\d+$/.test(port||'')||!token)throw Error('MANUAL_CHECK_CHANNEL_REQUIRED');
-  const response=await fetch(`http://127.0.0.1:${port}/`,{method:'POST',headers:{Authorization:`Bearer ${token}`},body:JSON.stringify({order,phase}),signal:AbortSignal.timeout(310000)});
-  if(!response.ok)throw Error('MANUAL_CHECK_UNAVAILABLE');
-  return response.json();
+  const response=await new Promise((resolve,reject)=>{
+    const req=http.request({host:'127.0.0.1',port,method:'POST',headers:{Authorization:`Bearer ${token}`},
+      signal:AbortSignal.timeout(330_000)},resolve);
+    req.on('error',reject);
+    req.end(JSON.stringify({order,phase}));
+  });
+  let text='';
+  for await(const chunk of response.setEncoding('utf8'))text+=chunk;
+  if(response.statusCode!==200)throw Error('MANUAL_CHECK_UNAVAILABLE');
+  return JSON.parse(text);
 }

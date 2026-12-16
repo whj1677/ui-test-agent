@@ -10,7 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { CaseLibraryStore } from '../server/cases/store.mjs';
 import { CaseLibraryManager } from '../server/cases/manager.mjs';
-import { finalExpectedHtml } from '../web-v2/case-content-view.js';
+import { finalExpectedHtml, stripLeadingStepNumber } from '../web-v2/case-content-view.js';
 
 // Exercise the real import renderer and handlers offline; no workbench or HTTP target is started.
 const app = await fs.readFile(new URL('../web-v2/app.js', import.meta.url), 'utf8');
@@ -24,7 +24,7 @@ function view() {
       addEventListener(name, listener) { this[name] = listener; } });
     return nodes.get(selector);
   };
-  const context = vm.createContext({ describeError, errorCode, errorDetailsHtml, finalExpectedHtml, state:{importDrafts:new Map(),activeProjectId:'p'}, encodeURIComponent, AbortController, setTimeout, clearTimeout, confirm:()=>false, route:()=>({raw:'/projects/p/import'}),
+  const context = vm.createContext({ describeError, errorCode, errorDetailsHtml, finalExpectedHtml, stripLeadingStepNumber, state:{importDrafts:new Map(),activeProjectId:'p'}, encodeURIComponent, AbortController, setTimeout, clearTimeout, confirm:()=>false, route:()=>({raw:'/projects/p/import'}),
     setBreadcrumb(){}, projectTabs(){return '';}, showPage(html){pages.push(html);}, toast(){}, messageFor:describeError,
     document:{querySelector:node,querySelectorAll:()=>[]},
     jsonOptions:body=>({method:'POST',body:JSON.stringify(body)}),
@@ -331,7 +331,7 @@ test('expectation choice persists across preview edits and resets when changing 
   input.upload.workbook.sheets.push({...input.upload.workbook.sheets[0],name:'第二表'});
   const project = {project_id:'p'};
   context.renderImport=()=>context.renderMappingStage(input);
-  assert.match(context.renderMappingStage(input), /多步操作只填一行预期/);
+  assert.match(context.renderMappingStage(input), /多步操作只填一行无编号预期/);
   context.bindImport(project,input,2);
   node('#expected-mode').change({target:{value:'FINAL'}});
   assert.match(node('#expected-mode-help').textContent,/最终预期可以有多行/);
@@ -344,6 +344,7 @@ test('expectation choice persists across preview edits and resets when changing 
   node('#sheet-select').change({target:{value:'第二表'}});
   assert.equal(input.expectedMode,'AUTO');
   node('#expected-mode').change({target:{value:'PER_STEP'}});
+  assert.match(node('#expected-mode-help').textContent,/按顶层步骤序号合并项目符号和多行续写/);
   await node('#create-preview').click();
   assert.equal(requests[1].body.expected_mode,'PER_STEP');
   context.resetImportDraft(input);
@@ -413,11 +414,12 @@ test('offline browser keeps recognized columns folded, preserves manual adjustme
   try {
     const page=await browser.newPage();await page.route('**/*',route=>route.abort());
     await page.setContent('<main id="app"></main>');
+    await page.addStyleTag({content:await fs.readFile(new URL('../web-v2/product.css', import.meta.url), 'utf8')});
     const input=draft();input.upload.workbook.sheets[0].headers.push('标题补充');
     input.upload.workbook.sheets.push({name:'冲突表',row_count:1,headers:['编号','标题','名称','步骤'],
       suggested_mapping:{external_id:'编号',steps:'步骤'},mapping_issues:[{code:'MAPPING_AMBIGUOUS',field:'title',headers:['标题','名称']}]});
     const preview={preview_id:'offline-preview',summary:{NEW:0,DUPLICATE:0,CONFLICT:0,PENDING_CLARIFICATION:1,UNIMPORTABLE:0},items:[{
-      content:{external_id:'TC-1',title:'用例',steps:[{action:'打开',expected:''}]},classification:'PENDING_CLARIFICATION',candidate_key:'c',
+      content:{external_id:'TC-1',title:'用例',steps:[{order:1,action:'1. 打开\n  • 核对筛选区',expected:''}]},classification:'PENDING_CLARIFICATION',candidate_key:'c',
       source_location:{sheet:'电价管理',row:2},root_source:{source_fields:{'实际结果':'历史通过 <script>window.rawExecuted=true</script>'}},issues:[]}]};
     await page.addScriptTag({content:`
       const state={importDrafts:new Map([['p',${JSON.stringify(input)}]]),activeProjectId:'p'};
@@ -428,6 +430,7 @@ test('offline browser keeps recognized columns folded, preserves manual adjustme
       window.importTestCalls=[];
       const mutate=async(path,options)=>{window.importTestCalls.push({path,body:JSON.parse(options.body)});return ${JSON.stringify(preview)};};
       ${finalExpectedHtml.toString()}
+      ${stripLeadingStepNumber.toString()}
       ${source}
       renderImport({project_id:'p',name:'离线项目'});
     `});
@@ -439,6 +442,9 @@ test('offline browser keeps recognized columns folded, preserves manual adjustme
     await page.locator('#create-preview').click();await page.locator('#confirm-import').waitFor();
     const calls=await page.evaluate(()=>window.importTestCalls);
     assert.equal(calls.length,1);assert.match(calls[0].path,/\/preview$/);assert.equal(calls[0].body.mapping.title,'标题补充');
+    const stepAction=page.locator('.preview-item li strong');
+    assert.equal(await stepAction.innerText(),'打开\n  • 核对筛选区');
+    assert.equal(await stepAction.evaluate(node=>getComputedStyle(node).whiteSpace),'pre-wrap');
     assert.equal(await page.locator('.import-source-fields').evaluate(node=>node.open),false);
     await page.locator('.import-source-fields > summary').click();
     assert.match(await page.locator('.import-source-fields').innerText(),/历史通过 <script>/);

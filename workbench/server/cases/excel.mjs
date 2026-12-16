@@ -131,9 +131,44 @@ function positionedLines(value) {
   }));
 }
 
+const stepNumberPrefix = /^(?:[（(]([0-9０-９]+)[)）]|([0-9０-９]+)(?:[、)）]|[.．](?![0-9０-９]))|(?:步骤\s*|step\s+)([0-9０-９]+)(?:[:：、]|[.．](?![0-9０-９])|(?=\s|$)))/i;
+
+function numberedSteps(lines, field, row, issues) {
+  const starts = lines.flatMap((line, index) => {
+    const body = line.text.trimStart();
+    const prefix = stepNumberPrefix.exec(body);
+    if (!prefix) return [];
+    const stepNo = (prefix[1] ?? prefix[2] ?? prefix[3])
+      .replace(/[０-９]/g, digit => String(digit.charCodeAt(0) - 0xff10)).replace(/^0+/, '');
+    return stepNo ? [{ index, stepNo, indent: line.text.length - body.length, body: body.slice(prefix[0].length) }] : [];
+  });
+  if (!starts.length) return null;
+  const baseline = starts.reduce((minimum, start) => Math.min(minimum, start.indent), Infinity);
+  const top = starts.filter(start => start.indent === baseline);
+  const seen = new Set();
+  return top.map(({ index, stepNo, body }, position) => {
+    const { cell_line } = lines[index];
+    if (seen.has(stepNo)) {
+      const column = field === 'steps' ? '动作' : '预期';
+      issues.push({ severity: 'ERROR', code: 'STEP_NUMBER_DUPLICATE', field, row, cell_line, message: `第${row}行${column}列步骤${stepNo}（单元格第${cell_line}行）序号重复。` });
+    }
+    seen.add(stepNo);
+    const start = position === 0 ? lines.findIndex(line => !line.blank) : index;
+    let end = top[position + 1]?.index ?? lines.length;
+    if (position + 1 < top.length) {
+      while (lines[end - 1].blank) end -= 1;
+    }
+    const group = lines.slice(start, end);
+    return {
+      cell_line, stepNo, text: group.map(line => line.text).join('\n'),
+      blank: !body.trim() && group.every(line => line.cell_line === cell_line || line.blank),
+    };
+  });
+}
+
 // One checkpoint can cover several actions. Keep the original lines together
 // so downstream review and execution never need synthetic intermediate checks.
-function finalResultStep(actions, expected, mode) {
+function finalResultStep(actions, expected, mode, actionGroups) {
   if (mode === 'PER_STEP') return null;
   const operations = actions.filter(line => !line.blank);
   const results = expected.filter(line => !line.blank);
@@ -141,11 +176,63 @@ function finalResultStep(actions, expected, mode) {
   if (mode === 'AUTO') {
     // An explicitly empty last result ("first\n") is still an incomplete
     // per-step case. Only accept a single line or a result aligned to the end.
-    if (operations.length < 2 || results.length !== 1 ||
-        (expected.length > 1 && results[0].cell_line !== operations.at(-1).cell_line)) return null;
+    const actionCount = actionGroups?.length ?? operations.length;
+    const lastPositions = [operations.at(-1).cell_line];
+    if (actionGroups) lastPositions.push(actionCount, actionGroups.at(-1).cell_line);
+    if (actionCount < 2 || results.length !== 1 ||
+        (expected.length > 1 && !lastPositions.includes(results[0].cell_line))) return null;
   }
   const joinLines = lines => lines.map(line => line.text).join('\n');
   return { order: 1, action: joinLines(actions), expected: mode === 'AUTO' ? results[0].text : joinLines(expected) };
+}
+
+function parseSteps(actions, expected, mode, row, issues) {
+  const explicitFinal = mode === 'FINAL' ? finalResultStep(actions, expected, mode) : null;
+  if (explicitFinal) return { steps: [explicitFinal], final: true };
+
+  const actionGroups = mode === 'FINAL' ? null : numberedSteps(actions, 'steps', row, issues);
+  const expectedGroups = mode === 'FINAL' ? null : numberedSteps(expected, 'expected', row, issues);
+  if (issues.some(issue => issue.code === 'STEP_NUMBER_DUPLICATE')) return { steps: [] };
+  const final = mode === 'AUTO' && !expectedGroups && finalResultStep(actions, expected, mode, actionGroups);
+  if (final) return { steps: [final], final: true };
+
+  const steps = [];
+  const addPair = (action, result) => {
+    const original_action = action?.text ?? '';
+    const original_expected = result?.text ?? '';
+    if (!action || action.blank) {
+      const unmatchedNumber = !action && result?.stepNo;
+      if (!result || (result.blank && !unmatchedNumber)) return;
+      const { cell_line } = result;
+      const location = result.stepNo ? `步骤${result.stepNo}（单元格第${cell_line}行）缺少对应动作` : `单元格第${cell_line}行缺少动作`;
+      issues.push({ severity: 'ERROR', code: 'STEP_ACTION_MISSING', field: 'steps', row, cell_line, original_action, original_expected, message: `第${row}行${location}，原预期“${original_expected}”无法确定归属。` });
+      return;
+    }
+    // A bare marker is missing business text. Keep it in the source and issue.
+    steps.push({ order: steps.length + 1, action: original_action, expected: result?.blank && result.stepNo ? '' : original_expected });
+    if (!result || result.blank) {
+      const { cell_line } = action;
+      const location = action.stepNo ? `步骤${action.stepNo}（单元格第${cell_line}行）` : `单元格第${cell_line}行`;
+      issues.push({ severity: 'CLARIFICATION', code: 'STEP_EXPECTED_MISSING', field: 'expected', row, cell_line, original_action, original_expected, message: `第${row}行${location}动作“${original_action}”缺少对应预期，保持待澄清。` });
+    }
+  };
+
+  const actionSlots = actionGroups ?? actions;
+  if (expectedGroups) {
+    const byNumber = new Map(expectedGroups.map(group => [group.stepNo, group]));
+    for (const action of actionSlots) {
+      const stepNo = action.stepNo ?? String(action.cell_line);
+      addPair(action, byNumber.get(stepNo));
+      byNumber.delete(stepNo);
+    }
+    for (const result of byNumber.values()) addPair(undefined, result);
+  } else {
+    for (let index = 0; index < Math.max(actionSlots.length, expected.length); index += 1) {
+      addPair(actionSlots[index], expected[index]);
+    }
+  }
+  if (!steps.length) issues.push({ severity: 'ERROR', code: 'CASE_STEPS_REQUIRED', field: 'steps', row, message: `第${row}行缺少测试步骤。` });
+  return { steps };
 }
 
 function readHeaderLayout(sheet) {
@@ -239,24 +326,7 @@ export async function parseWorksheet(file, { sheet_name, mapping, upload_sha256,
     if (!values.title.trim()) issues.push({ severity: 'ERROR', code: 'CASE_TITLE_REQUIRED', field: 'title', row: rowNumber, message: `第${rowNumber}行缺少标题。` });
     const actions = positionedLines(values.steps);
     const expected = positionedLines(values.expected);
-    const finalStep = finalResultStep(actions, expected, mode);
-    const steps = finalStep ? [finalStep] : [];
-    const lineCount = finalStep ? 0 : Math.max(actions.length, expected.length);
-    for (let index = 0; index < lineCount; index += 1) {
-      const actionLine = actions[index] || { cell_line: index + 1, text: '', blank: true };
-      const expectedLine = expected[index] || { cell_line: index + 1, text: '', blank: true };
-      if (actionLine.blank && expectedLine.blank) continue;
-      if (actionLine.blank) {
-        issues.push({ severity: 'ERROR', code: 'STEP_ACTION_MISSING', field: 'steps', row: rowNumber, cell_line: index + 1, original_action: actionLine.text, original_expected: expectedLine.text, message: `第${rowNumber}行单元格第${index + 1}行缺少动作，原预期“${expectedLine.text}”无法确定归属。` });
-        continue;
-      }
-      const step = { order: steps.length + 1, action: actionLine.text, expected: expectedLine.text };
-      steps.push(step);
-      if (expectedLine.blank) {
-        issues.push({ severity: 'CLARIFICATION', code: 'STEP_EXPECTED_MISSING', field: 'expected', row: rowNumber, cell_line: index + 1, original_action: actionLine.text, original_expected: expectedLine.text, message: `第${rowNumber}行单元格第${index + 1}行动作“${actionLine.text}”缺少对应预期，保持待澄清。` });
-      }
-    }
-    if (!steps.length) issues.push({ severity: 'ERROR', code: 'CASE_STEPS_REQUIRED', field: 'steps', row: rowNumber, message: `第${rowNumber}行缺少测试步骤。` });
+    const { steps, final } = parseSteps(actions, expected, mode, rowNumber, issues);
     const rawType = values.case_type.trim();
     const caseType = ({ UI: 'UI', BACKEND: 'BACKEND', '前端': 'UI', '后端': 'BACKEND' })[rawType.toUpperCase()];
     if (rawType && !caseType) issues.push({ severity: 'ERROR', code: 'CASE_TYPE_INVALID', field: 'case_type', row: rowNumber, message: `第${rowNumber}行用例层级须为 UI 或 BACKEND。` });
@@ -283,7 +353,7 @@ export async function parseWorksheet(file, { sheet_name, mapping, upload_sha256,
       root_source: {
         type: sourceType, stable_id: `${sourceType}:${upload_sha256}:${sheet.name}:${rowNumber}`,
         file_name, file_sha256: upload_sha256, sheet: sheet.name, row: rowNumber, source_fields: sourceFields,
-        ...(finalStep && {expected_mode: 'FINAL'}),
+        ...(final && {expected_mode: 'FINAL'}),
       },
       source_version: 1, content, content_sha256: contentHash(content), issues,
     });

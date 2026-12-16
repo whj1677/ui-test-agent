@@ -186,7 +186,7 @@ test('terminal progress and task summaries read no frozen files and never displa
   const get=routes({nativeDshManager:manager});
   const summary=(await get(base+'/native-dsh/tasks?view=summary')).tasks[0];
   const progress=await get(base+'/native-dsh/tasks/'+taskId+'?view=progress');
-  assert.deepEqual(reads,['session.json','session.json']);
+  assert.deepEqual(reads,['session.json']);
   for(const row of [summary,progress]){
     assert.equal(row.error,'LOW_DISK'); assert.deepEqual(row.disk_budget,task.disk_budget);
     assert.equal(row.results_unverified,true);

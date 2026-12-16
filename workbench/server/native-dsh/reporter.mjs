@@ -16,6 +16,8 @@ export default class NativeExecutionReporter {
     this.report = { schema: 'native-playwright-report-v1', case_id: options.caseId, started_at: new Date().toISOString(), finished_at: null, status: 'running', tests: [], errors: [] };
   }
   write() {
+    this.report.executed_tests = this.report.tests.length;
+    this.report.collection_error = this.report.errors.length > 0 && this.report.tests.length === 0;
     const temporary = this.outputFile + '.tmp';
     fs.writeFileSync(temporary, JSON.stringify(safeReport(this.report, this.caseId), null, 2));
     fs.renameSync(temporary, this.outputFile);

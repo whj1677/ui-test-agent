@@ -1,15 +1,17 @@
 import { esc } from './workflow.js';
 
-const TONES = new Set(['running', 'blocked', 'idle', 'done', 'unknown']);
+const TONES = new Set(['running', 'blocked', 'failed', 'partial', 'unverified', 'idle', 'done', 'unknown']);
 const TONE_LABELS = {
   running: '进行中',
   blocked: '需处理',
+  failed: '测试失败',
+  partial: '部分完成',
+  unverified: '待核验',
   idle: '空闲',
-  done: '已结束',
+  done: '已完成',
   unknown: '状态未知',
 };
 
-let returnFocus = null;
 let closeHandler = null;
 
 function dataOf(view) {
@@ -56,35 +58,29 @@ function liveSummary(view) {
 function countMarkup(view) {
   const total = countOf(view.total);
   const executed = countOf(view.executed);
-  const passed = countOf(view.passed);
-  const failed = countOf(view.failed);
-  const blocked = countOf(view.blocked);
-  let primary = '';
-
-  if (executed !== null && total !== null) {
-    primary = `
-      <div class="test-progress-dialog__primary-count">
-        <strong>${executed}<span>/${total}</span></strong>
-        <span>正式结果</span>
-      </div>`;
-  } else if (executed !== null) {
-    primary = `
-      <div class="test-progress-dialog__primary-count">
-        <strong>${executed}</strong>
-        <span>正式结果（总数未知）</span>
-      </div>`;
+  const overview = view.executionOverview;
+  const pending = executed === null && total !== null && (overview || view.verificationState);
+  const placeholder = view.verificationState === 'loading' ? '核验中…' : '待核验';
+  let primary = '', hint = '';
+  if (executed !== null) {
+    primary = `<span>正式已测</span> <strong>${executed}${total === null ? '' : `<span>/${total}</span>`}</strong>`;
+    if (total > 0) primary += `<progress class="test-progress-meter" aria-label="已有正式结果的用例" max="${total}" value="${executed}"></progress>`;
+    if (overview?.attempt_count > 0) {
+      hint = `已选 ${overview.selected_count} 条 · 记录 ${overview.attempt_count} 次尝试（覆盖 ${overview.attempted_case_count} 条，含诊断 ${overview.diagnostic_count} 次）`;
+    }
+  } else if (pending && overview) {
+    primary = `<strong>已选 ${esc(overview.selected_count)} 条</strong>`;
+    hint = `已尝试 ${overview.attempted_case_count} 条 · 未尝试 ${overview.unattempted_case_count} 条（共记录 ${overview.attempt_count} 次尝试）`;
   } else if (total !== null) {
-    primary = `
-      <div class="test-progress-dialog__primary-count">
-        <strong>${total}</strong>
-        <span>${esc(view.scopeLabel)}</span>
-      </div>`;
+    primary = `<strong>${esc(resultLabel(view))}</strong>`;
   }
 
   const metrics = [
-    ['passed', '通过', passed],
-    ['failed', '失败', failed],
-    ['blocked', '阻塞', blocked],
+    ['passed', '通过', pending ? placeholder : countOf(view.passed)],
+    ['failed', '失败', pending ? placeholder : countOf(view.failed)],
+    ['not-run', pending ? '未尝试' : '未执行', countOf(pending ? overview?.unattempted_case_count : view.notRun)],
+    ['unverified', '待核验', view.unverified > 0 ? countOf(view.unverified) : null],
+    ['blocked', '阻塞', countOf(view.blocked) ?? (pending ? 0 : null)],
   ].filter(([, , value]) => value !== null);
 
   if (!primary && metrics.length === 0) {
@@ -94,14 +90,15 @@ function countMarkup(view) {
   const metricMarkup = metrics.map(([key, label, value]) => `
     <div class="test-progress-dialog__metric test-progress-dialog__metric--${key}">
       <span>${label}</span>
-      <strong>${value}</strong>
+      <strong${value === placeholder ? ' class="is-pending"' : ''}>${value}</strong>
     </div>`).join('');
 
   return `
     <div class="test-progress-dialog__count-layout">
-      ${primary}
+      ${primary ? `<div class="test-progress-dialog__primary-count">${primary}</div>` : ''}
+      ${hint ? `<p class="test-progress-dialog__overview">${esc(hint)}</p>` : ''}
       ${metrics.length ? `<div class="test-progress-dialog__metrics">${metricMarkup}</div>` : ''}
-    </div>${total > 0 && executed !== null ? `<progress class="test-progress-meter" aria-label="已有正式结果的用例" max="${total}" value="${executed}"></progress>` : ''}`;
+    </div>`;
 }
 
 export function renderTestProgress(view) {
@@ -142,6 +139,13 @@ export function renderTestProgress(view) {
     </button>`;
 }
 
+function actionMarkup(view) {
+  const resume = view.resumeHref && view.resumable && !view.canStop;
+  const count = view.remainingCount > 0 ? `（剩余 ${view.remainingCount} 条）` : '';
+  return `${view.historyHref ? `<button type="button" class="button" data-progress-href="${esc(view.historyHref)}">查看测试记录</button>` : ''}
+    ${resume ? `<button type="button" class="button primary" data-progress-href="${esc(view.resumeHref)}">继续未执行用例${esc(count)}</button>` : ''}`;
+}
+
 function dialogMarkup(view) {
   const tone = toneOf(view);
   const headline = asText(view.headline, '状态暂未取得');
@@ -171,7 +175,7 @@ function dialogMarkup(view) {
         <section class="test-progress-dialog__current" aria-labelledby="test-progress-current-title">
           <div class="test-progress-dialog__section-heading">
             <h3 id="test-progress-current-title">当前进展</h3>
-            <span class="test-progress-dialog__tone" data-field="tone-label">${TONE_LABELS[tone]}</span>
+            <span class="test-progress-dialog__tone" data-field="tone-label">${esc(view.toneLabel || TONE_LABELS[tone])}</span>
           </div>
           <dl class="test-progress-dialog__progress-list">
             <div>
@@ -231,6 +235,7 @@ function dialogMarkup(view) {
         <p class="test-progress-dialog__sr-only" aria-live="polite" aria-atomic="true"
           data-field="live-summary"></p>
       </div>
+      <footer class="test-progress-dialog__actions" data-field="actions">${actionMarkup(view)}</footer>
     </div>`;
 }
 
@@ -260,7 +265,7 @@ function updateContents(dialog, view) {
   }
 
   setText(dialog, 'headline', asText(view.headline, '状态暂未取得'));
-  setText(dialog, 'tone-label', TONE_LABELS[tone]);
+  setText(dialog, 'tone-label', view.toneLabel || TONE_LABELS[tone]);
   setText(dialog, 'stage', asText(view.stage, '阶段未提供'));
   setText(dialog, 'activity', asText(view.activity, '最近动作暂未取得'));
   setText(dialog, 'current-case', asText(view.currentCase, '未提供'));
@@ -284,6 +289,10 @@ function updateContents(dialog, view) {
     counts.innerHTML = countMarkup(view);
   }
 
+  const actions = dialog.querySelector('[data-field="actions"]');
+  const markup = actionMarkup(view);
+  if (actions && actions.innerHTML !== markup) actions.innerHTML = markup;
+
   const summary = liveSummary(view);
   if (dialog.dataset.liveSummary !== summary) {
     setText(dialog, 'live-summary', summary);
@@ -304,7 +313,6 @@ export function openTestProgress(view, { onClose, onStop } = {}) {
   }
 
   existing?.remove();
-  returnFocus = document.activeElement;
   closeHandler = typeof onClose === 'function' ? onClose : null;
 
   const dialog = document.createElement('dialog');
@@ -320,9 +328,19 @@ export function openTestProgress(view, { onClose, onStop } = {}) {
   const closeButton = dialog.querySelector('[data-test-progress-close]');
   const stop = dialog.querySelector('[data-field="stop"]');
   if (stop) stop.onclick = onStop;
-  closeButton.addEventListener('click', () => dialog.close());
+  closeButton.addEventListener('click', () => closeTestProgress());
+  dialog.addEventListener('cancel', event => {
+    event.preventDefault();
+    closeTestProgress();
+  });
 
   dialog.addEventListener('click', (event) => {
+    const href = event.target.closest('[data-progress-href]')?.dataset.progressHref;
+    if (href) {
+      closeTestProgress({restoreFocus:false});
+      location.hash = href;
+      return;
+    }
     if (event.target !== dialog) {
       return;
     }
@@ -330,25 +348,15 @@ export function openTestProgress(view, { onClose, onStop } = {}) {
     const outside = event.clientX < bounds.left || event.clientX > bounds.right
       || event.clientY < bounds.top || event.clientY > bounds.bottom;
     if (outside) {
-      dialog.close();
+      closeTestProgress();
     }
   });
 
   dialog.addEventListener('close', () => {
-    const focusTarget = returnFocus;
-    const callback = closeHandler;
-    returnFocus = null;
-    closeHandler = null;
-    dialog.remove();
-
-    if (focusTarget?.isConnected && typeof focusTarget.focus === 'function') {
-      focusTarget.focus({ preventScroll: true });
-    }
-    if (callback) {
-      callback();
-    }
+    if (dialog.isConnected) closeTestProgress();
   });
 
+  dialog.returnFocus = document.activeElement;
   dialog.showModal();
   closeButton.focus({ preventScroll: true });
   return dialog;
@@ -361,9 +369,15 @@ export function updateTestProgress(view) {
   }
 }
 
-export function closeTestProgress() {
+export function closeTestProgress({restoreFocus = true} = {}) {
   const dialog = document.getElementById('test-progress-dialog');
-  if (dialog?.open) {
-    dialog.close();
+  if (!dialog) return;
+  const callback = closeHandler;
+  closeHandler = null;
+  dialog.close();
+  dialog.remove();
+  if (restoreFocus && dialog.returnFocus?.isConnected) {
+    dialog.returnFocus.focus({preventScroll:true});
   }
+  callback?.({restoreFocus});
 }

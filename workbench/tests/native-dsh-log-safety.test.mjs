@@ -6,7 +6,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import Reporter from '../server/native-dsh/reporter.mjs';
 import { executeNativeScript } from '../server/native-dsh/executor.mjs';
-import { safeFailure, safeExecutionError } from '../server/native-dsh/log-safety.mjs';
+import { safeFailure, safeExecutionError, safeReport, safeProgress } from '../server/native-dsh/log-safety.mjs';
 
 const secret = 'SYNTHETIC_SECRET_492105';
 const unsafe = `https://example.test/path?q=${secret}#${secret} data-private-value=${secret}`;
@@ -26,9 +26,41 @@ test('reporter never writes arbitrary titles, errors, attachments or event field
     reporter.onError({ message: unsafe }); reporter.onEnd({ status: 'failed' });
     const raw = await fs.readFile(outputFile, 'utf8'); check(raw); writes.forEach(check);
     const report = JSON.parse(raw); assert.equal(report.tests[0].status, 'failed');
+    assert.equal(report.executed_tests, 1); assert.equal(report.collection_error, false);
     assert.equal(report.tests[0].title, 'CASE-1'); assert.match(report.tests[0].errors[0], /toHaveURL/); assert.match(report.tests[0].errors[1], /toHaveAttribute/);
     assert.equal(report.tests[0].steps[0].location.line, 12); assert.equal(report.tests[0].steps[0].location.column, 4);
   } finally { process.stdout.write = original; await fs.rm(root, {recursive:true, force:true}); }
+});
+
+test('reporter marks collection failure only when no tests executed', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'native-report-collection-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const outputFile = path.join(root, 'report.json');
+  const reporter = new Reporter({ outputFile, caseId: 'CASE-1' });
+  reporter.onBegin({}, { allTests: () => [] });
+  reporter.onError({ message: unsafe });
+  reporter.onEnd({ status: 'failed' });
+  const raw = await fs.readFile(outputFile, 'utf8');
+  check(raw);
+  const report = JSON.parse(raw);
+  assert.equal(report.executed_tests, 0);
+  assert.equal(report.collection_error, true);
+});
+
+test('timeout status and safe codes survive filtering, invalid counts fall back to test length', () => {
+  const report = { status: 'timedout', tests: [{ status: 'timedOut' }] };
+  const safe = safeReport({ ...report, executed_tests: 3 }, 'CASE-1');
+  assert.equal(safe.status, 'timedout');
+  assert.equal(safe.tests[0].status, 'timedout');
+  assert.equal(safeProgress({ type: 'test_finished', status: 'timedOut' }, 'CASE-1').status, 'timedout');
+  assert.equal(safe.executed_tests, 3);
+  assert.equal(safe.collection_error, false);
+  for (const executed_tests of [undefined, -1, 1.5, unsafe]) {
+    assert.equal(safeReport({ ...report, executed_tests }, 'CASE-1').executed_tests, 1);
+  }
+  for (const code of ['NATIVE_CASE_TIMED_OUT', 'NATIVE_DSH_CASE_TIMEOUT_LIMIT']) {
+    assert.equal(safeExecutionError(code + ': ' + unsafe), code);
+  }
 });
 
 test('executor emits safe logs, failure and progress for arbitrary child output', async () => {

@@ -1,4 +1,5 @@
 import { describeError, isErrorCode } from './error-messages.js';
+import {historyHref} from './test-history.js';
 import {manualCheckController} from './manual-check-ui.js';
 import { renderTestProgress, openTestProgress, updateTestProgress, closeTestProgress } from './test-progress.js';
 
@@ -17,7 +18,24 @@ export function chooseTestRecord(tasks, batches) {
   return list.find(active) || list[0] || null;
 }
 
-export function testProgressView(row, incomplete=false) {
+function progressTone(state, {running,registered,batch,total,passed,failed,blocked,summary}) {
+  if (state==='STOP_UNCONFIRMED') return 'unknown';
+  if (running) return 'running';
+  if (['FAILED','TIMED_OUT','TIMEDOUT'].includes(state)) return 'failed';
+  if (state==='BLOCKED' || (total>0 && blocked===total)) return 'blocked';
+  if (['PARTIAL','CANCELLED','INTERRUPTED'].includes(state)) return 'partial';
+  if (registered && state==='COMPLETED') return 'done';
+  if (batch && ['FINISHED','COMPLETED'].includes(state)) {
+    return total>0 && failed===0 && passed===total ? 'done' : 'partial';
+  }
+  if (state==='COMPLETED') {
+    if (!summary) return 'unverified';
+    return total>0 && passed===total && summary.unverified_count===0 ? 'done' : 'partial';
+  }
+  return 'unknown';
+}
+
+export function testProgressView(row, incomplete=false, verified=null) {
   const unknown = {tone:'unknown', headline:'测试状态暂未取得', stage:'正在核对项目记录', activity:'', currentCase:'', source:'项目测试',
     total:null,executed:null,passed:null,failed:null,blocked:null,started:'',ended:'',updated:'',notes:''};
   if (!row) return incomplete ? unknown : {...unknown,tone:'idle',headline:'本项目还没有测试任务',stage:'尚未开始',activity:'开始测试后，这里会显示当前阶段和用例进展。'};
@@ -29,7 +47,7 @@ export function testProgressView(row, incomplete=false) {
   const drafts=new Map((row.drafts || []).map(d => [d.case_id,d]));
   const hasRuns=Array.isArray(row.runs), lastRuns=new Map();
   for (const r of row.runs || []) if (r.purpose !== 'diagnostic') lastRuns.set(r.case_id,r);
-  let passed=0,failed=0,blocked=0;
+  let passed=0,failed=0,blocked=0,unverified=0;
   for (const item of rows || []) {
     let result;
     if (batch) result=item.state==='FINISHED'?item.result:null;
@@ -39,28 +57,58 @@ export function testProgressView(row, incomplete=false) {
     } else result=item.status;
     if (!registered && !diagnostic && result==='PASSED') passed++;
     else if (!registered && !diagnostic && failures.has(result)) failed++;
+    else if (!batch && result==='INCOMPLETE') unverified++;
     else if (batch ? item.state==='BLOCKED' : item.status==='NOT_RUN' && (item.draft_status || drafts.get(item.case_id)?.draft_status)==='BLOCKED_PRECONDITION') blocked++;
   }
-  const verifiedCounts = rows && (running || !row.results_unverified);
-  const total=rows?.length??null, executed=passed+failed;
-  const tone=state==='STOP_UNCONFIRMED'?'unknown':running?'running':state==='BLOCKED'||(total>0&&blocked===total)?'blocked':'done';
+  const executionOverview=row.execution_overview || null;
+  const summary=verified?.state==='verified' ? verified.summary : null;
+  const total=summary?.selected_count ?? executionOverview?.selected_count ?? rows?.length ?? null;
+  let executed=null, notRun=null;
+  if (summary) {
+    ({formal_executed_count:executed, passed_count:passed, failed_count:failed,
+      blocked_count:blocked, not_run_count:notRun, unverified_count:unverified}=summary);
+  } else if (!rows || (!running && row.results_unverified) || verified) {
+    passed=failed=unverified=null;
+    if (!rows) blocked=null;
+  } else {
+    executed=passed+failed;
+    notRun=total-executed-blocked-unverified;
+  }
+  const tone=progressTone(state,{running,registered,batch,total,passed,failed,blocked,summary});
+  const toneLabel=({TIMEDOUT:'已超时',TIMED_OUT:'已超时',CANCELLED:'已取消',INTERRUPTED:'已中断'})[state]
+    || (tone==='done' && !registered ? '全部通过' : '');
   const label={STOP_UNCONFIRMED:'停止尚未确认',STOPPING:'正在停止测试',QUEUED:'测试已排队',PENDING:'测试等待开始',PREPARING:'正在准备测试',CANCELLED:'上次测试已取消',INTERRUPTED:'上次测试已中断',FAILED:'上次测试失败',TIMED_OUT:'上次测试已超时',TIMEDOUT:'上次测试已超时',PARTIAL:'上次测试部分完成',NOT_RUN:'上次测试未执行'};
-  const headline=registered?(running?'正在登记稿件 · 未执行测试':'上次稿件登记已结束'):label[state] || (running?'正在测试':tone==='blocked'?'上次测试已阻塞':verifiedCounts&&failed?'上次测试已结束，有失败用例':'上次测试已结束');
+  const headline=registered?(running?'正在登记稿件 · 未执行测试':'上次稿件登记已结束'):label[state] || (running?'正在测试':tone==='blocked'?'上次测试已阻塞':failed?'上次测试已结束，有失败用例':'上次测试已结束');
   const current=rows?.find(i=>(i.state||i.status)==='RUNNING');
   const event=(row.events||[]).filter(e=>publicEvents.has(e.type) && typeof e.summary==='string' && e.summary.trim()).at(-1);
-  const summary=event?.summary.trim();
-  const latestActivity=(event?.is_error || isErrorCode(summary) ? describeError(summary, { disk_budget: row.disk_budget }) : summary)?.slice(0,320);
+  const context={disk_budget:row.disk_budget,turn_reason_kind:row.turn_reason_kind,turn_error_code:row.turn_error_code};
+  const message=event?.summary.trim();
+  const latestActivity=(event?.is_error || isErrorCode(message) ? describeError(message,context) : message)?.slice(0,320);
   const genericStage=running?(current?'执行用例':'等待执行进展'):tone==='blocked'?'前置条件未满足':'任务已结束';
-  const reportedStage = isErrorCode(row.stage) ? describeError(row.stage, { disk_budget: row.disk_budget }) : row.stage;
+  const reportedStage = isErrorCode(row.stage) ? describeError(row.stage,context) : row.stage;
   const stage=state==='STOP_UNCONFIRMED'?'正在核对进程是否已停止':reportedStage || ({QUEUED:'等待执行器',STOPPING:'等待当前操作停止',PENDING:'等待开始',PREPARING:'准备运行环境',CANCELLED:'已取消',INTERRUPTED:'已中断'}[state] || genericStage);
-  const activity=running?(row.pending_approvals?.length?'正在等待权限确认。':latestActivity || (current?'执行所示用例，等待下一次结果。':'等待执行器报告具体动作。')) :
-    tone==='blocked'&&blocked?`有 ${blocked} 条用例缺少执行条件，可在测试记录中查看逐条原因。`:row.error?'任务已结束，可到测试记录查看原因。':'';
+  const batchText=row.batch_progress?.total ? `第 ${row.batch_progress.current}/${row.batch_progress.total} 批` : '';
+  const action=running ? (row.pending_approvals?.length?'正在等待权限确认。':latestActivity || (current?'执行所示用例，等待下一次结果。':'等待执行器报告具体动作。'))
+    : tone==='blocked' && blocked ? `有 ${blocked} 条用例缺少执行条件，可在测试记录中查看逐条原因。` : '';
+  const activity=[batchText,row.error && describeError(row.error,context),action].filter(Boolean).join(' · ');
+  const verificationState=verified?.state ?? null;
+  const notes=[
+    incomplete && '另一路测试状态暂未取得。',
+    diagnostic && '本批执行诊断，结果计数只统计正式测试。',
+    verificationState==='loading' && '正在核验正式执行结果与冻结脚本…',
+    verificationState==='error' && '正式结果暂未核验完成，请打开测试记录查看权威计数。',
+    !verificationState && !running && row.results_unverified && !registered && '历史结果尚未核验，请打开测试记录查看正式计数。',
+  ].filter(Boolean).join(' ');
+  const remaining=summary ? verified.remaining_case_ids : row.remaining_case_ids;
+  const linkable=row.project_id && id(row);
   const waiting=row.manual_checks?.some(check=>check.status==='WAITING');
-  return {manualTask:waiting?{project_id:row.project_id,id:id(row),manual_checks:row.manual_checks}:null,tone:waiting?'blocked':tone,headline:waiting?'等待人工确认':!running && !registered ? '当前未在测试 · '+headline : headline,source,stage,activity,currentCase:running&&current?[current.external_id||current.case_id,current.title||current.content?.title].filter(Boolean).join(' · '):'',
-    scopeLabel: (running ? '本次' : '上次') + (registered ? '登记' : '测试'),
-    total,executed:verifiedCounts?executed:null,passed:verifiedCounts?passed:null,failed:verifiedCounts?failed:null,blocked:rows?blocked:null,
-    started:date(row.started_at||row.created_at),ended:date(row.finished_at),updated:date(row.finished_at||event?.at||row.updated_at),
-    notes:incomplete?'另一路测试状态暂未取得。':!running&&row.results_unverified?'历史结果尚未核验，请打开测试记录查看正式计数。':diagnostic?'本批执行诊断，结果计数只统计正式测试。':row.batch_progress?.total>1?`正在查看第 ${row.batch_progress.current} / ${row.batch_progress.total} 批。`:''};
+  return {manualTask:waiting?{project_id:row.project_id,id:id(row),manual_checks:row.manual_checks}:null,tone:waiting?'blocked':tone,toneLabel,headline:waiting?'等待人工确认':!running && !registered ? '当前未在测试 · '+headline : headline,source,stage,activity,currentCase:running&&current?[current.external_id||current.case_id,current.title||current.content?.title].filter(Boolean).join(' · '):'',
+    scopeLabel: !batch && !registered && (executionOverview || row.results_unverified) ? '已选' : (running ? '本次' : '上次') + (registered ? '登记' : '测试'),
+    total,executed,passed,failed,blocked,notRun,unverified,executionOverview,verificationState,batchText,notes,
+    historyHref:linkable && historyHref(row,{type:batch?'batch':'native',id:id(row)}),
+    resumeHref:linkable && !batch && `#/projects/${encodeURIComponent(row.project_id)}/native-dsh?resume_task=${encodeURIComponent(id(row))}`,
+    resumable:summary ? verified.resumable : row.resumable, remainingCount:remaining?.length,
+    started:date(row.started_at||row.created_at),ended:date(row.finished_at),updated:date(row.finished_at||event?.at||row.updated_at)};
 }
 
 export function workbenchProgressView(health) {
@@ -81,6 +129,42 @@ export function trackProjectTests(host, api) {
   let pendingStop=null, stopFailure=null, waiting=false;
   const taskPath = record => '/api/case-library/projects/'+encodeURIComponent(record.project_id)+'/'+
     (record.batch_id?'batches/':'native-dsh/tasks/')+encodeURIComponent(id(record));
+  const verifiedCache=new Map();
+  let dialogScope, incomplete=false;
+
+  function currentView() {
+    return testProgressView(current,incomplete,current && verifiedCache.get(taskPath(current)));
+  }
+  async function maybeVerifyOpenDialog() {
+    if (!document.getElementById('test-progress-dialog')?.open || !dialogScope || !current || current.batch_id || active(current) || !current.results_unverified ||
+        current.kind==='REGISTER_EXISTING_DRAFT') return;
+    const path=taskPath(current);
+    if (verifiedCache.has(path)) return;
+    const {signal}=dialogScope, projectId=current.project_id, taskId=id(current);
+    verifiedCache.set(path,{state:'loading'});
+    let data;
+    try {
+      data=await api(`/api/case-library/projects/${encodeURIComponent(projectId)}/native-dsh/console?view=summary&task_id=${encodeURIComponent(taskId)}`,
+        {signal:AbortSignal.any([signal,AbortSignal.timeout(20000)])});
+    } catch {
+      // Show the same retryable state for a transport failure or an incomplete response.
+      data=null;
+    }
+    if (signal.aborted) return;
+    const task=data?.project_id===projectId && data.tasks?.find(t=>t.task_id===taskId && (!t.project_id || t.project_id===projectId));
+    if (task?.summary) {
+      const {summary,remaining_case_ids,resumable}=task;
+      verifiedCache.set(path,{state:'verified',summary,remaining_case_ids,resumable});
+    } else verifiedCache.delete(path);
+    if (current && taskPath(current)===path) {
+      paintView(testProgressView(current,incomplete,verifiedCache.get(path) || {state:'error'}));
+    }
+  }
+  function paintCurrent(partial=false,pollFailed=false,manualTask) {
+    incomplete=partial;
+    void maybeVerifyOpenDialog();
+    paint(currentView(),pollFailed,manualTask);
+  }
   const paint=(next, pollFailed=false, manualTask=next.manualTask)=>{
     waiting=manual.update(manualTask,pollFailed);
     if(waiting)closeTestProgress();
@@ -99,11 +183,21 @@ export function trackProjectTests(host, api) {
     if(focused)host.querySelector('[data-open-test-progress]')?.focus({preventScroll:true});
     if(document.getElementById('test-progress-dialog')?.open)updateTestProgress(view);
   };
+  function showProgress() {
+    dialogScope ??= new AbortController();
+    openTestProgress(view,{onStop,onClose:({restoreFocus})=>{
+      dialogScope.abort();
+      dialogScope=null;
+      verifiedCache.clear();
+      if (current) paintView(currentView());
+      if(restoreFocus && !host.hidden && document.activeElement===document.body)host.querySelector('[data-open-test-progress]')?.focus({preventScroll:true});
+    }});
+    void maybeVerifyOpenDialog();
+    if (current) paintView(currentView());
+  }
   host.onclick=event=>{
     if(event.target.closest('[data-open-manual-check]')){manual.open();return;}
-    if (event.target.closest('[data-open-test-progress]') && view) openTestProgress(view, {onStop,onClose:()=>{
-      if(!host.hidden && document.activeElement===document.body)host.querySelector('[data-open-test-progress]')?.focus({preventScroll:true});
-    }});
+    if (event.target.closest('[data-open-test-progress]') && view) showProgress();
   };
   function observeTransition(record) {
     if (record && current && active(current) && id(record) === id(current) && terminalStates.has(status(record))) {
@@ -147,7 +241,7 @@ export function trackProjectTests(host, api) {
         const fresh=response?.batch || response;
         if(fresh?.project_id!==record.project_id || id(fresh)!==id(record))throw Error('PROGRESS_SCOPE_MISMATCH');
         observeTransition(fresh);
-        current=fresh;paint(testProgressView(fresh));delay=active(fresh)?2500:4000;
+        current=fresh;paintCurrent();delay=active(fresh)?2500:4000;
       } else {
         const [native,ordinary]=await Promise.allSettled([api(base+'/native-dsh/tasks?view=summary',options),api(base+'/batches',options)]);
         if(request!==sequence)return;
@@ -157,10 +251,10 @@ export function trackProjectTests(host, api) {
         if (current && active(current)) observeTransition((current.batch_id?batches:tasks).find(row=>id(row)===id(current)));
         const waitingTask=tasks.find(task=>task.manual_checks?.some(check=>check.status==='WAITING'));
         current=waitingTask || (!okNative && waiting ? current : chooseTestRecord(tasks,batches));
-        paint(testProgressView(current,!okNative||!okOrdinary),!okNative,waitingTask);
+        paintCurrent(!okNative||!okOrdinary,!okNative,waitingTask);
         if(!okNative)delay=3500;else if(current&&active(current))delay=120;
       }
-    } catch { if(request===sequence)paint(testProgressView(current,true),true);delay=3500; }
+    } catch { if(request===sequence)paintCurrent(true,true);delay=3500; }
     finally {if(request===sequence && project && project!=='@workbench')timer=setTimeout(()=>void refresh(Boolean(current&&active(current))),delay);}
   }
   window.addEventListener('workbench-manual-check-settled',()=>{if(project && project!=='@workbench')void refresh(true);else void health(lastHealth);});
@@ -168,8 +262,8 @@ export function trackProjectTests(host, api) {
     const {projectId,record}=event.detail||{};
     if(!project || projectId!==project || !record || record.project_id!==project || !id(record))return;
     if(waiting){void refresh();return;}
-    clearTimeout(timer);sequence++;current=record;paint(testProgressView(record));
-    if(!waiting)openTestProgress(view,{onStop});
+    clearTimeout(timer);sequence++;current=record;paintCurrent();
+    if(!waiting)showProgress();
     void refresh(true);
   });
   async function health(value) {
@@ -200,18 +294,18 @@ export function trackProjectTests(host, api) {
         {signal:AbortSignal.any([scope.signal,AbortSignal.timeout(10000)])});
       if(request!==sequence)return;
       if(task?.project_id!==record.project_id || id(task)!==id(record))throw Error('PROGRESS_SCOPE_MISMATCH');
-      current=task;paint(testProgressView(task));
+      current=task;paintCurrent();
     } catch {
       if(request===sequence){
         if(current && taskPath(current)!==taskPath(record))current=null;
-        paint(current?testProgressView(current,true):fallback,true);
+        if (current) paintCurrent(true,true); else paint(fallback,true);
       }
     }
     finally {readingGlobal=false;}
   }
   const enter=next=>{
     if(next===project) return;
-    sequence++; clearTimeout(timer);scope?.abort();closeTestProgress();
+    sequence++; clearTimeout(timer);scope?.abort();closeTestProgress({restoreFocus:false});
     manual.update(null);pendingStop=null;stopFailure=null;project=next;current=null;fingerprint='';healthKey='';host.hidden=!project;
     if(project){scope=new AbortController();paint(testProgressView(null,true));if(project==='@workbench')void health(lastHealth);else void refresh();}
     else {host.replaceChildren();view=null;}

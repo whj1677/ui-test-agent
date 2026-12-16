@@ -77,12 +77,19 @@ test('malformed CSV is rejected before preview', async (t) => {
   ]) await assert.rejects(manager.upload({ fileName: name, contentType: 'text/csv', body: Buffer.from(text) }), new RegExp(code));
 });
 
-test('real GB18030 engineer CSV previews 77 cases without inventing oracle or type', async (t) => {
-  const input = 'C:/Users/20240082/Documents/xwechat_files/wxid_xw4iphhkham522_6ae7/msg/file/2026-09/电价管理.csv';
-  try { await fs.access(input); } catch { t.skip('local engineer CSV is unavailable on this host'); return; }
+test('GB18030 engineer-style CSV previews 77 cases without inventing oracle or type', async (t) => {
   const { manager } = await setup(t);
-  const project = await manager.createProject({ name: '真实 CSV 只预览' });
-  const bytes = await fs.readFile(input);
+  const project = await manager.createProject({ name: 'GB18030 CSV 只预览' });
+  // GB18030 bytes for the original column names and representative field values.
+  const headers = Buffer.from('d3c3c0fdb1e0bac52cd3c3c0fdb1eacce22cc7b0d6c3ccf5bcfe2cb2e2cad4b2bdd6e82fb2e2cad4cafdbedd2cd4a4c6dabde1b9fb2ccab5bccabde1b9fb', 'hex');
+  const [passed, failed, title, preconditions, action, expected] =
+    Buffer.from('cda8b9fd2cb2bbcda8b9fd2cb2e9d1af2ccede2cb4f2bfaac1d0b1ed2ccfd4cabec1d0b1ed', 'hex')
+      .toString('latin1').split(',');
+  const rows = Array.from({ length: 77 }, (_, index) => [
+    `TC-TPL-${String(index + 1).padStart(3, '0')}`, title, preconditions, action,
+    index === 4 ? '' : expected, [4, 9, 10].includes(index) ? failed : passed,
+  ].join(','));
+  const bytes = Buffer.concat([headers, Buffer.from('\r\n' + rows.join('\r\n'), 'latin1')]);
   assert.throws(() => new TextDecoder('utf-8', { fatal: true }).decode(bytes));
   const uploaded = await manager.upload({ fileName: encodeURIComponent('电价管理.csv'), contentType: 'text/csv', body: bytes });
   assert.equal(uploaded.workbook.sheets[0].row_count, 77);

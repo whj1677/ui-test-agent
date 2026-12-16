@@ -41,6 +41,7 @@ FILES = (
     'workbench/scripts/read-deepseek-credential.ps1', 'workbench/scripts/save-deepseek-credential.ps1',
     'workbench/scripts/enable-model-workbench.ps1',
     'workbench/scripts/native-entry.mjs', 'workbench/scripts/native-runtime.mjs', 'workbench/scripts/diagnose-model.mjs',
+    'workbench/server/update-manager.mjs', 'workbench/web-v2/update.js', 'workbench/web-v2/update.css',
     'workbench/scripts/native-dsh-package.mjs',
     'workbench/scripts/native/WindowsCredential.exe', 'workbench/scripts/native/build-manifest.json',
     'workbench/server/native-dsh/evidence-plugin.cjs',

@@ -41,17 +41,18 @@ export function createServiceRestart({ processRef = process, serviceState, servi
     manager.active || manager.starting || manager.documentReads > 0 || manager.generationOwner || manager.generationStarting || manager.generationBatchActive || manager.storageFault || manager.shutdownRequested
   ));
   const available = () => managed && serviceState.accepting && !pending && !busy() && inFlightMutations() === 0;
-  function inspect(expectedInstanceId) {
+  function inspect(expectedInstanceId, mode) {
     if (!managed || typeof processRef.send !== 'function') return {status:503,error:'SERVICE_RESTART_UNMANAGED'};
     if (expectedInstanceId !== serviceIdentity.service_instance_id) return {status:409,error:'SERVICE_INSTANCE_CHANGED'};
     if (pending || !serviceState.accepting) return {status:409,error:'SERVICE_RESTART_PENDING'};
-    if (busy() || inFlightMutations() !== 1) return {status:409,error:'WORKBENCH_BUSY'};
+    // Updates are handed off by a background poll, ordinary restarts by a counted POST.
+    if (busy() || inFlightMutations() !== (mode==='apply-update' ? 0 : 1)) return {status:409,error:'WORKBENCH_BUSY'};
     return null;
   }
   async function request(expectedInstanceId,{mode}={}) {
-    const refusal = inspect(expectedInstanceId);
+    const refusal = inspect(expectedInstanceId, mode);
     if (refusal) return refusal;
-    if(mode!==undefined&&(mode!=='enable-model'||!modelActivation))return {status:503,error:'MODEL_ACTIVATION_UNAVAILABLE'};
+    if(mode!==undefined&&mode!=='apply-update'&&(mode!=='enable-model'||!modelActivation))return {status:503,error:'MODEL_ACTIVATION_UNAVAILABLE'};
     // No await between the final busy check and closing mutation admission.
     serviceState.accepting = false;
     const requestId=`restart-${serviceIdentity.service_instance_id}`;

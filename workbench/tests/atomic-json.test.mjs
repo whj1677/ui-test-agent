@@ -30,6 +30,15 @@ test('shared writers preserve existing JSON byte formats and exclusive temporary
   assert.deepEqual((await fs.readdir(root)).sort(), ['line.json', 'plain.json']);
 });
 
+test('compact is opt-in and has no trailing newline', async t => {
+  const file = path.join(await fixture(t), 'session.json');
+  const value = { tasks: [{ stage: '处理中' }] };
+  await writeAtomicJson(file, value, { compact: true });
+  assert.equal(await fs.readFile(file, 'utf8'), JSON.stringify(value));
+  await writeAtomicJson(file, value);
+  assert.equal(await fs.readFile(file, 'utf8'), JSON.stringify(value, null, 2));
+});
+
 for (const code of ['EPERM', 'EACCES', 'EBUSY']) {
   test(`${code}: transient lock retries and then replaces the complete record`, async t => {
     const root = await fixture(t), file = path.join(root, 'record.json'), waits = [];

@@ -21,6 +21,7 @@ const taskInput = (id = 'one', changes = {}) => ({ request_id: `request-${random
 test('41 cases start once, run 20/20/1 in the same session and preserve a business failure', async t => {
   const f = await fixture(t, { execute: async args => ({ status: args.caseId === 'TC-full-0' ? 'FAILED' : 'PASSED', error: args.caseId === 'TC-full-0' ? 'EXPECTED_BUSINESS_DIFFERENCE' : null, artifacts: [] }) });
   preparationWithoutNetwork(f);
+  await seedPageFacts(f);
   const ids = Array.from({ length: 41 }, (_, i) => `full-${i}`);
   f.projects.get(f.p1).cases = ids.map(id => caseRow(id));
   f.projects.get(f.p1).cases[0].versions[1].content.steps[0].verification_mode='MANUAL';
@@ -29,7 +30,8 @@ test('41 cases start once, run 20/20/1 in the same session and preserve a busine
   for (let batch = 0; batch < 3; batch++) {
     const control = await f.ready(batch + 1);
     const current = JSON.parse(await fs.readFile(path.join(task.workspace, 'current-task.json'), 'utf8'));
-    assert.equal(control.deadline,Date.parse(task.created_at)+3*30*60_000+2*5*60_000);
+    assert.equal('deadline' in control, false);
+    if (!batch) assert.match(await fs.readFile(path.join(task.workspace, 'execute.mjs'), 'utf8'), /"full-0":1350000/);
     assert.equal(current.batch_number, batch + 1); assert.equal(current.batch_count, 3);
     assert.deepEqual(current.cases.map(item => item.case_id), ids.slice(batch * 20, batch * 20 + 20));
     assert.equal(control.sessionId, batch ? f.sharedSession : null);
@@ -66,16 +68,33 @@ test('cancellation in batch two stops the entire submission and retains executed
 test('login, environment and case version are checked again before starting the next batch', async t => {
   for (const mode of ['login', 'environment', 'version']) await t.test(mode, async t => {
     const f = await fixture(t); preparationWithoutNetwork(f);
+    await seedPageFacts(f);
     const ids = Array.from({ length: 21 }, (_, i) => `drift-${i}`);
     f.projects.get(f.p1).cases = ids.map(id => caseRow(id));
     const task = await f.manager.create(f.p1, taskInput('unused', { items: ids.map(selection) }));
     const first = await f.ready(1);
     if (mode === 'login') f.setAuth('NOT_LOGGED_IN');
     if (mode === 'environment') f.setEnvironmentHash('f'.repeat(64));
-    if (mode === 'version') f.projects.get(f.p1).cases[20].current_version = 1;
+    if (mode === 'version') {
+      await f.manager.update(f.p1, task.id, t => {
+        for (const item of t.items.slice(0, 20)) {
+          item.status = 'PASSED';
+          t.runs.push({case_id:item.case_id, entry:item.formal_entry, purpose:'case', counts_for_case:true, status:'PASSED'});
+        }
+      });
+      f.projects.get(f.p1).cases[20].current_version = 1;
+    }
     first.finish(); await f.manager.completion;
     const saved = await f.manager.get(f.p1, task.id);
-    assert.equal(f.calls.length, 1); assert.equal(saved.runs.length, 0); assert.equal(saved.items.every(i => i.status === 'NOT_RUN'), true);
+    assert.equal(f.calls.length, 1);
+    if (mode === 'version') {
+      assert.equal(saved.items[20].reason, 'NATIVE_DSH_CASE_CHANGED');
+      assert.equal(saved.status, 'PARTIAL');
+      assert.deepEqual(saved.remaining_case_ids, [ids[20]]);
+      assert.equal(f.protectedCount, 0);
+      return;
+    }
+    assert.equal(saved.runs.length, 0); assert.equal(saved.items.every(i => i.status === 'NOT_RUN'), true);
     assert.equal(saved.error, { login: 'NATIVE_DSH_LOGIN_REQUIRED', environment: 'NATIVE_DSH_ENVIRONMENT_CHANGED', version: 'NATIVE_DSH_CASE_CHANGED' }[mode]);
     assert.equal(f.protectedCount, 0);
   });
@@ -117,7 +136,8 @@ test('diagnostic-only batch is incomplete and revision notes are frozen in the c
   assert.equal(frozen.revision_notes, task.revision_notes); assert.equal(frozen.cases[0].formal_entry, task.items[0].formal_entry);
   assert.match(await fs.readFile(path.join(control.workspace, 'execute.mjs'), 'utf8'), /--diagnostic/);
   await f.manager.executeRequest(f.p1, task.id, { request_id: randomUUID(), case_id: 'one', entry: '_diag.spec.mjs', purpose: 'diagnostic' }, f.bearer());
-  control.finish(); await f.manager.completion;
+  control.finish(); (await f.ready(2)).finish(); (await f.ready(3)).finish();
+  await f.manager.completion;
   const finished = await f.manager.get(f.p1, task.id);
   assert.equal(finished.status, 'PARTIAL'); assert.equal(finished.items[0].status, 'NOT_RUN');
 });
@@ -204,6 +224,12 @@ async function fixture(t, options = {}) {
     ready: async n => { await until(() => controls.length >= n); return controls[n - 1]; },
     bearer: () => `Bearer ${manager.active.token}`,
   };
+}
+
+async function seedPageFacts(f) {
+  const workspace = path.join(f.root, f.p1, 'workspace');
+  await fs.mkdir(workspace, { recursive: true });
+  await fs.writeFile(path.join(workspace, 'page-facts.md'), 'Verified page facts');
 }
 
 function preparationWithoutNetwork(f) {
@@ -297,6 +323,84 @@ test('shutdown still reports a native client close failure', async () => {
   const manager = new NativeDshManager({ client: { close: async () => { throw failure; } } });
   manager.completion = Promise.resolve();
   await assert.rejects(manager.shutdown(), error => error === failure);
+});
+
+test('session snapshots and terminal projections are isolated and reload on external or local changes', async t => {
+  const f = await fixture(t);
+  const id = 'native-' + randomUUID();
+  const value = { project_id: f.p1, tasks: [{ id, status: 'COMPLETED', items: [{ case_id: 'one', external_id: 'TC-one', status: 'PASSED' }],
+    runs: [{ case_id: 'one', purpose: 'case', entry: 'specs/TC-one.spec.mjs', status: 'PASSED' }] }] };
+  await f.manager.save(value);
+  const file = path.join(f.root, f.p1, 'session.json');
+  const reads = t.mock.method(fs, 'readFile');
+  const classifications = t.mock.method(f.manager, 'classifyRun');
+  const first = await f.manager.describe(f.p1);
+  first.tasks[0].runs.length = 0;
+  assert.equal((await f.manager.get(f.p1, id)).runs.length, 1);
+  assert.equal(classifications.mock.callCount(), 1);
+  assert.equal(reads.mock.calls.filter(c => c.arguments[0] === file).length, 0);
+  value.tasks[0].runs[0].status = 'FAILED';
+  await fs.writeFile(file, JSON.stringify(value));
+  const modified = new Date(Date.now() + 10_000);
+  await fs.utimes(file, modified, modified);
+  assert.equal((await f.manager.get(f.p1, id)).items[0].status, 'FAILED');
+  assert.equal(classifications.mock.callCount(), 2);
+  assert.equal(reads.mock.calls.filter(c => c.arguments[0] === file).length, 1);
+  await f.manager.update(f.p1, id, task => { task.runs[0].status = 'PASSED'; });
+  assert.equal((await f.manager.get(f.p1, id)).items[0].status, 'PASSED');
+  assert.equal(classifications.mock.callCount(), 3);
+});
+
+test('streaming events are visible immediately, flush once at 50 and merge with a receipt and stop', async t => {
+  const f = await fixture(t), task = await f.manager.create(f.p1, taskInput()), control = await f.ready(1);
+  const active = f.manager.active;
+  const file = path.join(f.root, f.p1, 'session.json');
+  const saves = t.mock.method(f.manager, 'save');
+  const event = seq => control.onEvent({ session_id: f.sharedSession, stage: '测试中', event_type: 'tool/call', seq, summary: '工具 ' + seq });
+  for (let seq = 1; seq < 50; seq++) await event(seq);
+  const view = await f.manager.describe(f.p1);
+  assert.equal(view.session_id, f.sharedSession);
+  assert.equal(view.tasks[0].events.length, 49);
+  assert.equal((await f.manager.progress(f.p1, task.id)).events[0].summary, '工具 49');
+  assert.equal(saves.mock.callCount(), 0);
+  await event(50);
+  assert.equal(saves.mock.callCount(), 1);
+  assert.equal(active.flushTimer, null);
+  const saved = await fs.readFile(file, 'utf8');
+  assert.equal(saved, JSON.stringify(JSON.parse(saved)));
+  assert.equal(JSON.parse(saved).tasks[0].events.length, 50);
+  await control.onEvent({ session_id: f.sharedSession, stage: '测试中' });
+  assert.equal(active.flushTimer, null);
+  await event(51);
+  await f.manager.executeRequest(f.p1, task.id, {request_id:'flush-run', case_id:'one', entry:task.items[0].formal_entry}, f.bearer());
+  assert.equal(active.flushTimer, null);
+  const classifications = t.mock.method(f.manager, 'classifyRun');
+  assert.equal((await f.manager.describe(f.p1)).tasks[0].runs.length, 1);
+  assert.equal(classifications.mock.callCount(), 0);
+  await event(52);
+  await f.manager.stop(f.p1, task.id);
+  await f.manager.completion;
+  assert.equal(active.flushTimer, null);
+  const stored = JSON.parse(await fs.readFile(file, 'utf8')).tasks[0];
+  assert.equal(stored.status, 'CANCELLED');
+  assert.equal(stored.runs.length, 1);
+  assert.deepEqual(stored.events.map(e => e.seq), Array.from({length:52}, (_, i) => i+1));
+});
+
+test('one-second flush persists sparse events and shutdown drains the last event', async t => {
+  const f = await fixture(t);
+  await f.manager.create(f.p1, taskInput());
+  const control = await f.ready(1), active = f.manager.active;
+  const file = path.join(f.root, f.p1, 'session.json');
+  await control.onEvent({ event_type:'tool/call', seq:1 });
+  await pause(1100);
+  await f.manager.queue;
+  assert.equal(active.flushTimer, null);
+  assert.equal(JSON.parse(await fs.readFile(file, 'utf8')).tasks[0].events.length, 1);
+  await control.onEvent({ event_type:'tool/result', seq:2 });
+  await f.manager.shutdown();
+  assert.equal(active.flushTimer, null);
+  assert.deepEqual(JSON.parse(await fs.readFile(file, 'utf8')).tasks[0].events.map(e => e.seq), [1,2]);
 });
 
 test('session IO serializes readers and writers per project without recursively taking the business queue', async t => {
@@ -445,7 +549,7 @@ test('request retries are idempotent while running and after completion, differe
   const [a, b] = await Promise.all([f.manager.create(f.p1, input), f.manager.create(f.p1, structuredClone(input))]);
   assert.equal(a.id, b.id); const control = await f.ready(1);
   await assert.rejects(f.manager.create(f.p1, { ...input, timeout_minutes: 31 }), /REQUEST_CONFLICT/);
-  assert.equal(f.calls.length, 1); control.finish(); await f.manager.completion;
+  assert.equal(f.calls.length, 1); control.finish({ error: 'NATIVE_DSH_INTERRUPTED' }); await f.manager.completion;
   assert.equal((await f.manager.create(f.p1, input)).id, a.id); assert.equal(f.calls.length, 1);
   assert.equal((await f.manager.describe(f.p1)).tasks.length, 1);
 });
@@ -514,7 +618,7 @@ test('cross-project and other manager activity block starts without sharing proj
   const other = await f.manager.describe(f.p2);
   assert.equal(other.active_task_id, null); assert.equal(other.runtime_busy, true); assert.equal(other.session_id, null); assert.deepEqual(other.tasks, []);
   await assert.rejects(f.manager.stop(f.p2, task.id), /TASK_NOT_FOUND/); assert.equal(control.signal.aborted, false);
-  control.finish(); await f.manager.completion;
+  control.finish({ error: 'NATIVE_DSH_INTERRUPTED' }); await f.manager.completion;
   f.setExternalBusy(true); await assert.rejects(f.manager.create(f.p2, taskInput()), /NATIVE_DSH_BUSY/);
   assert.equal(f.calls.length, 1);
 });
@@ -539,7 +643,7 @@ test('session busy before prompt submission fails the task and releases the lock
   f.client.run = run;
   await f.manager.create(f.p1, taskInput());
   const retry = await f.ready(1);
-  retry.finish();
+  retry.finish({ error: 'NATIVE_DSH_INTERRUPTED' });
   await f.manager.completion;
 });
 
@@ -602,7 +706,8 @@ test('execution refuses a newly valid environment identity that differs from the
   assert.equal(result.status, 'ERROR'); assert.equal(result.error, 'NATIVE_DSH_ENVIRONMENT_CHANGED'); assert.equal(f.executions.length, 0);
   assert.equal((await f.manager.get(f.p1, task.id)).runs[0].id, result.id);
   control.finish(); await f.manager.completion;
-  assert.equal((await f.manager.get(f.p1, task.id)).status, 'PARTIAL');
+  assert.equal(control.completionSignal.aborted, true);
+  assert.equal((await f.manager.get(f.p1, task.id)).error, 'NATIVE_DSH_ENVIRONMENT_CHANGED');
 });
 
 test('same relative artifact name in successive self-tests resolves the correct run rather than older evidence', async t => {
@@ -664,12 +769,12 @@ test('workspace relocation starts a new session, archives the old session identi
   assert.equal(await fs.readFile(path.join(oldWorkspace, 'lib.mjs'), 'utf8'), 'export const original = true;');
   assert.equal(await fs.readFile(path.join(oldWorkspace, 'page-facts.md'), 'utf8'), 'original verified facts');
   await fs.writeFile(path.join(one.workspace, 'page-facts.md'), 'new workspace facts');
-  one.finish(); await f.manager.completion;
+  one.finish({ error: 'NATIVE_DSH_INTERRUPTED' }); await f.manager.completion;
   const second = await f.manager.create(f.p1, taskInput('two')), two = await f.ready(2);
   assert.equal(second.session_id, f.sharedSession); assert.equal(two.sessionId, f.sharedSession); assert.equal(two.workspace, one.workspace);
   assert.equal(await fs.readFile(path.join(two.workspace, 'page-facts.md'), 'utf8'), 'new workspace facts');
   assert.equal((await f.manager.describe(f.p1)).session_history.length, 1, 'the unchanged workspace must not rotate the session again');
-  two.finish(); await f.manager.completion;
+  two.finish({ error: 'NATIVE_DSH_INTERRUPTED' }); await f.manager.completion;
   assert.deepEqual((await f.manager.load(f.p1)).tasks.find(task => task.id === oldTask.id), oldTask); assert.equal((await f.manager.get(f.p1, oldTask.id)).items[0].status, 'NOT_RUN'); assert.equal(f.calls.length, 2);
 });
 
@@ -696,7 +801,8 @@ test('public progress, approval lifecycle and observed model metadata persist wi
   assert.deepEqual((await f.manager.get(f.p1, task.id)).pending_approvals, []);
   const finalModel = { provider: 'deepseek-official', model: 'deepseek-flash', reasoningEffort: 'high' };
   const finalPermissions = { mode: 'workspace', approval: 'user-decided' };
-  control.finish({ selected_model: finalModel, permissions: finalPermissions, pending_approvals: [], reply: '本轮已记录工具问题，尚未执行用例。', usage: { total_tokens: 123 } });
+  control.finish(); (await f.ready(2)).finish();
+  (await f.ready(3)).finish({ selected_model: finalModel, permissions: finalPermissions, pending_approvals: [], reply: '本轮已记录工具问题，尚未执行用例。', usage: { total_tokens: 123 } });
   await f.manager.completion;
   const persisted = JSON.parse(await fs.readFile(path.join(f.manager.directory(f.p1), 'session.json'), 'utf8')).tasks.find(item => item.id === task.id);
   assert.deepEqual(persisted.runtime.selected_model, finalModel); assert.deepEqual(persisted.runtime.permissions, finalPermissions);

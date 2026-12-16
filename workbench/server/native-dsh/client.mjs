@@ -74,6 +74,15 @@ function latestTurn(events) {
   return [...events].reverse().find(event => event.type === 'turn/start' || event.type === 'turn/end');
 }
 
+const turnReasons = new Set(['completed', 'aborted', 'blocked', 'error', 'max-tokens', 'interrupted', 'forked', 'failed', 'cancelled']);
+function turnReason(value) {
+  const kind = value?.kind, code = value?.error?.code;
+  const reason = turnReasons.has(kind) ? kind : kind ? 'UNKNOWN' : null;
+  return { reason,
+    ...(reason === 'UNKNOWN' && typeof kind === 'string' && /^[a-z0-9_-]{1,40}$/i.test(kind) ? { raw_reason_kind: kind } : {}),
+    turn_error_code: typeof code === 'string' && /^[A-Z0-9_.-]{1,80}$/i.test(code) ? code : null };
+}
+
 function pending(projections) {
   const inbox = projections?.values?.inbox;
   if (!object(inbox) || !Array.isArray(inbox['next-turn']) || !Array.isArray(inbox['next-step'])) throw fail('NATIVE_DSH_STATE_UNAVAILABLE');
@@ -96,7 +105,7 @@ export const GROUP_TIMEOUT_MS = 30 * 60_000;
 /** A thin client for dsh Web 0.2's public Remote protocol. It never starts or stops its Host. */
 export function createNativeDshClient({ baseUrl, resolveBaseUrl, fetchImpl = globalThis.fetch, pollIntervalMs = 1000,
   requestTimeoutMs = 10000, cancelTimeoutMs = 15000, startTimeoutMs = 30000,
-  idleTimeoutMs = 5 * 60_000, taskTimeoutMs = GROUP_TIMEOUT_MS } = {}) {
+  idleTimeoutMs = 5 * 60_000, substantiveIdleTimeoutMs = 15 * 60_000, approvalWaitTimeoutMs = 15 * 60_000 } = {}) {
   let address = endpoint(baseUrl), resolving, runtimeVersion;
   let browserLaunchUrl = address?.launchUrl || null;
   const identity = () => ({ engine: 'dsh-web-native', host: address?.origin || null, protocol: 'remote-v2', tool_exit_code_tracking: true,
@@ -209,8 +218,8 @@ export function createNativeDshClient({ baseUrl, resolveBaseUrl, fetchImpl = glo
       url.hash = `workbench-session=${encodeURIComponent(sessionId)}`;
       return { session_id: sessionId, url: url.href };
     },
-    async run({ workspace, prompt, sessionId, permissionMode = 'danger-full-access', signal, completionSignal, closeoutCheck, deadline = Date.now() + taskTimeoutMs,
-      isExternallyActive, progressToken, onTimeout, onEvent = async () => {} }) {
+    async run({ workspace, prompt, sessionId, permissionMode = 'danger-full-access', signal, completionSignal, closeoutCheck, deadline = Infinity,
+      isExternallyActive, progressToken, onTimeout, batchMeta, onEvent = async () => {} }) {
       if (closed) throw fail('NATIVE_DSH_CLIENT_CLOSED');
       if (!address && typeof resolveBaseUrl !== 'function') throw fail('NATIVE_DSH_NOT_CONFIGURED');
       if (typeof workspace !== 'string' || !path.isAbsolute(workspace) || typeof prompt !== 'string' || !prompt.trim() ||
@@ -231,7 +240,7 @@ export function createNativeDshClient({ baseUrl, resolveBaseUrl, fetchImpl = glo
           reply: [...events].reverse().filter(event => event.type === 'assistant/message' && event.data?.turn === ownTurn)
             .map(event => textContent(event.data?.message)).find(Boolean) || '',
           usage: numericUsage(events.filter(event => event.data?.turn === ownTurn)), error, busy, stop_confirmed: stopped,
-          selected_model: model, permissions,
+          selected_model: model, permissions, turn_reason_kind: terminal?.reason ?? null, turn_error_code: terminal?.turn_error_code ?? null,
           ...(approvals.size ? { pending_approvals: [...approvals.values()] } : {}) });
         const observeMetadata = event => {
           if (event.type === 'request/header') model = selectedModel(event.data?.header?.config) || model;
@@ -273,7 +282,6 @@ export function createNativeDshClient({ baseUrl, resolveBaseUrl, fetchImpl = glo
               if (!start) throw fail('NATIVE_DSH_TURN_NOT_IDENTIFIED');
               ownTurn = start.data?.turn;
             }
-            if (event.type === 'turn/end' && ownTurn !== undefined && event.data?.turn === ownTurn) terminal = event;
             if (['request/header', 'permission/preset', 'sandbox/mode', 'approval/policy'].includes(event.type)) {
               void diagnostics.record('dsh','session.metadata',{session_id:id,selected_model:model,permissions,seq:event.seq});
               await emit({ type: 'session_metadata', selected_model: model, permissions, seq: event.seq, at: eventTime(event.time) });
@@ -297,8 +305,15 @@ export function createNativeDshClient({ baseUrl, resolveBaseUrl, fetchImpl = glo
                 void diagnostics.record('dsh',event.type,{session_id:id,tool_name:tool,seq:event.seq,native_at:eventTime(event.time),...progress,
                   ...(browserSummary?{browser_diagnostic:browserSummary}:{})},progress.is_error?'error':browser&&/error|failed|cannot|unable|denied|EPERM|EACCES|not found|does not exist|timeout|无法|失败|拒绝/i.test(browser)?'warn':'info');
               }
-              if(['turn/start','turn/end'].includes(event.type))void diagnostics.record('dsh',event.type,{session_id:id,seq:event.seq,reason:['completed','failed','cancelled','interrupted'].includes(event.data?.reason?.kind) ? event.data.reason.kind : null});
-              await emit({ type: 'event', event_type: event.type, seq: event.seq, turn: Number.isSafeInteger(event.data?.turn) && event.data.turn >= 0 ? event.data.turn : null,
+              const turn = Number.isSafeInteger(event.data?.turn) && event.data.turn >= 0 ? event.data.turn : null;
+              if (event.type === 'turn/start' || event.type === 'turn/end') {
+                const details = turnReason(event.data?.reason);
+                if (event.type === 'turn/end' && ownTurn !== undefined && event.data?.turn === ownTurn) terminal = { seq: event.seq, ...details };
+                void diagnostics.record('dsh', event.type, { ...batchMeta, session_id: id, seq: event.seq, turn, ...details,
+                  seen_prompt: seenPrompt, queued_prompt: queuedPrompt });
+                Object.assign(progress, batchMeta, { turn_reason_kind: details.reason, turn_error_code: details.turn_error_code });
+              }
+              await emit({ type: 'event', event_type: event.type, seq: event.seq, turn,
                 at: eventTime(event.time), ...(tool ? { tool_name: tool } : {}), ...progress,
                 ...(event.type === 'turn/start' ? { stage: '原生 dsh 正在编写与自测' } : {}) });
             }
@@ -323,7 +338,7 @@ export function createNativeDshClient({ baseUrl, resolveBaseUrl, fetchImpl = glo
           return result('NATIVE_DSH_CANCEL_NOT_CONFIRMED', true, false);
         };
         const timeout = code => {
-          onTimeout?.();
+          onTimeout?.(code);
           return cancel(code);
         };
         try {
@@ -369,36 +384,53 @@ export function createNativeDshClient({ baseUrl, resolveBaseUrl, fetchImpl = glo
             throw error;
           }
           const admittedAt = Date.now();
-          let lastCheck = admittedAt, idleRemaining = idleTimeoutMs, paused = false, progress = progressToken?.();
-          const checkIdle = (newEvents = false) => {
-            const now = Date.now(), token = progressToken?.();
-            const waiting = approvals.size > 0 || Boolean(isExternallyActive?.());
+          let lastCheck = admittedAt, progress = progressToken?.(), pollDeadline, retries = 0;
+          let idleRemaining = idleTimeoutMs, substantiveIdleRemaining = substantiveIdleTimeoutMs;
+          let approvalWaitRemaining = approvalWaitTimeoutMs, approving = approvals.size > 0, external = false;
+          const checkWatchdogs = (newEvents = false) => {
+            const now = Date.now(), elapsed = now - lastCheck, token = progressToken?.();
+            const waiting = approvals.size > 0, executing = Boolean(isExternallyActive?.());
+            if (now >= deadline) return 'NATIVE_DSH_TASK_DEADLINE_EXCEEDED';
+            if (approving) approvalWaitRemaining -= elapsed;
+            else if (!external && !executing && !waiting) {
+              idleRemaining -= elapsed;
+              substantiveIdleRemaining -= elapsed;
+            }
+            if (!waiting) approvalWaitRemaining = approvalWaitTimeoutMs;
             if (newEvents || token !== progress) idleRemaining = idleTimeoutMs;
-            else if (!paused && !waiting) idleRemaining -= now - lastCheck;
+            if (token !== progress) substantiveIdleRemaining = substantiveIdleTimeoutMs;
             lastCheck = now;
-            paused = waiting;
+            approving = waiting;
+            external = executing;
             progress = token;
-            return !paused && idleRemaining <= 0;
+            const remaining = approving ? approvalWaitRemaining : external ? Infinity : Math.min(idleRemaining, substantiveIdleRemaining);
+            pollDeadline = Math.min(deadline, now + remaining);
+            if (remaining <= 0) return approving ? 'NATIVE_DSH_APPROVAL_TIMEOUT' : 'NATIVE_DSH_NO_PROGRESS_TIMEOUT';
           };
           while (true) {
-            if (Date.now() >= deadline) return await timeout('NATIVE_DSH_TASK_DEADLINE_EXCEEDED');
-            if (checkIdle()) return await timeout('NATIVE_DSH_NO_PROGRESS_TIMEOUT');
             if (controller.signal.aborted) return await cancel();
             if (completionSignal?.aborted) return await cancel(null);
+            const expired = checkWatchdogs();
+            if (expired) return await timeout(expired);
             const closeoutError = closeoutCheck?.();
             if (closeoutError) return await cancel(closeoutError);
-            const pollDeadline = Math.min(deadline, paused ? Infinity : Date.now() + idleRemaining);
             let snapshotResult;
             try { snapshotResult = await snapshot(id, cursor, pollDeadline); }
             catch (error) {
-              if (Date.now() >= pollDeadline && error.code === 'NATIVE_DSH_CONNECTION_FAILED') continue;
-              throw error;
+              if (error.code !== 'NATIVE_DSH_CONNECTION_FAILED') throw error;
+              const expired = checkWatchdogs();
+              if (expired) return await timeout(expired);
+              if (retries >= 3) throw error;
+              retries++;
+              await delay(Math.min(1000, pollDeadline - Date.now()), controller.signal);
+              continue;
             }
+            retries = 0;
             const state = await consume(snapshotResult);
-            if (Date.now() >= deadline) return await timeout('NATIVE_DSH_TASK_DEADLINE_EXCEEDED');
-            if (checkIdle(state.events.length > 0)) return await timeout('NATIVE_DSH_NO_PROGRESS_TIMEOUT');
+            const timedOut = checkWatchdogs(state.events.length > 0);
+            if (timedOut) return await timeout(timedOut);
             if (terminal && (seenPrompt || queuedPrompt) && terminal.seq > baseline && isIdle(state)) {
-              const kind = terminal.data?.reason?.kind;
+              const kind = terminal.reason;
               return result(kind === 'completed' && seenPrompt ? null : kind === 'aborted' || kind === 'interrupted' ? 'NATIVE_DSH_INTERRUPTED' : 'NATIVE_DSH_TURN_FAILED');
             }
             const queuedOwn = state.queued.some(message => message?.source?.rpcId === requestId);
@@ -406,7 +438,7 @@ export function createNativeDshClient({ baseUrl, resolveBaseUrl, fetchImpl = glo
               uncertain.add(key);
               return result('NATIVE_DSH_PROMPT_NOT_OBSERVED', true, false);
             }
-            await delay(Math.min(pollIntervalMs, deadline - Date.now(), paused ? Infinity : idleRemaining), controller.signal);
+            await delay(Math.min(pollIntervalMs, pollDeadline - Date.now()), controller.signal);
           }
         } catch (error) {
           await diagnostics.record('dsh','transport.failed',{session_id:id,error},'error');

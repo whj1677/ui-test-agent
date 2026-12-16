@@ -8,6 +8,7 @@ import { selectProjectLatest, latestCountsFor } from './report-latest-selection.
 import { readList } from './read-list.mjs';
 import { writeAtomicJson } from './atomic-json.mjs';
 import { diagnostics } from './diagnostics.mjs';
+import { FAILED_STATUSES, TERMINAL_TASK_STATUSES, runDidNotStartBusiness, selectLatestCaseAttempt } from './native-dsh/summary.mjs';
 const digest = x => createHash('sha256').update(x).digest('hex');
 const listMetadataSchema = 'workbench/report-list-metadata-v1';
 const maxListMetadataBytes = 8 * 1024 * 1024;
@@ -189,24 +190,24 @@ export class ReportSnapshots {
       if(!this.nativeTask)throw Error('REPORT_NATIVE_TASK_UNAVAILABLE');
       task=structuredClone(await this.nativeTask(projectId,input.task_id));
       if(task.project_id!==projectId||task.id!==input.task_id)throw Error('REPORT_TASK_NOT_IN_PROJECT');
-      if(!['COMPLETED','PARTIAL','FAILED','CANCELLED','TIMED_OUT','INTERRUPTED','BLOCKED'].includes(task.status))throw Error('REPORT_TASK_NOT_FINISHED');
+      if(!TERMINAL_TASK_STATUSES.has(task.status))throw Error('REPORT_TASK_NOT_FINISHED');
+      const runsByCase=Map.groupBy(task.runs||[],run=>run.case_id);
       items=task.items.map(item=>{
-        // The manager can reclassify a broken formal entry or an unbound historical
-        // manifest as unclassified. Such an attempt must block an older pass; only
-        // positively classified diagnostics may be skipped. Legacy attempts without
-        // timestamps retain their recorded append order instead of inventing a date.
-        const attempts=(task.runs||[]).filter(r=>r.case_id===item.case_id&&r.purpose!=='diagnostic');
-        const time=r=>Date.parse(r.finished_at||r.started_at||r.created_at||'');
-        if(attempts.every(r=>Number.isFinite(time(r))))attempts.sort((a,b)=>time(a)-time(b));
-        const candidate=attempts.at(-1);
-        const formal=candidate?.purpose==='case'&&candidate.counts_for_case===true;
+        const {latest:candidate,everStartedBusiness}=selectLatestCaseAttempt(runsByCase.get(item.case_id)||[]);
+        if(!everStartedBusiness){
+          const draft=task.drafts?.findLast(d => d.task_id === task.id && d.project_id === projectId &&
+            d.case_id === item.case_id && d.case_version === item.case_version && d.content_sha256 === item.content_sha256);
+          return {...item,...(draft?.draft_status === 'BLOCKED_PRECONDITION' ? { blocker: draft.blocker } : {}),
+            run_id:null,state:'NOT_RUN',result:'NOT_RUN',reason:candidate?.error||'NO_FORMAL_RUN',source_run_id:candidate?.id||null};
+        }
+        if(runDidNotStartBusiness(candidate))return {...item,run_id:null,state:'INCOMPLETE',result:'INCOMPLETE',
+          reason:candidate.error||'NATIVE_CASE_NOT_EXECUTED',source_run_id:candidate.id,source_run_status:candidate.status};
+        const formal=candidate.purpose==='case'&&candidate.counts_for_case===true;
         const run=formal&&records.find(r=>r.run_id===candidate.id&&r.task_id===task.id&&r.project_id===projectId&&r.schema==='workbench/native-dsh-report-run-v1'&&r.executed_case_id===item.case_id&&r.executed_case_version===item.case_version&&/^[a-f0-9]{64}$/i.test(item.content_sha256||'')&&r.executed_content_sha256?.toUpperCase()===item.content_sha256.toUpperCase());
-        const draft = !candidate && [...(task.drafts || [])].reverse().find(d => d.task_id === task.id && d.project_id === projectId &&
-          d.case_id === item.case_id && d.case_version === item.case_version && d.content_sha256 === item.content_sha256);
-        return {...item,...(draft?.draft_status === 'BLOCKED_PRECONDITION' ? { blocker: draft.blocker } : {}),run_id:run?.run_id||null,state:run?run.execution_status:candidate?'INCOMPLETE':'NOT_RUN',
-          reason:candidate&&!formal?'NATIVE_RUN_CLASSIFICATION_UNAVAILABLE':candidate&&!run?'NATIVE_FORMAL_RUN_UNAVAILABLE':!candidate?'NO_FORMAL_RUN':null,
-          result:candidate&&!formal?'INCOMPLETE':candidate?.status||'NOT_RUN',source_run_id:candidate?.id||null,
-          ...(candidate&&!formal?{source_run_status:candidate.status||null}:{})};
+        return {...item,run_id:run?.run_id||null,state:run?run.execution_status:'INCOMPLETE',
+          reason:!formal?'NATIVE_RUN_CLASSIFICATION_UNAVAILABLE':!run?'NATIVE_FORMAL_RUN_UNAVAILABLE':null,
+          result:formal?candidate.status:'INCOMPLETE',source_run_id:candidate.id,
+          ...(!formal?{source_run_status:candidate.status||null}:{})};
       });
     }else if(input.scope==='batch'){
       if(input.run_id)throw Error('REPORT_SCOPE_INVALID');batch=await this.batchManager.get(input.batch_id,projectId);
@@ -286,7 +287,8 @@ export class ReportSnapshots {
       }
       if(run?.origin==='NATIVE_DSH'&&entry.media.some(m=>m.reason&&m.reason!=='未选择随报告携带'))entry.evidence_status='INCOMPLETE';
       if(run?.origin==='NATIVE_DSH'&&entry.result==='PASSED'&&entry.evidence_status!=='COMPLETE')entry.state='INCOMPLETE';
-      if(task&&(item.state==='INCOMPLETE'||entry.evidence_status==='INCOMPLETE')){entry.state='INCOMPLETE';entry.evidence_status='INCOMPLETE';}
+      if(task&&entry.result!=='NOT_RUN'&&entry.result!=='PASSED'&&!FAILED_STATUSES.has(entry.result))entry.state='INCOMPLETE';
+      if(task&&(entry.state==='INCOMPLETE'||entry.evidence_status==='INCOMPLETE')){entry.state='INCOMPLETE';entry.evidence_status='INCOMPLETE';}
       if(task&&!content){entry.state='INCOMPLETE';entry.evidence_status='INCOMPLETE';entry.reason='NATIVE_TASK_CONTENT_UNAVAILABLE';}
       entries.push(entry);
     }
@@ -295,8 +297,11 @@ export class ReportSnapshots {
       return {...group,counts:latestCountsFor(selected),entries:selected.map(e=>({group_key:e.group_key,case_id:e.case_id,run_id:e.run_id}))};
     });
     const frozenCounts=latest?{...latestCountsFor(entries),count_unit:'CASE_SCOPE'}:null;
+    const failed=entry=>FAILED_STATUSES.has(entry.result)||(!task&&entry.result==='CANCELLED');
+    const executed=entry=>entry.result==='PASSED'||failed(entry);
+    const notRun=entry=>task?entry.result==='NOT_RUN':!executed(entry)&&entry.result!=='INCOMPLETE';
     const snapshot={schema:'workbench/report-snapshot-v1',report_id:reportId,...(frozen && {codegate_context:frozen.codegate_context,codegate_server_url:frozen.codegate_server_url}),...(mixedCodegatePrd && {codegate_mixed_prd:true}),fingerprint,created_at:new Date().toISOString(),report_service_identity:this.serviceIdentity||null,project:{project_id:projectId,name:clean(project.name)},scope:input.scope,batch_id:batch?.batch_id||null,run_id:input.scope==='run'?input.run_id:null,attachment_bytes:total,
-      counts:frozenCounts||{requested:entries.length,executed:entries.filter(e=>['PASSED','FAILED','TIMEDOUT','TIMED_OUT','ERROR','CANCELLED'].includes(e.result)).length,passed:entries.filter(e=>e.result==='PASSED'&&e.state!=='INCOMPLETE').length,failed:entries.filter(e=>['FAILED','TIMEDOUT','TIMED_OUT','ERROR','CANCELLED'].includes(e.result)).length,...(entries.some(e=>e.state==='INCOMPLETE')?{incomplete:entries.filter(e=>e.state==='INCOMPLETE').length}:{}),not_run:entries.filter(e=>!['PASSED','FAILED','TIMEDOUT','TIMED_OUT','ERROR','CANCELLED','INCOMPLETE'].includes(e.result)).length},entries,
+      counts:frozenCounts||{requested:entries.length,executed:entries.filter(executed).length,passed:entries.filter(e=>e.result==='PASSED'&&e.state!=='INCOMPLETE').length,failed:entries.filter(failed).length,...(entries.some(e=>e.state==='INCOMPLETE')?{incomplete:entries.filter(e=>e.state==='INCOMPLETE').length}:{}),not_run:entries.filter(notRun).length},entries,
       ...(task?{task_id:task.id,task_status:task.status}:{}),
       ...(latest?{group_key:latest.group_key,case_count:latest.case_count,entry_count:entries.length,cutoff_at:latest.cutoff_at,
         groups:frozenGroups,group_options:latest.group_options}:{} )};

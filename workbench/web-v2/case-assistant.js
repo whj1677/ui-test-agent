@@ -174,7 +174,7 @@ function caseHtml(item, index, { editable, editing, selected, open, projectId })
         ${editing === index ? caseDraftEditor(item) : casePreviewHtml(item)}
         ${editable && editing == null && !item.transferred_case_id ? `<button class="button" type="button" data-ca-edit="${index}">编辑</button>` : ''}
         ${item.transferred_case_id && !item.transferred_deleted ? `<a class="button" data-nav href="#/projects/${encodeURIComponent(projectId)}/cases/${encodeURIComponent(item.transferred_case_id)}?tab=content">查看已转入用例</a>` : ''}
-        ${item.original && editing !== index ? `<details class="ca-checks"><summary>查看原始生成稿</summary><p>${esc(item.original.external_id)} · ${esc(item.original.title)}</p>${casePreviewHtml(item.original)}</details>` : ''}
+        ${item.original && editing !== index ? `<details class="ca-checks" data-ca-detail="original-${index}"><summary>查看原始生成稿</summary><p>${esc(item.original.external_id)} · ${esc(item.original.title)}</p>${casePreviewHtml(item.original)}</details>` : ''}
       </div>
     </details></div>`;
 }
@@ -200,7 +200,7 @@ export function assistantSourcePickerHtml({ sources = [], selectedIds = [], conv
 function imageObservationsHtml(turn) {
   const images = rows(turn.image_observations);
   if (!images.length) return '';
-  return `<details class="ca-checks"><summary>查看截图读取情况（${images.length} 张）</summary><p class="ca-result-note">以下是图片中的可见内容，不能代替业务规则。</p>${images.map((image, i) => `<h3>截图 ${i + 1}</h3><ul>${rows(image.observations).map(item => `<li>${esc(typeof item === 'string' ? item : item?.description)}${item?.location ? `（${esc(item.location)}）` : ''}</li>`).join('')}</ul>${rows(image.uncertainties).length ? `<strong>截图无法确认</strong><ul>${image.uncertainties.map(item => `<li>${esc(issueText(item))}</li>`).join('')}</ul>` : ''}`).join('')}</details>`;
+  return `<details class="ca-checks" data-ca-detail="images"><summary>查看截图读取情况（${images.length} 张）</summary><p class="ca-result-note">以下是图片中的可见内容，不能代替业务规则。</p>${images.map((image, i) => `<h3>截图 ${i + 1}</h3><ul>${rows(image.observations).map(item => `<li>${esc(typeof item === 'string' ? item : item?.description)}${item?.location ? `（${esc(item.location)}）` : ''}</li>`).join('')}</ul>${rows(image.uncertainties).length ? `<strong>截图无法确认</strong><ul>${image.uncertainties.map(item => `<li>${esc(issueText(item))}</li>`).join('')}</ul>` : ''}`).join('')}</details>`;
 }
 
 export function assistantResultContext(conversation, selectedTurnId) {
@@ -244,7 +244,7 @@ export function assistantResultHtml(turn, { heading = '本轮用例', notice = '
     </div>
     <p class="ca-result-note">转入后的用例为待确认、未执行。格式检查通过后，仍需在用例库核对业务内容。</p>
     <p class="ca-result-note" data-ca-result-status role="status"></p>
-    ${issues.length ? `<details class="ca-checks"><summary>检查提示（${issues.length} 项）</summary><ul>${issues.map(issue => `<li>${issue.case_id ? `${esc(issue.case_id)}：` : ''}${esc(issueText(issue))}</li>`).join('')}</ul></details>` : ''}
+    ${issues.length ? `<details class="ca-checks" data-ca-detail="issues"><summary>检查提示（${issues.length} 项）</summary><ul>${issues.map(issue => `<li>${issue.case_id ? `${esc(issue.case_id)}：` : ''}${esc(issueText(issue))}</li>`).join('')}</ul></details>` : ''}
     ${imageObservationsHtml(turn)}${cases.map((item, index) => caseHtml(item, index, { editable, editing, selected: selected.has(index), open: opened.has(index), projectId })).join('')}`;
 }
 
@@ -307,8 +307,12 @@ export async function renderCaseAssistant({ project, query = new URLSearchParams
   if (!isCurrent()) return;
   let loading = true, alive = true, conversation = null, index = [], sources = [], capability = true, busy = false, stopPolling = null, panel;
   const ws = sync.workspace;
-  let conversationId = query.get('conversation') || ws.conversation_id;
-  const historical = Boolean(query.get('conversation') && conversationId !== ws.conversation_id);
+  const requestedConversation = query.get('conversation');
+  let conversationId = requestedConversation || ws.conversation_id;
+  let refreshSeq = 0, lastSyncedTurnId = ws.assistant.selected_turn_id;
+  let lastMessagesHtml, lastProgressHtml, lastResultHtml, lastMessageCount = 0;
+  let lastFilesHtml, lastPickerHtml;
+  const historical = Boolean(requestedConversation && conversationId !== ws.conversation_id);
   const readOnly = historical || sync.readonly;
   let selectedTurnId = historical ? '' : ws.assistant.selected_turn_id;
   let paintedTurnId = selectedTurnId, editingCase = null, confirmingDesign;
@@ -382,14 +386,24 @@ export async function renderCaseAssistant({ project, query = new URLSearchParams
   function paintFiles() {
     if (!current()) return;
     if (draft.files.length || draft.sourceIds.size) find('[data-ca-compose-hint]').textContent = '';
-    const conversationSourceIds = rows(conversation?.source_ids);
+    const options = { sources, selectedIds: [...draft.sourceIds], conversationSourceIds: rows(conversation?.source_ids), disabled: materialsDisabled() };
     const list = find('[data-ca-files]');
-    if (list) list.innerHTML = assistantSourceFilesHtml({ selectedIds: [...draft.sourceIds], files: draft.files, sources, conversationSourceIds, disabled: materialsDisabled() });
+    const filesHtml = assistantSourceFilesHtml({ ...options, files: draft.files });
+    if (list && filesHtml !== lastFilesHtml) {
+      list.innerHTML = filesHtml;
+      lastFilesHtml = filesHtml;
+      for (const node of all('[data-ca-remove-source]')) node.addEventListener('click', () => { draft.sourceIds.delete(node.dataset.caRemoveSource); saveSources(); paintFiles(); });
+      for (const node of all('[data-ca-remove-file]')) node.addEventListener('click', () => { draft.files.splice(Number(node.dataset.caRemoveFile), 1); paintFiles(); });
+    }
     const picker = find('[data-ca-source-list]');
-    if (picker) picker.innerHTML = assistantSourcePickerHtml({ sources, selectedIds: [...draft.sourceIds], conversationSourceIds, disabled: materialsDisabled() });
-    for (const node of all('[data-ca-remove-source]')) node.addEventListener('click', () => { draft.sourceIds.delete(node.dataset.caRemoveSource); saveSources(); paintFiles(); });
-    for (const node of all('[data-ca-remove-file]')) node.addEventListener('click', () => { draft.files.splice(Number(node.dataset.caRemoveFile), 1); paintFiles(); });
-    for (const node of all('[data-ca-source]')) node.addEventListener('change', () => { if (node.checked) draft.sourceIds.add(node.dataset.caSource); else draft.sourceIds.delete(node.dataset.caSource); saveSources(); paintFiles(); });
+    const pickerHtml = assistantSourcePickerHtml(options);
+    if (picker && pickerHtml !== lastPickerHtml) {
+      const scrollTop = picker.scrollTop;
+      picker.innerHTML = pickerHtml;
+      picker.scrollTop = scrollTop;
+      lastPickerHtml = pickerHtml;
+      for (const node of all('[data-ca-source]')) node.addEventListener('change', () => { if (node.checked) draft.sourceIds.add(node.dataset.caSource); else draft.sourceIds.delete(node.dataset.caSource); saveSources(); paintFiles(); });
+    }
     paintLocalFiles();
     paintControls();
   }
@@ -413,8 +427,27 @@ export async function renderCaseAssistant({ project, query = new URLSearchParams
     const feed = find('.ca-feed');
     const messages = find('[data-ca-messages]');
     const atBottom = feed && messages.firstElementChild && feed.scrollHeight - feed.clientHeight - feed.scrollTop < 32;
-    messages.innerHTML = assistantMessagesHtml(conversation);
-    find('[data-ca-progress]').innerHTML = assistantProgressHtml(activeTurn());
+    const nextMessagesHtml = assistantMessagesHtml(conversation);
+    const nextMessageCount = rows(conversation?.messages).length;
+    if (nextMessagesHtml !== lastMessagesHtml) {
+      const opened = [...all('.ca-history-questions')].map(node => node.open);
+      messages.innerHTML = nextMessagesHtml;
+      all('.ca-history-questions').forEach((node, i) => { if (opened[i]) node.open = true; });
+      lastMessagesHtml = nextMessagesHtml;
+    }
+    const nextProgressHtml = assistantProgressHtml(activeTurn());
+    if (nextProgressHtml !== lastProgressHtml) {
+      find('[data-ca-progress]').innerHTML = nextProgressHtml;
+      lastProgressHtml = nextProgressHtml;
+      if (!readOnly) find('[data-ca-cancel]')?.addEventListener('click', async event => {
+        const button = event.currentTarget;
+        button.disabled = true;
+        try { await cancelTurn(); }
+        catch (error) { setError(error); button.disabled = false; }
+      });
+    }
+    if (!historical && atBottom && nextMessageCount > lastMessageCount) feed.scrollTop = feed.scrollHeight;
+    lastMessageCount = nextMessageCount;
     const turns = rows(conversation?.turns).filter(turn => !activeStatus(turn.status));
     if (!turns.some(turn => turn.id === selectedTurnId)) selectedTurnId = turns.at(-1)?.id || '';
     const savedEdits = sync.workspace.assistant.draft_edits;
@@ -422,9 +455,8 @@ export async function renderCaseAssistant({ project, query = new URLSearchParams
     const selected = original && { ...original, cases: rows(original.cases).map((item, i) =>
       ({ ...item, ...(!readOnly && savedEdits[selectedTurnId + ':' + i]) })) };
     const resultNode = find('[data-ca-results]');
-    const opened = paintedTurnId === selectedTurnId
-      ? new Set([...all('[data-ca-preview][open]')].map(node => Number(node.dataset.caPreview))) : new Set();
-    if (paintedTurnId !== selectedTurnId) {
+    const sameTurn = paintedTurnId === selectedTurnId;
+    if (!sameTurn) {
       selectedDrafts.clear();
       editingCase = null;
       paintedTurnId = selectedTurnId;
@@ -435,18 +467,28 @@ export async function renderCaseAssistant({ project, query = new URLSearchParams
     }
     resultNode.hidden = !selected;
     const turnPicker = turns.length > 1 ? `<label class="ca-turn-select"><span class="ca-sr-only">查看结果</span><select data-ca-turn ${editingCase != null ? 'disabled' : ''}>${turns.map((turn, i) => `<option value="${esc(turn.id)}" ${turn.id === selectedTurnId ? 'selected' : ''}>第 ${rows(conversation.turns).indexOf(turn) + 1} 轮${i === turns.length - 1 ? '（最新记录）' : ''}</option>`).join('')}</select></label>` : '';
-    resultNode.innerHTML = assistantResultHtml(selected, {
-      ...assistantResultContext(conversation, selectedTurnId), turnPicker, allowEdit: !readOnly && !activeTurn(), editing: editingCase, selected: selectedDrafts, opened, projectId,
+    const nextResultHtml = assistantResultHtml(selected, {
+      ...assistantResultContext(conversation, selectedTurnId), turnPicker, allowEdit: !readOnly && !activeTurn(), editing: editingCase, projectId,
     });
-    if (atBottom && !historical) feed.scrollTop = feed.scrollHeight;
+    if (nextResultHtml !== lastResultHtml) {
+      // Editing a case removes its nested original, shifting subsequent details.
+      const detailKey = node => node.dataset.caPreview ?? node.dataset.caDetail ?? 'error';
+      const opened = new Set(sameTurn ? [...all('[data-ca-results] details[open]')].map(detailKey) : []);
+      resultNode.innerHTML = nextResultHtml;
+      lastResultHtml = nextResultHtml;
+      for (const node of all('[data-ca-results] details')) {
+        if (opened.has(detailKey(node))) node.open = true;
+      }
+      bindResultActions(selected, resultNode);
+    }
+    updateSelection();
+    paintControls();
+  }
+
+  function bindResultActions(selected, resultNode) {
     find('[data-ca-turn]')?.addEventListener('change', event => { selectedTurnId = event.target.value; selectedDrafts.clear(); if (!readOnly) saveSelection(); paintConversation(); });
     find('[data-ca-retry-turn]')?.addEventListener('click', event => send(event, selected));
     if ((selected?.status === 'COMPLETED' || selected?.partial_draft) && !activeTurn() && !readOnly) bindDraftActions(selected, resultNode);
-    if (!readOnly) find('[data-ca-cancel]')?.addEventListener('click', async event => {
-      event.target.disabled = true;
-      try { const next = await assistantApi.cancel(projectId, conversationId); if (!current()) return; conversation = next; paintConversation(); }
-      catch (error) { setError(error); if (current()) paintConversation(); }
-    });
     for (const button of all('[data-ca-export]')) button.addEventListener('click', async () => {
       button.disabled = true;
       try {
@@ -458,7 +500,15 @@ export async function renderCaseAssistant({ project, query = new URLSearchParams
       } catch (error) { setError(error); }
       finally { if (current()) button.disabled = false; }
     });
-    paintControls();
+  }
+
+  function updateSelection() {
+    const transfer = find('[data-ca-transfer]');
+    if (!transfer) return;
+    for (const checkbox of all('[data-ca-select]')) checkbox.checked = selectedDrafts.has(Number(checkbox.dataset.caSelect));
+    transfer.disabled = !selectedDrafts.size || editingCase != null;
+    const label = `转入用例库（${selectedDrafts.size}）`;
+    if (transfer.textContent !== label) transfer.textContent = label;
   }
 
   function bindDraftActions(turn, resultNode) {
@@ -466,11 +516,6 @@ export async function renderCaseAssistant({ project, query = new URLSearchParams
     const status = find('[data-ca-result-status]');
     const checks = [...all('[data-ca-select]')];
     const singleSelection = turn.codegate?.mode === 'prd_diff_revision';
-    const updateSelection = () => {
-      for (const checkbox of checks) checkbox.checked = selectedDrafts.has(Number(checkbox.dataset.caSelect));
-      transfer.disabled = !selectedDrafts.size || editingCase != null;
-      transfer.textContent = `转入用例库（${selectedDrafts.size}）`;
-    };
     for (const checkbox of checks) checkbox.addEventListener('change', () => {
       const index = Number(checkbox.dataset.caSelect);
       if (checkbox.checked) {
@@ -514,7 +559,6 @@ export async function renderCaseAssistant({ project, query = new URLSearchParams
     }
 
     if (transfer) {
-      updateSelection();
       transfer.addEventListener('click', async () => {
         const receipt = await submitDraft(status, '正在转入用例，请稍候…', () =>
           assistantApi.transferDrafts(projectId, conversationId, turn.id, { revision: turn.draft_revision, indices: [...selectedDrafts] }));
@@ -532,7 +576,7 @@ export async function renderCaseAssistant({ project, query = new URLSearchParams
     for (const button of all('[data-ca-edit]')) button.addEventListener('click', () => {
       editingCase = Number(button.dataset.caEdit);
       paintConversation();
-      find('[data-ca-edit-form] [name="external_id"]').focus();
+      find('[data-ca-edit-form] [name="external_id"]').focus({ preventScroll: true });
     });
     const form = find('[data-ca-edit-form]');
     if (!form) return;
@@ -559,14 +603,14 @@ export async function renderCaseAssistant({ project, query = new URLSearchParams
     addStep.addEventListener('click', () => {
       list.insertAdjacentHTML('beforeend', caseStepEditor({source_order:0}, list.children.length));
       updateSteps(); stash(true);
-      list.lastElementChild.querySelector('[name="action"]').focus();
+      list.lastElementChild.querySelector('[name="action"]').focus({ preventScroll: true });
     });
     list.addEventListener('click', event => {
       const remove = event.target.closest('[data-ca-remove-step]');
       if (!remove) return;
       remove.closest('[data-ca-edit-step]').remove();
       updateSteps(); stash(true);
-      addStep.focus();
+      addStep.focus({ preventScroll: true });
     });
     updateSteps();
     const finish = () => {
@@ -576,7 +620,7 @@ export async function renderCaseAssistant({ project, query = new URLSearchParams
       const index = editingCase;
       editingCase = null;
       paintConversation();
-      find(`[data-ca-edit="${index}"]`)?.focus();
+      find(`[data-ca-edit="${index}"]`)?.focus({ preventScroll: true });
     };
     form.querySelector('[data-ca-cancel-edit]').addEventListener('click', finish);
     form.addEventListener('submit', async event => {
@@ -585,6 +629,7 @@ export async function renderCaseAssistant({ project, query = new URLSearchParams
       const next = await submitDraft(form.querySelector('[data-ca-edit-status]'), '正在保存草稿…', () =>
         assistantApi.saveDraft(projectId, conversationId, turn.id, { revision: baseRevision, index: editingCase, content }));
       if (!next) return;
+      refreshSeq++;
       conversation = next;
       await sync.refresh();
       if (!current()) return;
@@ -595,14 +640,34 @@ export async function renderCaseAssistant({ project, query = new URLSearchParams
     });
   }
 
+  function applyConversation(next) {
+    const wasActive = activeTurn();
+    conversation = next;
+    const finished = wasActive && !activeTurn();
+    if (finished) {
+      selectedTurnId = '';
+      selectedDrafts.clear();
+    }
+    paintConversation();
+    if (finished && !readOnly) saveSelection();
+  }
+
+  async function cancelTurn() {
+    const next = await assistantApi.cancel(projectId, conversationId);
+    if (!current()) return;
+    refreshSeq++;
+    applyConversation(next);
+    paintFiles(); poll();
+  }
+
   function poll() {
     stopPolling?.(); stopPolling = null;
     if (!activeTurn() || !conversationId) return;
     const expectedId = conversationId;
     stopPolling = createAssistantPoller({
-      read: () => assistantApi.get(projectId, expectedId),
+      read: () => { refreshSeq++; return assistantApi.get(projectId, expectedId); },
       isCurrent: () => current() && conversationId === expectedId,
-      apply: next => { const wasActive = activeTurn(); conversation = next; if (wasActive && !activeTurn()) selectedTurnId = ''; setError(null); paintConversation(); if (!activeTurn()) paintFiles(); },
+      apply: next => { setError(null); applyConversation(next); if (!activeTurn()) paintFiles(); },
       onError: setError,
     });
   }
@@ -642,11 +707,12 @@ export async function renderCaseAssistant({ project, query = new URLSearchParams
       if (!current()) return;
       conversation = await sync.sendMessage(text, requestId, () => assistantApi.send(projectId, conversationId,
         { request_id: requestId, text, source_ids, ...linkage }));
+      refreshSeq++;
       draft.text = sync.workspace.assistant.input_text;
       draft.request = null;
       selectedTurnId = '';
       if (!current()) return;
-      if (go && query.get('conversation') !== conversationId) { go(`${route}?conversation=${encodeURIComponent(conversationId)}`); return; }
+      if (go && requestedConversation && requestedConversation !== conversationId) { go(`${route}?conversation=${encodeURIComponent(conversationId)}`); return; }
       find('[data-ca-text]').value = draft.text;
       paintConversation(); poll();
     } catch (error) {
@@ -656,7 +722,7 @@ export async function renderCaseAssistant({ project, query = new URLSearchParams
       if (conversationId && current()) {
         try {
           const next = await assistantApi.get(projectId, conversationId);
-          if (current()) { conversation = next; paintConversation(); poll(); }
+          if (current()) { refreshSeq++; conversation = next; paintConversation(); poll(); }
         } catch { /* Keep the original submission error and draft. */ }
       }
     }
@@ -688,7 +754,7 @@ export async function renderCaseAssistant({ project, query = new URLSearchParams
     <div data-ca-error class="ca-inline-error"></div>
     <div class="ca-layout">
       <section class="ca-chat-pane">
-        <div class="ca-feed" role="region" aria-label="对话记录" tabindex="0">
+        <div class="ca-feed" role="region" aria-label="对话记录">
           <div data-ca-messages></div>
           <div data-ca-progress class="ca-progress" role="status" aria-live="polite"></div>
         </div>
@@ -788,23 +854,22 @@ export async function renderCaseAssistant({ project, query = new URLSearchParams
     if (current()) { sources = rows(result.sources); paintFiles(); paintControls(); }
   }
   async function refreshActivity() {
+    const seq = ++refreshSeq;
     const id = conversationId;
     const [designs, material, next] = await Promise.all([requirementsApi.listDesigns(projectId),
       requirementsApi.listSources(projectId), id && assistantApi.get(projectId, id)]);
-    if (!current() || id !== conversationId) return;
+    if (!current() || id !== conversationId || seq !== refreshSeq) return;
     confirmingDesign = designs.designs.find(d => ['CONFIRMING','RUNNING'].includes(d.status))?.design_id;
     sources = material.sources;
-    if (next && !busy) conversation = next;
-    paintConversation(); paintFiles(); poll();
+    if (next && !busy) applyConversation(next);
+    paintFiles(); poll();
   }
   let displayedEdits = ws.assistant.draft_edits;
   const dispose = () => { alive = false; stopPolling?.(); panel?.dispose(); return sync.flush(); };
   panel = mountWorkspacePanel(sync, root, { historical, onRetry: addLocalDocument, onRead: paintControls, onCompleted: reloadSources, onFocus: refreshActivity,
     blocker: () => activeTurn()?.id || confirmingDesign,
     taskAction: () => {
-      if (activeTurn()) return { label: '停止本轮生成', run: async () => {
-        conversation = await assistantApi.cancel(projectId, conversationId); paintConversation(); poll();
-      } };
+      if (activeTurn()) return { label: '停止本轮生成', run: cancelTurn };
       const task = sync.view.generation;
       if (task) return { label: '停止旧版生成', run: async () => {
         await requirementsApi.cancelGeneration(projectId, task.task_id); await sync.refresh(); await refreshActivity();
@@ -821,10 +886,14 @@ export async function renderCaseAssistant({ project, query = new URLSearchParams
       if (input.value !== draft.text) input.value = draft.text;
       draft.request = next.assistant.pending_send;
       if (!busy) {
-        selectedTurnId = next.assistant.selected_turn_id || selectedTurnId;
-        paintedTurnId = selectedTurnId;
-        selectedDrafts.clear();
-        for (const index of next.assistant.selected_draft_indices) selectedDrafts.add(index);
+        if (next.assistant.selected_turn_id !== lastSyncedTurnId) {
+          lastSyncedTurnId = next.assistant.selected_turn_id;
+          selectedTurnId = lastSyncedTurnId;
+        }
+        if (next.assistant.selected_turn_id === selectedTurnId) {
+          selectedDrafts.clear();
+          for (const index of next.assistant.selected_draft_indices) selectedDrafts.add(index);
+        }
         if (JSON.stringify(displayedEdits) !== JSON.stringify(next.assistant.draft_edits)) editingCase = null;
         displayedEdits = next.assistant.draft_edits;
         paintConversation();

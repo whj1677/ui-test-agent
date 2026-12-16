@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import { frozenEnvironmentBinding } from './environment-snapshot.mjs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
+import { runDidNotStartBusiness, selectLatestCaseAttempt, summarizeNativeTask } from './summary.mjs';
 import { normalizedEntry } from './execution-purpose.mjs';
 import { redact } from './transcript.mjs';
 import { importedScriptDrafts } from '../cases/script-package.mjs';
@@ -9,7 +10,7 @@ import { importedScriptDrafts } from '../cases/script-package.mjs';
 const digest = value => createHash('sha256').update(value).digest('hex');
 const sha = value => typeof value === 'string' && /^[a-f0-9]{64}$/i.test(value) ? value.toLowerCase() : null;
 const time = record => record.finished_at || record.started_at || record.created_at || '';
-const newest = (a, b) => time(b).localeCompare(time(a)) || String(b.run_id || b.task_id).localeCompare(String(a.run_id || a.task_id));
+const newest = (a, b) => time(b).localeCompare(time(a));
 const artifactUrl = (projectId, taskId, id) => `/api/case-library/projects/${encodeURIComponent(projectId)}/native-dsh/tasks/${encodeURIComponent(taskId)}/files/${encodeURIComponent(id)}`;
 const bindingKey = row => JSON.stringify([row.project_id, row.case_id, row.case_version, row.content_sha256]);
 
@@ -145,13 +146,14 @@ export function bindingFor(project, task, run, item = task.items?.find(item => i
     frozen_case_content: item?.content ? structuredClone(item.content) : null };
 }
 
-export async function nativeDshConsole(manager, projectId, { caseId, caseVersion, runId, summary = false } = {}) {
+export async function nativeDshConsole(manager, projectId, { taskId, caseId, caseVersion, runId, summary = false } = {}) {
   const project = await manager.caseStore.getProject(projectId);
   if (!project) throw Error('NATIVE_DSH_PROJECT_NOT_FOUND');
   if (caseId && !project.cases.some(row => row.case_id === caseId) || caseVersion != null && (!caseId || !Number.isSafeInteger(caseVersion) || caseVersion < 1) ||
-      runId && !/^run-[a-f0-9-]{36}$/.test(runId)) throw Error('NATIVE_DSH_CONSOLE_SCOPE_INVALID');
+      taskId && !/^native-[a-f0-9-]{36}$/.test(taskId) || runId && !/^run-[a-f0-9-]{36}$/.test(runId)) throw Error('NATIVE_DSH_CONSOLE_SCOPE_INVALID');
   const session = await manager.load(projectId);
   if (session.project_id !== projectId || project.project_id !== projectId) throw Error('NATIVE_DSH_PROJECT_MISMATCH');
+  if (taskId) session.tasks = session.tasks.filter(task => task.id === taskId);
   const inScope = (row, task) => (!caseId || row.case_id === caseId) &&
     (caseVersion == null || (row.case_version ?? task.items?.find(item => item.case_id === row.case_id)?.case_version) === caseVersion) && (!runId || row.id === runId);
   if (caseId || runId) session.tasks = (session.tasks || []).map(task => ({ ...task,
@@ -173,7 +175,7 @@ export async function nativeDshConsole(manager, projectId, { caseId, caseVersion
       sources.set(`${store}/${run.id}`, await frozenSource(manager, projectId, bound, artifactsFor(projectId, task.id, run), store, true));
     }
   }));
-  const records = [], drafts = runId ? [] : importedScriptDrafts(project, { caseId, caseVersion });
+  const records = [], drafts = runId || taskId ? [] : importedScriptDrafts(project, { caseId, caseVersion });
   for (const task of session.tasks || []) {
     if (task.project_id && task.project_id !== projectId) continue;
     // Preserve registration order when two versions share the same timestamp.
@@ -202,7 +204,8 @@ export async function nativeDshConsole(manager, projectId, { caseId, caseVersion
         software_version: run.software_version ?? task.software_version ?? null,
         ...(run.codegate && {codegate: run.codegate}), status: run.status, purpose: run.purpose || 'unclassified', recorded_counts_for_case: counted, ...(item?.account_plan?.accounts?.length ? { prepared_accounts: item.account_plan.accounts.map(({ account, confirmation }) => ({ account, confirmation })) } : {}),
         counts_for_case: Boolean(counted && binding.binding_status !== 'UNBOUND' && source.available), is_latest_for_case: false,
-        started_at: run.started_at || null, finished_at: run.finished_at || null, created_at: task.created_at || null,
+        ...(runDidNotStartBusiness(run) ? { business_execution_started: false } : {}),
+        started_at: run.started_at || null, finished_at: run.finished_at || null, created_at: run.created_at || null,
         environment_binding: publicEvidence(frozenEnvironmentBinding(projectId, task, run)),
         ...(run.status === 'FAILED' && run.failure_category === 'MISSING_TEST_DATA' ? {failure_category:'MISSING_TEST_DATA'} : {}),
         service_identity: publicEvidence(run.service_identity || task.service_identity || null),
@@ -212,17 +215,40 @@ export async function nativeDshConsole(manager, projectId, { caseId, caseVersion
           assertion_coverage: assertionCoverage(run) } : { artifacts, ...mediaProjection(run, artifacts) }) });
     }
   }
-  records.sort(newest);
-  drafts.sort(newest);
-  const latestBindings = new Set();
-  for (const record of records) {
-    if (!record.recorded_counts_for_case || !record.applies_to_current_version) continue;
-    const key = bindingKey(record);
-    if (latestBindings.has(key)) continue;
-    latestBindings.add(key);
-    // A newer formal result with missing source cannot silently fall back to an older pass.
-    record.is_latest_for_case = record.counts_for_case;
+  // Resolve ties in append order before sorting the public history.
+  const recordsByTask = Map.groupBy(records, row => row.task_id);
+  for (const runs of Map.groupBy(records.filter(row => row.applies_to_current_version), bindingKey).values()) {
+    const { latest } = selectLatestCaseAttempt(runs);
+    if (latest) latest.is_latest_for_case = latest.counts_for_case && !runDidNotStartBusiness(latest);
   }
+  drafts.sort(newest);
+  const draftsByTask = Map.groupBy(drafts.filter(row => row.binding_status !== 'UNBOUND'), row => row.task_id);
+  const tasks = (session.tasks || []).filter(task => !task.project_id || task.project_id === projectId).map(task => {
+    const taskRecords = recordsByTask.get(task.id) || [];
+    const taskDrafts = (draftsByTask.get(task.id) || []).reverse();
+    const { cases, summary, remaining_case_ids, resumable } = summarizeNativeTask(task, taskRecords, taskDrafts, { verified: true });
+    // The task creation time is a display fallback, not an attempt timestamp.
+    for (const record of taskRecords) record.created_at ||= task.created_at || null;
+    const items = task.items.map((item, index) => {
+      const { latest, status, draft } = cases[index];
+      return { case_id: item.case_id, external_id: item.external_id, case_version: item.case_version, content_sha256: sha(item.content_sha256), status,
+        ...(latest?.error ? { error: latest.error } : {}),
+        ...(status === 'FAILED' && latest?.failure_category === 'MISSING_TEST_DATA' ? {failure_category:'MISSING_TEST_DATA', run_id:latest.run_id} : {}),
+        ...(draft ? { draft_id: draft.draft_id, draft_status: draft.draft_status, blocker: draft.blocker } : {}) };
+    });
+    const completed = task.kind !== 'REGISTER_EXISTING_DRAFT' && (task.recorded_status || task.status) === 'COMPLETED';
+    const status = completed ? items.every(item => item.status === 'PASSED') ? 'COMPLETED' : taskRecords.some(record => record.counts_for_case) ? 'PARTIAL' : 'FAILED' : task.status;
+    const diagnostics = taskDiagnostics(task, projectId);
+    return { task_id: task.id, execution_mode:task.execution_mode || 'FOREGROUND', kind: task.kind || 'DSH_GENERATION_SELF_TEST', model_calls: task.kind === 'FROZEN_SCRIPT_RERUN' ? 0 : task.model_calls ?? null,
+      project_id: projectId, stage: task.stage, manual_checks: publicEvidence(task.manual_checks || []),
+      software_version: task.software_version || null, turn_reason_kind: task.turn_reason_kind || null, turn_error_code: task.turn_error_code || null,
+      batch_progress: task.batch_progress || null, recovery_summary: task.recovery_summary || null, remaining_case_ids, resumable, summary,
+      status, recorded_status: task.recorded_status || (status !== task.status ? task.status : null),
+      error: task.error || null, ...(task.disk_budget ? { disk_budget: task.disk_budget } : {}),
+      created_at: task.created_at || null, finished_at: task.finished_at || null, revision_notes: task.revision_notes || '',
+      run_ids: taskRecords.reverse().sort(newest).map(record => record.run_id), items, ...(diagnostics.length ? { diagnostics } : {}) };
+  }).reverse().sort(newest);
+  records.reverse().sort(newest);
   const scriptsByIdentity = new Map();
   for (const record of records) {
     if (!record.counts_for_case) continue;
@@ -237,27 +263,6 @@ export async function nativeDshConsole(manager, projectId, { caseId, caseVersion
     if (!script.task_ids.includes(record.task_id)) script.task_ids.push(record.task_id);
     if (time(record) < script.created_at) script.created_at = time(record);
   }
-  const tasks = (session.tasks || []).filter(task => !task.project_id || task.project_id === projectId).map(task => {
-    const taskRecords = records.filter(record => record.task_id === task.id);
-    const items = (task.items || []).map(item => {
-      const latest = taskRecords.find(record => record.case_id === item.case_id && record.case_version === item.case_version &&
-        record.content_sha256 === sha(item.content_sha256) && record.recorded_counts_for_case);
-      const status = item.status === 'RUNNING' ? 'RUNNING' : latest?.counts_for_case ? latest.status : 'NOT_RUN';
-      const draft = drafts.find(row => row.task_id === task.id && row.case_id === item.case_id && row.case_version === item.case_version && row.content_sha256 === sha(item.content_sha256));
-      return { case_id: item.case_id, external_id: item.external_id, case_version: item.case_version, content_sha256: sha(item.content_sha256), status,
-        ...(status === 'FAILED' && latest?.failure_category === 'MISSING_TEST_DATA' ? {failure_category:'MISSING_TEST_DATA', run_id:latest.run_id} : {}),
-        ...(draft ? { draft_id: draft.draft_id, draft_status: draft.draft_status, blocker: draft.blocker } : {}) };
-    });
-    const completed = task.kind !== 'REGISTER_EXISTING_DRAFT' && (task.recorded_status || task.status) === 'COMPLETED';
-    const status = completed ? items.every(item => item.status === 'PASSED') ? 'COMPLETED' : taskRecords.some(record => record.counts_for_case) ? 'PARTIAL' : 'FAILED' : task.status;
-    const diagnostics = taskDiagnostics(task, projectId);
-    return { task_id: task.id, execution_mode:task.execution_mode || 'FOREGROUND', kind: task.kind || 'DSH_GENERATION_SELF_TEST', model_calls: task.kind === 'FROZEN_SCRIPT_RERUN' ? 0 : task.model_calls ?? null,
-      project_id: projectId, stage: task.stage, manual_checks: publicEvidence(task.manual_checks || []),
-      status, recorded_status: task.recorded_status || (status !== task.status ? task.status : null),
-      error: task.error || null, ...(task.disk_budget ? { disk_budget: task.disk_budget } : {}),
-      created_at: task.created_at || null, finished_at: task.finished_at || null, revision_notes: task.revision_notes || '',
-      run_ids: taskRecords.map(record => record.run_id), items, ...(diagnostics.length ? { diagnostics } : {}) };
-  }).sort(newest);
   return { schema: 'workbench/native-dsh-console-v1', project_id: projectId, session_id: session.session_id || null,
     scripts: [...scriptsByIdentity.values()], records, drafts, tasks };
 }

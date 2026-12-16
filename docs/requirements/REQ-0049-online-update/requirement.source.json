@@ -1,0 +1,253 @@
+{
+  "schema": "ai-engineering-context/requirement-source-v1",
+  "req_id": "REQ-0049",
+  "title": "测试工作台分层在线升级、覆盖清理与一键发版",
+  "metadata": {
+    "requirement_status": "已实现，部分验证",
+    "governance_level": "G3",
+    "version": 1,
+    "last_updated": "2026-12-15"
+  },
+  "original_input": "分层在线升级、覆盖清理与一键发版接入\n完整父进程链退出交接 (`apply-update`) 与受控试启动 (`--update-probe`)\n本机更新管理器与静态白名单\n前端「检查更新」UI\n分层打包、Inno Setup 覆盖清理与一键发版\n自动化验收测试 (`workbench/tests/online-update.test.mjs`)\n严禁回滚、覆盖或清理用户任何既有未提交改动！",
+  "user_requirements": [
+    {
+      "id": "UN-0049-01",
+      "status": "已确认",
+      "goal": "测试工作台分层在线升级、覆盖清理与一键发版",
+      "constraints": "只读共享发布仓库，保留既有改动、固定 4322、受保护数据和强校验。",
+      "success_criteria": "按统一协议实现更新，并通过 #10–#14、#16 的定向测试。"
+    }
+  ],
+  "confirmed_facts": [
+    "统一协议为 agent-release-hub/protocol/CONTRACT.md v1。共享升级器用空请求体和临时令牌提交试启动，清理时会校验新旧清单。"
+  ],
+  "inferences_and_open_questions": [
+    "旧版未分层清单仅转换临时副本。实发前仍需维护者选择正式版本号和构建号。"
+  ],
+  "development_requirements": [
+    {
+      "id": "DR-0049-01",
+      "status": "已确认",
+      "requirement": "受管退出和试启动",
+      "acceptance_criteria": "等待进程链自然退出，拒绝未提交时的业务访问，令牌提交后原地开放。",
+      "constraints": "只读共享发布仓库，保留既有改动、固定 4322、受保护数据和强校验。"
+    },
+    {
+      "id": "DR-0049-02",
+      "status": "已确认",
+      "requirement": "本机更新与前端入口",
+      "acceptance_criteria": "安装版显示新版本、字节进度和等待原因，支持取消和确认结果。",
+      "constraints": "只读共享发布仓库，保留既有改动、固定 4322、受保护数据和强校验。"
+    },
+    {
+      "id": "DR-0049-03",
+      "status": "已确认",
+      "requirement": "分层构建、覆盖清理和发版",
+      "acceptance_criteria": "底座哈希符合共享算法，旧浏览器与旧受管文件清理后通过完整校验。",
+      "constraints": "只读共享发布仓库，保留既有改动、固定 4322、受保护数据和强校验。"
+    }
+  ],
+  "design_decisions": [
+    {
+      "id": "DD-0049-01",
+      "dr_ids": [
+        "DR-0049-01"
+      ],
+      "status": "已确认",
+      "summary": "复用重启准入和排空，单独处理更新退出。",
+      "rationale": "避免并发写入和重复全量扫描。"
+    },
+    {
+      "id": "DD-0049-02",
+      "dr_ids": [
+        "DR-0049-02"
+      ],
+      "status": "已确认",
+      "summary": "比较构建号、兼容标识和底座哈希，下载进程退出后再交接。",
+      "rationale": "避免开发态误触、抢占互斥锁或打断任务。"
+    },
+    {
+      "id": "DD-0049-03",
+      "dr_ids": [
+        "DR-0049-03"
+      ],
+      "status": "已确认",
+      "summary": "缓存已验证底座，独立生成应用层与安装器，用共享升级器执行清理。",
+      "rationale": "避免重复复制依赖，保留客户数据和现有发布物。"
+    }
+  ],
+  "interfaces_and_data_flow": [
+    "本机 /api/update 接口检查发布服务。升级器下载并校验后，旧服务等待空闲并交接，候选服务按令牌原地开放或关闭。",
+    "release.ps1 生成目标清单、业务层及安装器。仅非 DryRun 调用共享发布工具。"
+  ],
+  "module_document_impact": [
+    "测试工作台的安装入口、在线更新接口及发布方式变化，见本包。"
+  ],
+  "risks_and_rollback": [
+    "试启动失败由共享升级器还原原程序，保护 workbench/.local 和 workbench/scripts/start-workbench.local.json。常规覆盖安装须先退出原工作台。"
+  ],
+  "tasks": [
+    {
+      "id": "TK-0049-01",
+      "dr_ids": [
+        "DR-0049-01"
+      ],
+      "dd_ids": [
+        "DD-0049-01"
+      ],
+      "status": "已实现，验证已记录",
+      "task": "接入启动参数、父进程标识、试启动和健康检查。",
+      "verification_ids": [
+        "VT-0049-01"
+      ]
+    },
+    {
+      "id": "TK-0049-02",
+      "dr_ids": [
+        "DR-0049-02"
+      ],
+      "dd_ids": [
+        "DD-0049-02"
+      ],
+      "status": "已实现，验证已记录",
+      "task": "接入更新管理器、路由白名单、对话框与结果提示。",
+      "verification_ids": [
+        "VT-0049-02"
+      ]
+    },
+    {
+      "id": "TK-0049-03",
+      "dr_ids": [
+        "DR-0049-03"
+      ],
+      "dd_ids": [
+        "DD-0049-03"
+      ],
+      "status": "已实现，验证已记录",
+      "task": "接入分层清单、缓存、安装器、旧清单兼容和发布脚本。",
+      "verification_ids": [
+        "VT-0049-03"
+      ]
+    }
+  ],
+  "verification_items": [
+    {
+      "id": "VT-0049-01",
+      "dr_ids": [
+        "DR-0049-01"
+      ],
+      "confirmation_status": "已确认",
+      "execution_status": "集成测试通过",
+      "item": "#11、#12 验证真实 IPC 进程链和内存路由的令牌、进程监控及原地提交。",
+      "evidence_standard": "指定的两份测试全部通过。",
+      "current_evidence": {
+        "command": "node --test workbench/tests/windows-installer.test.mjs workbench/tests/online-update.test.mjs",
+        "exit_code": 0,
+        "test_count": 16,
+        "failure_count": 0,
+        "skipped_count": 0,
+        "log_path": "docs/requirements/REQ-0049-online-update/verification.log"
+      }
+    },
+    {
+      "id": "VT-0049-02",
+      "dr_ids": [
+        "DR-0049-02"
+      ],
+      "confirmation_status": "已确认",
+      "execution_status": "集成测试通过",
+      "item": "#13、#14 验证开发态门控、静态资源、真实下载、空闲交接计划及结果确认。",
+      "evidence_standard": "指定的两份测试全部通过。",
+      "current_evidence": {
+        "command": "node --test workbench/tests/windows-installer.test.mjs workbench/tests/online-update.test.mjs",
+        "exit_code": 0,
+        "test_count": 16,
+        "failure_count": 0,
+        "skipped_count": 0,
+        "log_path": "docs/requirements/REQ-0049-online-update/verification.log"
+      }
+    },
+    {
+      "id": "VT-0049-03",
+      "dr_ids": [
+        "DR-0049-03"
+      ],
+      "confirmation_status": "已确认",
+      "execution_status": "集成测试通过",
+      "item": "#10、#16 和安装器契约测试验证分层内容、强校验、清理、保护路径及快捷方式配置。",
+      "evidence_standard": "指定的两份测试全部通过。",
+      "current_evidence": {
+        "command": "node --test workbench/tests/windows-installer.test.mjs workbench/tests/online-update.test.mjs",
+        "exit_code": 0,
+        "test_count": 16,
+        "failure_count": 0,
+        "skipped_count": 0,
+        "log_path": "docs/requirements/REQ-0049-online-update/verification.log"
+      }
+    }
+  ],
+  "verification_environment": {
+    "working_directory": "D:/01_项目/ui-test-agent",
+    "commands": [
+      "node --test workbench/tests/windows-installer.test.mjs workbench/tests/online-update.test.mjs",
+      "node workbench/scripts/verify-official-workbench.mjs"
+    ],
+    "environment": [
+      "Windows x64、Node 26、Python 3.12、Inno Setup 6 和共享 WorkbenchUpdater.exe"
+    ],
+    "conclusion": [
+      "定向测试 16 项通过。正式 4322 确认开发态隐藏入口，浏览器模拟安装版更新响应验证交互。",
+      "使用缩减依赖夹具编译并二次 DryRun 命中缓存，未签发生产版本、覆盖真实安装或执行真实回滚。"
+    ]
+  },
+  "trace_current": [
+    {
+      "un_id": "UN-0049-01",
+      "dr_id": "DR-0049-01",
+      "dd_id": "DD-0049-01",
+      "tk_id": "TK-0049-01",
+      "vt_id": "VT-0049-01",
+      "status": "已实现，验证已记录"
+    },
+    {
+      "un_id": "UN-0049-01",
+      "dr_id": "DR-0049-02",
+      "dd_id": "DD-0049-02",
+      "tk_id": "TK-0049-02",
+      "vt_id": "VT-0049-02",
+      "status": "已实现，验证已记录"
+    },
+    {
+      "un_id": "UN-0049-01",
+      "dr_id": "DR-0049-03",
+      "dd_id": "DD-0049-03",
+      "tk_id": "TK-0049-03",
+      "vt_id": "VT-0049-03",
+      "status": "已实现，验证已记录"
+    }
+  ],
+  "trace_history": [
+    {
+      "version": 1,
+      "link": "无",
+      "status": "无",
+      "notes": "新建需求包"
+    }
+  ],
+  "open_questions": [
+    "实机连续升级与失败回滚留到正式安装版验证，本轮未推送版本。"
+  ],
+  "prohibited_implementation": [
+    "不得替换用户的其他改动、跳过 verifyPortable、强杀旧工作台或启动第二个工作台。"
+  ],
+  "changes": [
+    {
+      "date": "2026-12-15",
+      "version": 1,
+      "type": "新建",
+      "description": "测试工作台分层在线升级、覆盖清理与一键发版",
+      "impact": "本地服务、启动器、前端、打包和发布",
+      "confirmed_by": "用户任务清单"
+    }
+  ]
+}

@@ -12,15 +12,18 @@
 .cg-review { color:var(--warning); background:var(--warning-soft) }
 .cg-case:not([hidden]):not(:empty) { display:inline-block; margin:.2rem }
 #codegate-dialog { width:min(54rem,92vw); max-height:85vh; border:1px solid var(--line); border-radius:12px; padding:1.25rem; color:var(--ink) }
+#codegate-dialog[open] { display:flex; flex-direction:column; overflow:hidden }
+#codegate-dialog > section { overflow:auto }
 #codegate-dialog::backdrop { background:#15253666 }
 #codegate-dialog header,#codegate-dialog section>div:not(.cg-columns) { display:flex; flex-wrap:wrap; gap:.6rem }
-#codegate-dialog header { justify-content:space-between; align-items:center; margin-bottom:1rem }
+#codegate-dialog header { justify-content:space-between; align-items:center; margin-bottom:1rem; flex:none }
 #codegate-dialog label { display:block; margin:.6rem 0 }
 #codegate-dialog input:not([type=checkbox]),#codegate-dialog select { display:block; width:100%; padding:.5rem; border:1px solid var(--line-strong); border-radius:5px }
 #codegate-dialog pre { white-space:pre-wrap; overflow-wrap:anywhere; max-height:24rem; overflow:auto }
 #codegate-dialog article { padding:.65rem; border-bottom:1px solid var(--line) }
 #codegate-dialog .cg-columns { display:grid; grid-template-columns:1fr 1fr; gap:1rem }
-#codegate-message { white-space:pre-wrap; overflow-wrap:anywhere }
+#codegate-message:empty { display:none }
+#codegate-message:not(:empty) { margin:0 0 1rem; padding:.65rem .85rem; border-radius:8px; background:var(--accent-soft); color:var(--ink); white-space:pre-wrap; overflow-wrap:anywhere; max-height:24vh; overflow:auto; flex:none }
 @media(max-width:680px) { #codegate-dialog .cg-columns { grid-template-columns:1fr } }
 
 

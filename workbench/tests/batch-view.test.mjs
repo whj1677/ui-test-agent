@@ -169,6 +169,19 @@ test('ordinary detail reads only its own batch for direct, wrapped and list resp
   }
 });
 
+test('terminal native detail verifies only the requested task after compact progress',async t=>{
+  const previous={window:globalThis.window,document:globalThis.document};t.after(()=>Object.assign(globalThis,previous));
+  globalThis.window={addEventListener(){},removeEventListener(){}};
+  globalThis.document={querySelector:selector=>selector==='#history-case-filter'?{}:null,querySelectorAll:()=>[]};
+  const reads=[],html=[],task={project_id:'p',id:'n/1',task_id:'n/1',status:'PARTIAL',items:[]};
+  const dispose=await renderBatchPage({project:{project_id:'p',cases:[]},query:new URLSearchParams('native_task=n%2F1'),showPage:page=>html.push(page),
+    api:async url=>{reads.push(url);return url.includes('/console')?{project_id:'p',tasks:[task],records:[]}:task;}});
+  dispose();
+  assert.deepEqual(reads,['/api/case-library/projects/p/native-dsh/tasks/n%2F1?view=progress',
+    '/api/case-library/projects/p/native-dsh/console?view=summary&task_id=n%2F1']);
+  assert.match(html.at(-1),/部分完成/);
+});
+
 test('active native detail reads compact progress without loading history',async t=>{
   const previous={window:globalThis.window,document:globalThis.document};t.after(()=>Object.assign(globalThis,previous));
   globalThis.window={addEventListener(){},removeEventListener(){}};
