@@ -3,9 +3,9 @@
   "req_id": "REQ-0050",
   "title": "取消整任务超时、按步骤序号导入与249自动增量更新",
   "metadata": {
-    "requirement_status": "已实现，待人工确认",
+    "requirement_status": "已发布",
     "governance_level": "G3",
-    "version": 2,
+    "version": 3,
     "last_updated": "2026-12-16"
   },
   "original_input": "改造一下把。后续建议不要超时时间了，怎么都要把用例跑完。然后用户新增了需求：能不能不要让它识别我的符号，只识别我测试步骤的序号就行（截图显示 16 行用例中 •/- 子项与续行被拆成独立步骤并报缺少对应预期，保持待澄清）。搞完后我还需要以后用户连接上249的时候我们工作台能够弹出更新按钮，点击更新后程序还能够正常工作。而且有版本的情况做增量更新，不要每次都是几百兆的安装报，还要保证用户的数据不被删除。脚本、用例、测试数据。",
@@ -24,7 +24,7 @@
     "用户确认连接 249 时自动弹出更新按钮、同底座走轻量增量更新 app-layer.zip 并保证脚本/用例/测试数据零丢失；完成代码、测试及正式 4322 验证生效。"
   ],
   "inferences_and_open_questions": [
-    "生产 192.168.1.249:8900 真实发版需用户提供 AGENT_RELEASE_TOKEN 后执行；本轮已完成 -DryRun 本地增量制品构建（app-layer.zip 4.25 MB）、runtime_hash 逐字节核对及组件级闭环验证。"
+    "已于 2026-12-16 18:54:52 正式发布至 http://192.168.1.249:8900（version=0.2.0-native.20261216.2, build_number=2026121602, app-layer.zip=4,456,467 B, sha256=f4484a90f365dc1bcf4215bd6c6d47e1b87d7edff0db1436994e60062c270427），runtime_hash 与 2026121601 一致。"
   ],
   "development_requirements": [
     {
@@ -245,7 +245,7 @@
     { "version": 2, "link": "docs/requirements/REQ-0050-unlimited-run-numbered-import-auto-update/04_verification.md", "status": "已实现", "notes": "三路并行实现完成、定向与 4322 真浏览器验收通过、DryRun 增量包底座指纹核对一致" }
   ],
   "open_questions": [
-    "待用户确认是否使用 AGENT_RELEASE_TOKEN 正式发版至 http://192.168.1.249:8900（本地演练制品已就绪于 work/releases/934ba0e8/dist）。"
+    "无；已正式发布至 http://192.168.1.249:8900 并推送至 origin/main，待真实客户端实机升级复验。"
   ],
   "prohibited_implementation": [
     "不得新增第三方运行依赖破坏 runtime_hash 导致增量更新退化为全量包。",
@@ -267,7 +267,15 @@
       "type": "验收更新",
       "description": "完成三模块编码、自动化回归、DryRun 轻量增量包验证与 4322 正式工作台真浏览器验收",
       "impact": "22 个生产文件与对应专项/回归测试",
-      "confirmed_by": "待人工确认"
+      "confirmed_by": "用户已确认"
+    },
+    {
+      "date": "2026-12-16",
+      "version": 3,
+      "type": "发布",
+      "description": "正式推送至 origin/main 并发布 0.2.0-native.20261216.2 (build 2026121602) 至 http://192.168.1.249:8900，回读 latest 校验通过",
+      "impact": "249 在线增量更新（app-layer.zip 4.25 MB）与完整安装包同步上线",
+      "confirmed_by": "用户已确认"
     }
   ]
 }

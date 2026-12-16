@@ -19,4 +19,4 @@
 
 ## 推断与待确认
 
-- 生产 192.168.1.249:8900 真实发版需用户提供 AGENT_RELEASE_TOKEN 后执行；本轮已完成 -DryRun 本地增量制品构建（app-layer.zip 4.25 MB）、runtime_hash 逐字节核对及组件级闭环验证。
+- 已于 2026-12-16 18:54:52 正式发布至 http://192.168.1.249:8900（version=0.2.0-native.20261216.2, build_number=2026121602, app-layer.zip=4,456,467 B, sha256=f4484a90f365dc1bcf4215bd6c6d47e1b87d7edff0db1436994e60062c270427），runtime_hash 与 2026121601 一致。
